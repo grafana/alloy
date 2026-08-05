@@ -132,8 +132,8 @@ github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets v1.4.0 h1:/g8S
 github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets v1.4.0/go.mod h1:gpl+q95AzZlKVI3xSoseF9QPrypk0hQqBiJYeB/cR/I=
 github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/internal v1.2.0 h1:nCYfgcSyHZXJI8J0IWE5MsCGlb2xp9fJiXyxWgmOFg4=
 github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/internal v1.2.0/go.mod h1:ucUjca2JtSZboY8IoUqyQyuuXvwbMBVwFOm0vdQPNhA=
-github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.0 h1:irsmOWwkp0KCTTNS5e2hdFeIvSQClQo2No3IaNmL3Vw=
-github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.0/go.mod h1:GWcBkQj3MqN7ozHKLaCCAuNLiXoIGv2RtanfAwSjY/Y=
+github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.1 h1:gkBLVmB3Z/HnGP/Jo4o12/RDpi0agnKav6sCKsX5Vu0=
+github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.1/go.mod h1:e3/1P5K+jIUi9JevDRklq/tFeTvbBb75bNAjU4xd31w=
 github.com/Azure/go-amqp v1.7.0 h1:9VlH/LEWr386XWWJRNON0eslFqSClYBXP4HewvIqkDQ=
 github.com/Azure/go-amqp v1.7.0/go.mod h1:pCJaHsvRlmmFUpxyQbh2qPkUFqYJeRBTqJSHKJadvPg=
 github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c h1:udKWzYgxTojEKWjV8V+WSxDXJ4NFATAsZjh8iIbsQIg=
@@ -1842,6 +1842,8 @@ github.com/open-telemetry/opentelemetry-collector-contrib/connector/spanmetricsc
 github.com/open-telemetry/opentelemetry-collector-contrib/connector/spanmetricsconnector v0.164.1/go.mod h1:xTAveg16bQUTPeGGK6d40YrTpgxXej0Clea8hKDZH4w=
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/awss3exporter v0.164.1 h1:UY/pWYZRnImOv4rugIZa4G7y3Z9kl0cavjrX1FqLqAo=
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/awss3exporter v0.164.1/go.mod h1:R+5d2gDvrYEr5pyMCPY159wqsk2uiNIE98qhQlo/QNY=
+github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter v0.164.1 h1:Q7mwaHiiO/aSO4eoysyvuNSRqErG6QaeZb+2WN1QaCY=
+github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter v0.164.1/go.mod h1:au8IInkHbAU4q0s7HijjctkcdSh/AKXf50ccwFFrGRQ=
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/datadogexporter v0.164.1 h1:u++WPirp0LNhqJfO613ywcjQPE3MaK7d6K726Bs3aMk=
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/datadogexporter v0.164.1/go.mod h1:fmMG2ZpewAGfC/WfZxAoWvFSsTdcuePdA4ISA1rO9bU=
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/faroexporter v0.164.1 h1:MxidPLLMLWIjBksaoi9PFVWyRNAQmfTm5ZU8Qa1QXqk=
@@ -2500,6 +2502,8 @@ github.com/tilinna/clock v1.1.0/go.mod h1:ZsP7BcY7sEEz7ktc0IVy8Us6boDrK8VradlKRU
 github.com/tinylib/msgp v1.1.8/go.mod h1:qkpG+2ldGg4xRFmx+jfTvZPxfGFhi64BcnL9vkCm/Tw=
 github.com/tinylib/msgp v1.6.4 h1:mOwYbyYDLPj35mkA2BjjYejgJk9BuHxDdvRnb6v2ZcQ=
 github.com/tinylib/msgp v1.6.4/go.mod h1:RSp0LW9oSxFut3KzESt5Voq4GVWyS+PSulT77roAqEA=
+github.com/tj/assert v0.0.3 h1:Df/BlaZ20mq6kuai7f5z2TvPFiwC3xaWJSDQNiIS3Rk=
+github.com/tj/assert v0.0.3/go.mod h1:Ne6X72Q+TB1AteidzQncjw9PabbMp4PBMZ1k+vd1Pvk=
 github.com/tjhop/slog-gokit v0.2.0 h1:tUNkuukDjpswQ2abhsugEobRRxN1aHEW8h4rvwdHMqU=
 github.com/tjhop/slog-gokit v0.2.0/go.mod h1:yA48zAHvV+Sg4z4VRyeFyFUNNXd3JY5Zg84u3USICq0=
 github.com/tklauser/go-sysconf v0.3.11/go.mod h1:GqXfhXY3kiPa0nAXPDIQIWzJbMCB7AmcWpGR8lSZfqI=
