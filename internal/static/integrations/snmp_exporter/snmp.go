@@ -82,7 +82,7 @@ func Handler(w http.ResponseWriter, r *http.Request, logger *slog.Logger, snmpCf
 	var nmodules []*collector.NamedModule
 	for _, moduleName := range strings.Split(moduleParam, ",") {
 		module, ok := (*snmpCfg).Modules[moduleName]
-		if !ok {
+		if !ok || module == nil {
 			http.Error(w, fmt.Sprintf("Unknown module '%s'", moduleName), http.StatusBadRequest)
 			return
 		}
@@ -114,7 +114,7 @@ func Handler(w http.ResponseWriter, r *http.Request, logger *slog.Logger, snmpCf
 	}
 
 	auth, ok := (*snmpCfg).Auths[authName]
-	if !ok {
+	if !ok || auth == nil {
 		http.Error(w, fmt.Sprintf("Unknown auth '%s'", authName), http.StatusBadRequest)
 		return
 	}
