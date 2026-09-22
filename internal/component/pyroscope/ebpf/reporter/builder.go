@@ -30,6 +30,8 @@ var (
 )
 
 type BuildersOptions struct {
+	TimeNanos     int64
+	DurationNanos int64
 	SampleRate    int64
 	PerPIDProfile bool
 	ProfileType   *samples.TypeMetadata
@@ -99,10 +101,11 @@ func (b *ProfileBuilders) BuilderForSample(
 		fakeMappings: make(map[libpf.FrameType]*profile.Mapping),
 		Target:       target,
 		Profile: &profile.Profile{
-			SampleType: sampleType,
-			Period:     period,
-			PeriodType: periodType,
-			TimeNanos:  time.Now().UnixNano(),
+			SampleType:    sampleType,
+			Period:        period,
+			PeriodType:    periodType,
+			TimeNanos:     b.opt.TimeNanos,
+			DurationNanos: b.opt.DurationNanos,
 		},
 	}
 	res = builder
