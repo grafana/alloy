@@ -80,7 +80,9 @@ func (args *Arguments) Validate() error {
 
 // Exports holds settings exported by remote.http.
 type Exports struct {
-	Content alloytypes.OptionalSecret `alloy:"content,attr"`
+	Content      alloytypes.OptionalSecret `alloy:"content,attr"`
+	LastPolledAt time.Time                 `alloy:"last_polled,attr"`
+	ContentLen   int                       `alloy:"content_len,attr"`
 }
 
 // Component implements the remote.http component.
@@ -218,6 +220,7 @@ func (c *Component) pollError() error {
 		c.opts.Logger.Error("failed to read response", "err", err)
 		return fmt.Errorf("reading response: %w", err)
 	}
+	c.opts.Logger.Warn("read response", "len", len(bb))
 
 	if resp.StatusCode != http.StatusOK {
 		c.opts.Logger.Error("unexpected status code from response", "status", resp.Status)
@@ -231,6 +234,8 @@ func (c *Component) pollError() error {
 			IsSecret: c.args.IsSecret,
 			Value:    stringContent,
 		},
+		LastPolledAt: c.lastExports.LastPolledAt,
+		ContentLen:   len(stringContent),
 	}
 
 	// Only send a state change event if the exports have changed from the

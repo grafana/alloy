@@ -36,6 +36,7 @@ import (
 	_ "github.com/grafana/alloy/internal/component/discovery/relabel"                        // Import discovery.relabel
 	_ "github.com/grafana/alloy/internal/component/discovery/scaleway"                       // Import discovery.scaleway
 	_ "github.com/grafana/alloy/internal/component/discovery/serverset"                      // Import discovery.serverset
+	_ "github.com/grafana/alloy/internal/component/discovery/snmp"                           // Import discovery.snmp
 	_ "github.com/grafana/alloy/internal/component/discovery/triton"                         // Import discovery.triton
 	_ "github.com/grafana/alloy/internal/component/discovery/uyuni"                          // Import discovery.uyuni
 	_ "github.com/grafana/alloy/internal/component/faro/receiver"                            // Import faro.receiver
@@ -130,6 +131,7 @@ import (
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/jaeger"                  // Import otelcol.receiver.jaeger
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/kafka"                   // Import otelcol.receiver.kafka
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/loki"                    // Import otelcol.receiver.loki
+	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/netflow"                 // Import otelcol.receiver.netflow
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/nginx"                   // Import otelcol.receiver.nginx
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/otlp"                    // Import otelcol.receiver.otlp
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/prometheus"              // Import otelcol.receiver.prometheus
