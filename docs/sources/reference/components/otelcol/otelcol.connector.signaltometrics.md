@@ -207,9 +207,10 @@ If you don't specify `count`, each matching record increments the count by one.
 
 The `sum` block generates a sum metric.
 
-| Name    | Type     | Description                                       | Default | Required |
-| ------- | -------- | ------------------------------------------------- | ------- | -------- |
-| `value` | `string` | OTTL expression that produces the summed value.   |         | yes      |
+| Name        | Type      | Description                                     | Default | Required |
+|-------------|-----------|-------------------------------------------------|---------|----------|
+| `value`     | `string`  | OTTL expression that produces the summed value. |         | yes      |
+| `monotonic` | `boolean` | Sets the resulting metric to be monotonic.      | false   | no       |
 
 ### `gauge`
 
