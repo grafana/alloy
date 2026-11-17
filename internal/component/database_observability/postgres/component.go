@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/grafana/ckit/shard"
-	pg_collector "github.com/prometheus-community/postgres_exporter/collector"
+	"github.com/lib/pq"
 	pg_exporter "github.com/prometheus-community/postgres_exporter/exporter"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
@@ -207,17 +207,9 @@ func (a *PrometheusExporterArguments) Validate() error {
 	return args.Validate()
 }
 
-// defaultEnabledCollectors is a replacement allowlist, not additive, so it lists all collectors enabled by default here.
-var defaultEnabledCollectors = []string{
-	"database",
-	"database_wraparound",
-	"postmaster",
-	"replication",
-	"stat_bgwriter",
-	"stat_checkpointer",
-	"stat_statements",
-	"wal",
-}
+// defaultEnabledCollectors selects optional standalone collectors. The embedded
+// exporter also preserves its former implicit groups independently of this list.
+var defaultEnabledCollectors = []string{"stat_statements"}
 
 // resolveExporterArgs injects defaultEnabledCollectors after decoding, since SetToDefault runs before the user's block is decoded onto it.
 func resolveExporterArgs(userBlock *PrometheusExporterArguments) exporter_postgres.Arguments {
@@ -838,7 +830,6 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 	if len(inst.cfg.targets) == 0 {
 		exporterArgs := resolveExporterArgs(c.args.PrometheusExporter)
 		exporterArgs = applyExporterExclusions(exporterArgs, c.args.ExcludeDatabases, c.args.IncludeDatabases, c.args.ExcludeUsers, c.args.IncludeUsers, currentUser)
-		collectorFilters := buildExporterCollectorFilters(c.args, exporterArgs)
 		dsn := string(inst.cfg.dsn)
 
 		e := pg_exporter.NewExporter(
@@ -846,7 +837,6 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 			c.opts.Logger,
 			pg_exporter.DisableDefaultMetrics(exporterArgs.DisableDefaultMetrics),
 			pg_exporter.WithUserQueriesPath(exporterArgs.CustomQueriesConfigPath),
-			pg_exporter.DisableSettingsMetrics(exporterArgs.DisableSettingsMetrics),
 			pg_exporter.AutoDiscoverDatabases(true),
 			pg_exporter.ExcludeDatabases(exporterArgs.AutoDiscovery.DatabaseDenylist),
 			pg_exporter.IncludeDatabases(strings.Join(exporterArgs.AutoDiscovery.DatabaseAllowlist, ",")),
@@ -857,18 +847,11 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 		}
 		inst.exporterCollectors = append(inst.exporterCollectors, e)
 
-		if !exporterArgs.DisableDefaultMetrics {
-			collectorOpts := append([]pg_collector.Option{pg_collector.WithCollectionTimeout("10s")}, collectorFilters.options()...)
-			col, err := pg_collector.NewPostgresCollector(
-				c.opts.Logger,
-				exporterArgs.AutoDiscovery.DatabaseDenylist,
-				dsn,
-				exporterArgs.EnabledCollectors,
-				collectorOpts...,
-			)
-			if err != nil {
-				return fmt.Errorf("failed to create postgres collector: %w", err)
-			}
+		col, err := newEmbeddedExporterCollector(c.opts.Logger, exporterArgs, dsn)
+		if err != nil {
+			return fmt.Errorf("failed to create postgres collector: %w", err)
+		}
+		if col != nil {
 			if err := inst.registry.Register(col); err != nil {
 				return fmt.Errorf("failed to register postgres collector: %w", err)
 			}
