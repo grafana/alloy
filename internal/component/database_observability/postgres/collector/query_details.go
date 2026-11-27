@@ -77,10 +77,7 @@ type QueryDetails struct {
 	tableRegistry             *TableRegistry
 	enableErrorLogsProcessing bool
 	normalizer                *sqllexer.Normalizer
-	// lastEmittedAt records the wall-clock time at which OP_QUERY_ASSOCIATION
-	// was last emitted for a query, used to throttle logging
-	// to at most one emission per EmitInterval per query.
-	lastEmittedAt map[queryDetailsKey]time.Time
+	lastEmissionByQuery       database_observability.EmissionStateByKey[queryDetailsKey]
 	// unvalidated tracks schemas that were unavailable when a query's parsed
 	// tables were emitted, so the query can be retried once any of them appears.
 	unvalidated map[queryDetailsKey]map[schema]struct{}
@@ -106,7 +103,7 @@ func NewQueryDetails(args QueryDetailsArguments) (*QueryDetails, error) {
 		tableRegistry:             args.TableRegistry,
 		enableErrorLogsProcessing: args.EnableErrorLogsProcessing,
 		normalizer:                sqllexer.NewNormalizer(sqllexer.WithCollectTables(true), sqllexer.WithCollectComments(true), sqllexer.WithKeepIdentifierQuotation(true)),
-		lastEmittedAt:             map[queryDetailsKey]time.Time{},
+		lastEmissionByQuery:       database_observability.EmissionStateByKey[queryDetailsKey]{},
 		unvalidated:               map[queryDetailsKey]map[schema]struct{}{},
 		now:                       time.Now,
 		logger:                    args.Logger.With("collector", QueryDetailsCollector),
@@ -196,14 +193,18 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 			}
 		}
 		key := queryDetailsKey{database: databaseName, queryID: queryID, fingerprint: fp}
-		if last, ok := c.lastEmittedAt[key]; ok && now.Sub(last) < database_observability.EmitInterval {
-			if missing := c.unvalidated[key]; len(missing) == 0 || !c.anySchemaAvailable(databaseName, missing) {
+		if last, ok := c.lastEmissionByQuery[key]; ok && now.Sub(last.LastEmittedAt) < database_observability.EmitInterval {
+			missingSchemas, pending := c.unvalidated[key]
+			if !last.PendingValidation || !pending || !c.anySchemaAvailable(databaseName, missingSchemas) {
 				continue
 			}
 		}
 
 		missingSchemas := c.emit(databaseName, queryID, queryText, fp)
-		c.lastEmittedAt[key] = now
+		c.lastEmissionByQuery[key] = database_observability.EmissionState{
+			LastEmittedAt:     now,
+			PendingValidation: len(missingSchemas) > 0,
+		}
 		if len(missingSchemas) > 0 {
 			c.unvalidated[key] = missingSchemas
 		} else {
@@ -298,9 +299,9 @@ func (c *QueryDetails) anySchemaAvailable(database database, missingSchemas map[
 
 // pruneThrottle drops entries whose last emission was at least EmitInterval ago
 func (c *QueryDetails) pruneThrottle(now time.Time) {
-	for key, last := range c.lastEmittedAt {
-		if now.Sub(last) >= database_observability.EmitInterval {
-			delete(c.lastEmittedAt, key)
+	c.lastEmissionByQuery.PruneExpired(now)
+	for key := range c.unvalidated {
+		if _, ok := c.lastEmissionByQuery[key]; !ok {
 			delete(c.unvalidated, key)
 		}
 	}
