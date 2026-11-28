@@ -33,6 +33,11 @@ func TestVM_Evaluate_Literals(t *testing.T) {
 		"number to float64": {`23`, float64(23)},
 		"number to string":  {`24`, string("24")},
 
+		"number with leading zero to int":       {`010`, int(10)},
+		"number with leading zeros to int":      {`0100`, int(100)},
+		"number with leading zero and 8 to int": {`08`, int(8)},
+		"number with leading zero to string":    {`010`, string("10")},
+
 		"float to float32": {`3.2`, float32(3.2)},
 		"float to float64": {`3.5`, float64(3.5)},
 		"float to string":  {`3.9`, string("3.9")},
@@ -123,6 +128,7 @@ func TestVM_Evaluate(t *testing.T) {
 		{`3 == 5`, bool(false)},
 		{`3 == 3`, bool(true)},
 		{`3 != 5`, bool(true)},
+		{`010 == 010.0`, bool(true)},
 		{`3 < 5`, bool(true)},
 		{`3 <= 5`, bool(true)},
 		{`3 > 5`, bool(false)},
