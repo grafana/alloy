@@ -23,7 +23,7 @@ func ValueFromLiteral(lit string, tok token.Token) (value.Value, error) {
 			return value.Int(intVal), nil
 		}
 
-		uintVal, err2 := strconv.ParseUint(lit, 0, 64)
+		uintVal, err2 := strconv.ParseUint(lit, 10, 64)
 		if err2 == nil {
 			return value.Uint(uintVal), nil
 		}

@@ -198,3 +198,23 @@ func ExampleUnmarshalValue_leadingZeroEquality() {
 	fmt.Println(result)
 	// Output: true
 }
+
+func ExampleUnmarshalValue_unsignedLeadingZeros() {
+	inputs := []string{
+		"09223372036854775808",
+		"018446744073709551615",
+	}
+
+	for _, input := range inputs {
+		var num uint64
+		if err := syntax.UnmarshalValue([]byte(input), &num); err != nil {
+			panic(err)
+		}
+
+		fmt.Printf("%s = %d\n", input, num)
+	}
+
+	// Output:
+	// 09223372036854775808 = 9223372036854775808
+	// 018446744073709551615 = 18446744073709551615
+}
