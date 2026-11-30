@@ -205,6 +205,7 @@ You can use the following blocks with `beyla.ebpf`:
 | `ebpf` > [`maps_config`][maps config]                                  | Configures eBPF map sizing.                                                                        | no       |
 | [`exceptions`][exceptions] | Configures runtime exception capture for instrumented services. | no |
 | `exceptions` > [`go`][go exceptions] | Configures Go panic and formatted error capture. | no |
+| `exceptions` > [`python`][python exceptions] | Configures Python exception capture. | no |
 | [`filters`][filters]                                                   | Configures filtering of attributes.                                                                | no       |
 | `filters` > [`application`][application filters]                       | Configures filtering of application attributes.                                                    | no       |
 | `filters` > [`network`][network filters]                               | Configures filtering of network attributes.                                                        | no       |
@@ -262,6 +263,7 @@ You can use the following blocks with `beyla.ebpf`:
 [network filters]: #network-filters
 [exceptions]: #exceptions
 [go exceptions]: #go
+[python exceptions]: #python
 [output]: #output
 [injector]: #injector
 [injector webhook]: #webhook
@@ -373,6 +375,10 @@ The `select` block configures which attributes to include or exclude for specifi
 Each attribute can be an attribute name or a wildcard, for example, `k8s.dst.*` to include all the attributes starting with `k8s.dst`.
 
 `exclude` is a list to of attribute names/wildcards containing the attributes to remove from the `include` list, or from the default attribute set.
+
+By default, the HTTP server request duration, request body size, and response body size histograms omit `server.address` and `server.port`.
+If a dashboard or alert groups by host or port, add the corresponding attributes to the `include` list for each histogram it queries.
+An explicit `include` list replaces that histogram's defaults, so include any other attributes your queries use.
 
 The following example shows how you can include and exclude specific attributes:
 
@@ -846,6 +852,14 @@ Set `exceptions.enabled` to `true` to enable capture.
 | `formatted_errors` | `bool` | Captures errors created with `fmt.Errorf`. | `false` | no |
 | `panics` | `bool` | Captures Go panics. | `true` | no |
 
+#### `python`
+
+When you enable exception capture, Beyla can report CPython request exceptions as OpenTelemetry log records when the server returns an HTTP status code of 500 or higher.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `enabled` | `bool` | Captures Python exceptions when `exceptions.enabled` is `true`. | `true` | no |
+
 ### `filters`
 
 The `filters` block allows you to filter both application and network metrics by attribute values.
@@ -929,6 +943,7 @@ The accepted values are `always_on`, `always_off`, and `trace_based`.
 * `application_span_sizes` exports span size metrics for trace analysis.
 * `application_host` exports application-level host metrics for host-based pricing.
 * `application_runtime` exports language-runtime metrics (for example JVM, .NET, Go, and Node.js runtime metrics) from instrumented processes.
+* `gpu` exports hardware metrics for AMD and Intel GPUs when Alloy can read the driver data in `/sys`. The `all` feature group includes `gpu`. The embedded Beyla binary lacks the NVIDIA Management Library (NVML) support required for NVIDIA hardware metrics.
 * `network` exports network-level metrics.
 * `network_inter_zone` exports network-level inter-zone metrics.
 * `stats` exports kernel-level connection statistics per service.
