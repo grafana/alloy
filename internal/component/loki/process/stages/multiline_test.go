@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/grafana/loki/pkg/push"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -271,53 +273,90 @@ func TestMultilineStageMaxWaitTime(t *testing.T) {
 	}, 2*time.Second, 100*time.Millisecond)
 }
 
-// TestMultilineStageStreamsCleanup verifies that the streams is empty after the stopping.
-func TestMultilineStageStreamsCleanup(t *testing.T) {
-	cfgs := loadConfig(`
-	stage.multiline {
-		firstline     = "^START"
-		max_wait_time = "50ms"
-		trim_newlines = true
-	}
-	`)
+// TestMultilineStageFlushOnShutdown verifies that held blocks are flushed when
+// stop is called, and counted as dropped when the flush fails.
+func TestMultilineStageFlushOnShutdown(t *testing.T) {
+	now := time.Now()
 
-	var (
-		mu  sync.Mutex
-		res []Entry
-	)
-	next := func(_ context.Context, entries []Entry) error {
-		mu.Lock()
-		res = append(res, entries...)
-		mu.Unlock()
-		return nil
+	type testCase struct {
+		name            string
+		nextErr         error
+		expected        []Entry
+		expectedMetrics string
 	}
 
-	p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, cfgs, next)
-	require.NoError(t, err)
-	ms, ok := p.stages[0].(*multilineStage)
-	require.True(t, ok)
-
-	require.NoError(t, p.process(context.Background(), []Entry{
-		newEntry(map[string]any{}, model.LabelSet{"value": "stream-a"}, "START a", time.Now()),
-	}))
-
-	require.NoError(t, p.process(context.Background(), []Entry{
-		newEntry(map[string]any{}, model.LabelSet{"value": "stream-b"}, "START b", time.Now()),
-	}))
-
-	require.NoError(t, p.process(context.Background(), []Entry{
-		newEntry(map[string]any{}, model.LabelSet{"value": "stream-c"}, "START c", time.Now()),
-	}))
-
-	p.stop(t.Context())
-
-	require.Equal(t, 3, len(res))
-	var count int
-	for i := range ms.streams.stripes {
-		count += len(ms.streams.stripes[i].data)
+	tests := []testCase{
+		{
+			name: "flushes held blocks",
+			expected: []Entry{
+				newEntry(map[string]any{"value": "stream-a"}, model.LabelSet{"value": "stream-a"}, "START a\nline a", now),
+				newEntry(map[string]any{"value": "stream-b"}, model.LabelSet{"value": "stream-b"}, "START b", now),
+				newEntry(map[string]any{"value": "stream-c"}, model.LabelSet{"value": "stream-c"}, "START c", now),
+			},
+			expectedMetrics: `
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="multiline_stage_flush"} 0
+`,
+		},
+		{
+			name:    "records dropped lines when flush fails",
+			nextErr: context.DeadlineExceeded,
+			expectedMetrics: `
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="multiline_stage_flush"} 3
+`,
+		},
 	}
 
-	require.Equal(t, 0, count, "streams should be empty after stop")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfgs := loadConfig(`
+			stage.multiline {
+				firstline     = "^START"
+				max_wait_time = "1m"
+				trim_newlines = true
+			}
+			`)
+
+			var collected []Entry
+			next := func(_ context.Context, entries []Entry) error {
+				if tt.nextErr != nil {
+					return tt.nextErr
+				}
+				collected = append(collected, entries...)
+				return nil
+			}
+
+			registry := prometheus.NewRegistry()
+			p, err := newPipeline(logging.NewSlogNop(), registry, featuregate.StabilityGenerallyAvailable, cfgs, next)
+			require.NoError(t, err)
+			ms, ok := p.stages[0].(*multilineStage)
+			require.True(t, ok)
+
+			require.NoError(t, p.process(context.Background(), []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-a"}, "START a", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-a"}, "line a", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-b"}, "START b", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-c"}, "START c", now),
+			}))
+			require.Empty(t, collected)
+
+			p.stop(t.Context())
+
+			assertEntriesUnordered(t, tt.expected, collected, entryCheckFNs{})
+			require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(tt.expectedMetrics), "loki_process_dropped_lines_total"))
+
+			var count int
+			for i := range ms.streams.stripes {
+				count += len(ms.streams.stripes[i].data)
+			}
+			require.Equal(t, 0, count, "streams should be empty after stop")
+		})
+	}
 }
 
 // TestMultilineStagePassThroughNoLabelRace is a race-detector regression test.
