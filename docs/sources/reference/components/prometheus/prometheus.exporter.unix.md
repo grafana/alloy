@@ -122,7 +122,7 @@ You can use the following arguments with the `arp` block:
 | ---------------- | --------- | --------------------------------------------------------------------------------------------------------| ------- | -------- |
 | `device_exclude` | `string`  | Regular expression of devices to exclude for `arp` collector. Mutually exclusive with `device_include`. |         | no       |
 | `device_include` | `string`  | Regular expression of devices to include for `arp` collector. Mutually exclusive with `device_exclude`. |         | no       |
-| `netlink`        | `boolean` | Use netlink to gather ARP stats instead of `/proc/net/arp`.                                             | `false` | no       |
+| `netlink`        | `bool`    | Use netlink to gather ARP stats instead of `/proc/net/arp`.                                             | `false` | no       |
 
 It is recommended to set `netlink` to `true` on systems with InfiniBand or other non-Ethernet devices.
 
@@ -134,7 +134,7 @@ You can use the following arguments with the `bcache` block:
 
 | Name             | Type      | Description                                           | Default | Required |
 | ---------------- | --------- | ----------------------------------------------------- | ------- | -------- |
-| `priority_stats` | `boolean` | Enable exposing of expensive `bcache` priority stats. | false   | no       |
+| `priority_stats` | `bool`    | Enable exposing of expensive `bcache` priority stats. | false   | no       |
 
 ### `cpu`
 
@@ -146,8 +146,8 @@ You can use the following arguments with the `cpu` block:
 | --------------- | --------- | ------------------------------------------------------------ | ------- | -------- |
 | `bugs_include`  | `string`  | Regular expression of `bugs` field in `cpu` info to filter.  |         | no       |
 | `flags_include` | `string`  | Regular expression of `flags` field in `cpu` info to filter. |         | no       |
-| `guest`         | `boolean` | Enable the `node_cpu_guest_seconds_total` metric.            | false   | no       |
-| `info`          | `boolean` | Enable the `cpu_info` metric for the `cpu` collector.        | false   | no       |
+| `guest`         | `bool`    | Enable the `node_cpu_guest_seconds_total` metric.            | false   | no       |
+| `info`          | `bool`    | Enable the `cpu_info` metric for the `cpu` collector.        | false   | no       |
 
 ### `disk`
 
@@ -250,7 +250,7 @@ You can use the following arguments with the `netclass` block:
 
 | Name                          | Type      | Description                                                           | Default | Required |
 | ----------------------------- | --------- | --------------------------------------------------------------------- | ------- | -------- |
-| `ignore_invalid_speed_device` | `boolean` | Ignore net devices with invalid speed values.                         | `false` | no       |
+| `ignore_invalid_speed_device` | `bool`    | Ignore net devices with invalid speed values.                         | `false` | no       |
 | `ignored_devices`             | `string`  | Regular expression of net devices to ignore for `netclass` collector. | `"^$"`  | no       |
 
 ### `netdev`
@@ -261,7 +261,7 @@ You can use the following arguments with the `netdev` block:
 
 | Name             | Type      | Description                                                                             | Default | Required |
 | ---------------- | --------- | --------------------------------------------------------------------------------------- | ------- | -------- |
-| `address_info`   | `boolean` | Enable collecting address-info for every device.                                        | `false` | no       |
+| `address_info`   | `bool`    | Enable collecting address-info for every device.                                        | `false` | no       |
 | `device_exclude` | `string`  | Regular expression of net devices to exclude. Mutually exclusive with `device_include`. |         | no       |
 | `device_include` | `string`  | Regular expression of net devices to include. Mutually exclusive with `device_exclude`. |         | no       |
 
@@ -293,7 +293,7 @@ You can use the following arguments with the `ntp` block:
 | `local_offset_tolerance` | `duration` | Offset between local clock and local NTPD time to tolerate.  | `"1ms"`       | no       |
 | `max_distance`           | `duration` | Max accumulated distance to the root.                        | `"3466080us"` | no       |
 | `protocol_version`       | `int`      | NTP protocol version.                                        | `4`           | no       |
-| `server_is_local`        | `boolean`  | Certifies that the server address isn't a public NTP server. | `false`       | no       |
+| `server_is_local`        | `bool`     | Certifies that the server address isn't a public NTP server. | `false`       | no       |
 | `server`                 | `string`   | NTP server to use for the collector.                         | `"127.0.0.1"` | no       |
 
 ### `perf`
@@ -306,9 +306,9 @@ You can use the following arguments with the `perf` block:
 | ---------------------------- | -------------- | ----------------------------------------------------------- | ------- | -------- |
 | `cache_profilers`            | `list(string)` | `Perf` cache profilers that should be collected.            |         | no       |
 | `cpus`                       | `string`       | List of CPUs from which `perf` metrics should be collected. |         | no       |
-| `disable_cache_profilers`    | `boolean`      | Disable `perf` cache profilers.                             | `false` | no       |
-| `disable_hardware_profilers` | `boolean`      | Disable `perf` hardware profilers.                          | `false` | no       |
-| `disable_software_profilers` | `boolean`      | Disable `perf` software profilers.                          | `false` | no       |
+| `disable_cache_profilers`    | `bool`         | Disable `perf` cache profilers.                             | `false` | no       |
+| `disable_hardware_profilers` | `bool`         | Disable `perf` hardware profilers.                          | `false` | no       |
+| `disable_software_profilers` | `bool`         | Disable `perf` software profilers.                          | `false` | no       |
 | `hardware_profilers`         | `list(string)` | `Perf` hardware profilers that should be collected.         |         | no       |
 | `software_profilers`         | `list(string)` | `Perf` software profilers that should be collected.         |         | no       |
 | `tracepoint`                 | `list(string)` | Array of `perf` tracepoints that should be collected.       |         | no       |
@@ -365,9 +365,9 @@ You can use the following arguments with the `systemd` block:
 
 | Name              | Type      | Description                                                                                                          | Default                                           | Required |
 | ----------------- | --------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------- |
-| `enable_restarts` | `boolean` | Enables service unit metric `service_restart_total`                                                                  | `false`                                           | no       |
-| `start_time`      | `boolean` | Enables service unit metric `unit_start_time_seconds`                                                                | `false`                                           | no       |
-| `task_metrics`    | `boolean` | Enables service unit task metrics `unit_tasks_current` and `unit_tasks_max.`                                         | `false`                                           | no       |
+| `enable_restarts` | `bool`    | Enables service unit metric `service_restart_total`                                                                  | `false`                                           | no       |
+| `start_time`      | `bool`    | Enables service unit metric `unit_start_time_seconds`                                                                | `false`                                           | no       |
+| `task_metrics`    | `bool`    | Enables service unit task metrics `unit_tasks_current` and `unit_tasks_max.`                                         | `false`                                           | no       |
 | `unit_exclude`    | `string`  | Regular expression of systemd units to exclude. Units must both match include and not match exclude to be collected. | `".+\\.(automount\|device\|mount\|scope\|slice)"` | no       |
 | `unit_include`    | `string`  | Regular expression of systemd units to include. Units must both match include and not match exclude to be collected. | `".+"`                                            | no       |
 
