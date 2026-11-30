@@ -61,6 +61,10 @@ type queryStoreTarget struct {
 	// replicaRolesSupported reports whether Query Store tags runtime statistics
 	// with the replica role that recorded them.
 	replicaRolesSupported bool
+	// cloudDBInternalQueriesColumnSupported reports whether
+	// sys.query_store_query has the is_clouddb_internal_query column, which
+	// marks the queries Azure SQL runs for its own services.
+	cloudDBInternalQueriesColumnSupported bool
 }
 
 // queryRowContexter is satisfied by both *sql.DB and *sql.Conn, so
@@ -73,11 +77,12 @@ type queryRowContexter interface {
 // queryStoreOptions is the row selectQueryStoreState returns for the
 // connected database.
 type queryStoreOptions struct {
-	database              sql.NullString
-	actualState           sql.NullString
-	captureMode           sql.NullString
-	readonlyReason        sql.NullInt64
-	replicaRolesSupported bool
+	database                              sql.NullString
+	actualState                           sql.NullString
+	captureMode                           sql.NullString
+	readonlyReason                        sql.NullInt64
+	replicaRolesSupported                 bool
+	cloudDBInternalQueriesColumnSupported bool
 }
 
 // usable reports whether the collectors can read Query Store in this state.
@@ -94,7 +99,7 @@ func queryStoreState(ctx context.Context, q queryRowContexter, queryTimeout time
 	var o queryStoreOptions
 	err := withQueryTimeout(ctx, queryTimeout, func(queryCtx context.Context) error {
 		return q.QueryRowContext(queryCtx, selectQueryStoreState).
-			Scan(&o.database, &o.actualState, &o.captureMode, &o.readonlyReason, &o.replicaRolesSupported)
+			Scan(&o.database, &o.actualState, &o.captureMode, &o.readonlyReason, &o.replicaRolesSupported, &o.cloudDBInternalQueriesColumnSupported)
 	})
 	return o, err
 }
@@ -127,7 +132,13 @@ func checkQueryStoreState(ctx context.Context, db *sql.DB, queryTimeout time.Dur
 
 	switch state := strings.ToUpper(strings.TrimSpace(opts.actualState.String)); state {
 	case queryStoreStateReadWrite:
-		return queryStoreTarget{database: opts.database.String, mode: queryStoreModePrimary, roleType: replicaRolePrimary, replicaRolesSupported: opts.replicaRolesSupported}, true
+		return queryStoreTarget{
+			database:                              opts.database.String,
+			mode:                                  queryStoreModePrimary,
+			roleType:                              replicaRolePrimary,
+			replicaRolesSupported:                 opts.replicaRolesSupported,
+			cloudDBInternalQueriesColumnSupported: opts.cloudDBInternalQueriesColumnSupported,
+		}, true
 	case queryStoreStateReadCaptureSecondary:
 		roleType, err := secondaryReplicaRole(ctx, db, queryTimeout)
 		if err != nil {
@@ -139,7 +150,13 @@ func checkQueryStoreState(ctx context.Context, db *sql.DB, queryTimeout time.Dur
 				"actual_state", opts.actualState.String)
 			return queryStoreTarget{}, false
 		}
-		return queryStoreTarget{database: opts.database.String, mode: queryStoreModeSecondary, roleType: roleType, replicaRolesSupported: opts.replicaRolesSupported}, true
+		return queryStoreTarget{
+			database:                              opts.database.String,
+			mode:                                  queryStoreModeSecondary,
+			roleType:                              roleType,
+			replicaRolesSupported:                 opts.replicaRolesSupported,
+			cloudDBInternalQueriesColumnSupported: opts.cloudDBInternalQueriesColumnSupported,
+		}, true
 	default:
 		logger.Warn("Query Store is not readable; skipping collection",
 			"actual_state", opts.actualState.String,

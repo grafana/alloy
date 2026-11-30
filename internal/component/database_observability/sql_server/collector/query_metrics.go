@@ -181,7 +181,9 @@ func (c *QueryMetrics) collect(ctx context.Context) error {
 
 // queryMetricsStatement returns the statement and arguments that read the
 // executions recorded by the connected server's replica role. On a primary
-// whose Query Store doesn't record replica roles, every row is read.
+// whose Query Store doesn't record replica roles, every row is read. Where
+// Query Store marks the queries Azure SQL runs for its own services, they're
+// skipped.
 func (c *QueryMetrics) queryMetricsStatement(target queryStoreTarget) (string, []any) {
 	args := []any{
 		sql.Named("limit", c.limit),
@@ -193,10 +195,17 @@ func (c *QueryMetrics) queryMetricsStatement(target queryStoreTarget) (string, [
 	// A secondary only reports READ_CAPTURE_SECONDARY when Query Store records
 	// replica roles, so the unfiltered statement is only needed on a primary.
 	if target.mode == queryStoreModePrimary && !target.replicaRolesSupported {
+		if target.cloudDBInternalQueriesColumnSupported {
+			return selectQueryMetricsExcludingCloudDBInternal, args
+		}
 		return selectQueryMetrics, args
 	}
 
-	return selectRoleQueryMetrics, append(args, sql.Named("role_type", target.roleType))
+	args = append(args, sql.Named("role_type", target.roleType))
+	if target.cloudDBInternalQueriesColumnSupported {
+		return selectRoleQueryMetricsExcludingCloudDBInternal, args
+	}
+	return selectRoleQueryMetrics, args
 }
 
 func (c *QueryMetrics) fetchQueryStoreMetrics(ctx context.Context, target queryStoreTarget, query string, args []any) ([]queryMetricSource, error) {
