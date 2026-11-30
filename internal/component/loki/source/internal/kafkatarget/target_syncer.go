@@ -52,7 +52,7 @@ func NewSyncer(
 	if err := validateConfig(&cfg); err != nil {
 		return nil, err
 	}
-	config, err := newSaramaConfig(cfg)
+	config, err := newSaramaConfig(logger, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func NewSyncer(
 
 // newSaramaConfig builds the Sarama client configuration used by both the
 // client and the consumer group.
-func newSaramaConfig(cfg Config) (*sarama.Config, error) {
+func newSaramaConfig(logger *slog.Logger, cfg Config) (*sarama.Config, error) {
 	version, err := sarama.ParseKafkaVersion(cfg.KafkaConfig.Version)
 	if err != nil {
 		return nil, err
@@ -106,6 +106,13 @@ func newSaramaConfig(cfg Config) (*sarama.Config, error) {
 	config.Version = version
 	config.Consumer.Offsets.Initial = sarama.OffsetOldest
 	config.RackID = cfg.KafkaConfig.RackID
+
+	// Sarama only sends the rack ID in fetch requests for Kafka 2.3.0+, and
+	// brokers only select the closest replica from 2.4.0 (KIP-392, KAFKA-8443).
+	if config.RackID != "" && !version.IsAtLeast(sarama.V2_4_0_0) {
+		logger.Warn("rack_id requires Kafka version 2.4.0 or later and has no effect with the configured version",
+			"rack_id", config.RackID, "version", version.String())
+	}
 
 	switch cfg.KafkaConfig.Assignor {
 	case sarama.StickyBalanceStrategyName:

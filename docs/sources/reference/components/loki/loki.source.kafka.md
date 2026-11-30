@@ -56,6 +56,8 @@ Labels from the `labels` argument are applied to every message that the componen
 
 The `rack_id` setting enables rack-aware replica selection.
 When it's set and the brokers use a rack-aware replica selector, the component fetches from the closest replica instead of the partition leader.
+`rack_id` requires `version` to be `"2.4.0"` or later.
+With the default `version` of `"2.2.1"` or any version earlier than `"2.4.0"`, `rack_id` has no effect and the component logs a warning.
 
 The `relabel_rules` field can make use of the `rules` export value from a [`loki.relabel`][loki.relabel] component to apply one or more relabeling rules to log entries before they're forwarded to the list of receivers in `forward_to`.
 

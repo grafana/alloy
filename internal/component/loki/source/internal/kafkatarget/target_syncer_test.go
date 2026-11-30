@@ -1,8 +1,10 @@
 package kafkatarget
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"testing"
 	"time"
@@ -332,18 +334,42 @@ func Test_withAuthentication(t *testing.T) {
 }
 
 func Test_newSaramaConfig_RackID(t *testing.T) {
-	cfg := Config{
-		KafkaConfig: TargetConfig{
-			Brokers: []string{"localhost:9092"},
-			Topics:  []string{"topic1"},
-			Version: "2.2.1",
-			RackID:  "eu-west-1a",
-		},
+	tests := map[string]struct {
+		version  string
+		rackID   string
+		wantWarn bool
+	}{
+		"before 2.3.0 warns":          {version: "2.2.1", rackID: "eu-west-1a", wantWarn: true},
+		"2.3.0 warns":                 {version: "2.3.0", rackID: "eu-west-1a", wantWarn: true},
+		"2.4.0 does not warn":         {version: "2.4.0", rackID: "eu-west-1a"},
+		"after 2.4.0 does not warn":   {version: "3.6.0", rackID: "eu-west-1a"},
+		"unset rack_id does not warn": {version: "2.2.1"},
 	}
 
-	saramaCfg, err := newSaramaConfig(cfg)
-	require.NoError(t, err)
-	require.Equal(t, "eu-west-1a", saramaCfg.RackID)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+
+			saramaCfg, err := newSaramaConfig(logger, Config{
+				KafkaConfig: TargetConfig{
+					Brokers: []string{"localhost:9092"},
+					Topics:  []string{"topic1"},
+					Version: tt.version,
+					RackID:  tt.rackID,
+				},
+			})
+			require.NoError(t, err)
+			require.Equal(t, tt.rackID, saramaCfg.RackID)
+
+			if tt.wantWarn {
+				require.Contains(t, logs.String(), "level=WARN")
+				require.Contains(t, logs.String(), "rack_id requires Kafka version 2.4.0 or later")
+			} else {
+				require.Empty(t, logs.String())
+			}
+		})
+	}
 }
 
 func Test_newSaramaConfig_Assignor(t *testing.T) {
@@ -361,7 +387,7 @@ func Test_newSaramaConfig_Assignor(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			saramaCfg, err := newSaramaConfig(Config{
+			saramaCfg, err := newSaramaConfig(logging.NewSlogNop(), Config{
 				KafkaConfig: TargetConfig{
 					Brokers:  []string{"localhost:9092"},
 					Topics:   []string{"topic1"},
