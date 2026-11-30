@@ -43,11 +43,11 @@ You can use the following arguments with `prometheus.exporter.unix`:
 | `sysfs_path`               | `string`       | The sysfs mount point.                                                      | `"/sys"`           | no       |
 | `udev_data_path`           | `string`       | The udev data path.                                                         | `"/run/udev/data"` | no       |
 
-`set_collectors` defines a hand-picked list of enabled-by-default collectors.
-If set, anything not provided in that list is disabled by default.
+`set_collectors` replaces the default set of enabled collectors.
+If you set it, the component disables every collector that isn't in the list.
 Refer to the [Collectors list](#collectors-list) for the default set of enabled collectors for each supported operating system.
 
-`enable_collectors` enables more collectors over the default set, or on top of the ones provided in `set_collectors`.
+`enable_collectors` enables more collectors in addition to the default set, or in addition to the collectors in `set_collectors`.
 
 `disable_collectors` adds collectors to the default set of disabled collectors.
 If a collector is in both `disable_collectors` and `enable_collectors`, `enable_collectors` takes precedence.
