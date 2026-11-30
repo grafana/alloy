@@ -159,10 +159,10 @@ The `disk` block configures the `diskstats` collector.
 
 You can use the following arguments with the `disk` block:
 
-| Name             | Type     | Description                                                                                    | Default                                                        | Required |
-| ---------------- | -------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------- |
-| `device_exclude` | `string` | Regular expression of devices to exclude for `diskstats`.                                      | `"^(ram\|loop\|fd\|(h\|s\|v\|xv)d[a-z]\|nvme\\d+n\\d+p)\\d+$"` | no       |
-| `device_include` | `string` | Regular expression of devices to include for `diskstats`. If set, `device_exclude` is ignored. |                                                                | no       |
+| Name             | Type     | Description                                                                                                      | Default                                                        | Required |
+| ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------- |
+| `device_exclude` | `string` | Regular expression of devices to exclude for `diskstats`.                                                        | `"^(ram\|loop\|fd\|(h\|s\|v\|xv)d[a-z]\|nvme\\d+n\\d+p)\\d+$"` | no       |
+| `device_include` | `string` | Regular expression of devices to include for `diskstats`. If you set it, the component ignores `device_exclude`. |                                                                | no       |
 
 ### `ethtool`
 
