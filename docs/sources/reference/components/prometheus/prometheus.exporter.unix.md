@@ -227,10 +227,12 @@ The `hwmon` block configures the `hwmon` collector.
 
 You can use the following arguments with the `hwmon` block:
 
-| Name           | Type     | Description                                                                          | Default | Required |
-| -------------- | -------- | ------------------------------------------------------------------------------------ | ------- | -------- |
-| `chip_include` | `string` | Regular expression of `hwmon` chip to include. Mutually exclusive to `chip-exclude`. |         | no       |
-| `chip_exclude` | `string` | Regular expression of `hwmon` chip to exclude. Mutually exclusive to `chip-include`. |         | no       |
+| Name           | Type     | Description                                     | Default | Required |
+| -------------- | -------- | ----------------------------------------------- | ------- | -------- |
+| `chip_exclude` | `string` | Regular expression of `hwmon` chips to exclude. |         | no       |
+| `chip_include` | `string` | Regular expression of `hwmon` chips to include. |         | no       |
+
+If you set both `chip_include` and `chip_exclude`, a chip must match `chip_include` and not match `chip_exclude`.
 
 ### `ipvs`
 
