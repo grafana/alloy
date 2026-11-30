@@ -118,11 +118,13 @@ The `arp` block configures the `arp` collector.
 
 You can use the following arguments with the `arp` block:
 
-| Name             | Type      | Description                                                                                             | Default | Required |
-| ---------------- | --------- | --------------------------------------------------------------------------------------------------------| ------- | -------- |
-| `device_exclude` | `string`  | Regular expression of devices to exclude for `arp` collector. Mutually exclusive with `device_include`. |         | no       |
-| `device_include` | `string`  | Regular expression of devices to include for `arp` collector. Mutually exclusive with `device_exclude`. |         | no       |
-| `netlink`        | `bool`    | Use netlink to gather ARP stats instead of `/proc/net/arp`.                                             | `false` | no       |
+| Name             | Type     | Description                                                       | Default | Required |
+| ---------------- | -------- | ----------------------------------------------------------------- | ------- | -------- |
+| `device_exclude` | `string` | Regular expression of devices to exclude for the `arp` collector. |         | no       |
+| `device_include` | `string` | Regular expression of devices to include for the `arp` collector. |         | no       |
+| `netlink`        | `bool`   | Use netlink to gather ARP stats instead of `/proc/net/arp`.       | `false` | no       |
+
+If you set both `device_include` and `device_exclude`, a device must match `device_include` and not match `device_exclude`.
 
 It is recommended to set `netlink` to `true` on systems with InfiniBand or other non-Ethernet devices.
 
@@ -166,11 +168,13 @@ The `ethtool` block configures the `ethtool` collector.
 
 You can use the following arguments with the `ethtool` block:
 
-| Name              | Type     | Description                                                                                   | Default | Required |
-| ----------------- | -------- | --------------------------------------------------------------------------------------------- | ------- | -------- |
-| `device_exclude`  | `string` | Regular expression of `ethtool` devices to exclude. Mutually exclusive with `device_include`. |         | no       |
-| `device_include`  | `string` | Regular expression of `ethtool` devices to include. Mutually exclusive with `device_exclude`. |         | no       |
-| `metrics_include` | `string` | Regular expression of `ethtool` stats to include.                                             | `.*`    | no       |
+| Name              | Type     | Description                                         | Default | Required |
+| ----------------- | -------- | --------------------------------------------------- | ------- | -------- |
+| `device_exclude`  | `string` | Regular expression of `ethtool` devices to exclude. |         | no       |
+| `device_include`  | `string` | Regular expression of `ethtool` devices to include. |         | no       |
+| `metrics_include` | `string` | Regular expression of `ethtool` stats to include.   | `.*`    | no       |
+
+If you set both `device_include` and `device_exclude`, a device must match `device_include` and not match `device_exclude`.
 
 ### `filesystem`
 
