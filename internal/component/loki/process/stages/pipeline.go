@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -70,7 +71,7 @@ type starter interface {
 // stopper is implemented by stages that need to flush buffered entries or
 // release resources when the pipeline shuts down.
 type stopper interface {
-	stop()
+	stop(ctx context.Context)
 }
 
 // Pipeline passes log entries down to each stage for mutation and/or label extraction.
@@ -143,7 +144,7 @@ func (p *Pipeline) Start(in chan loki.Entry, out chan<- loki.Entry) {
 func (p *Pipeline) Stop() {
 	p.cancel()
 	p.wg.Wait()
-	p.inner.stop()
+	p.inner.stop(context.Background())
 }
 
 var _ loki.Consumer = (*PipelineConsumer)(nil)
@@ -200,9 +201,13 @@ func (p *PipelineConsumer) Consume(ctx context.Context, batch loki.Batch) error 
 // in flight or can start after this point. A racing Consume can buffer an entry
 // after the flush has passed it, and nothing will forward it.
 func (p *PipelineConsumer) Stop() {
+	const stopFlushTimeout = 10 * time.Second
+
 	// TODO(kalleep): Release entries blocked inside a stage (e.g. stage.limit)
 	// on shutdown, like Pipeline.Stop does.
-	p.inner.stop()
+	ctx, cancel := context.WithTimeout(context.Background(), stopFlushTimeout)
+	defer cancel()
+	p.inner.stop(ctx)
 }
 
 func (p *PipelineConsumer) collect(ctx context.Context, entries []Entry) error {
@@ -246,7 +251,7 @@ func newPipeline(
 			next:         next,
 		})
 		if err != nil {
-			p.stop()
+			p.stop(context.Background())
 			return nil, fmt.Errorf("invalid stage config %w", err)
 		}
 
@@ -277,13 +282,13 @@ func (p *pipeline) process(ctx context.Context, entries []Entry) error {
 	return p.next(ctx, entries)
 }
 
-func (p *pipeline) stop() {
+func (p *pipeline) stop(ctx context.Context) {
 	// stages is stored in the reverse of its config order, so iterate
 	// backwards to stop in the original, upstream-first order.
 	for _, s := range slices.Backward(p.stages) {
 		c, ok := s.(stopper)
 		if ok {
-			c.stop()
+			c.stop(ctx)
 		}
 	}
 }

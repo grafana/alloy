@@ -225,6 +225,6 @@ func (m *matchKeepStage) collect(ctx context.Context, entries []Entry) error {
 }
 
 // stop implements stopper.
-func (m *matchKeepStage) stop() {
-	m.pipeline.stop()
+func (m *matchKeepStage) stop(ctx context.Context) {
+	m.pipeline.stop(ctx)
 }

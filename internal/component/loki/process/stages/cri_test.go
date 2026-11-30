@@ -311,7 +311,7 @@ loki_process_cri_partial_lines_flushed_total 3
 	for _, e := range newEntries() {
 		require.NoError(t, p.process(context.Background(), []Entry{e}))
 	}
-	p.stop()
+	p.stop(t.Context())
 
 	assertEntriesUnordered(t, expected, collected, entryCheckFNs{})
 	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(expectedMetrics)))
@@ -374,7 +374,7 @@ func TestCRIStageNoContentLost(t *testing.T) {
 	}
 	require.NoError(t, p.process(context.Background(), batch))
 
-	p.stop()
+	p.stop(t.Context())
 
 	all := strings.Join(got, "")
 	for _, line := range want {
@@ -410,7 +410,7 @@ func TestCRIStageFlushOnShutdown(t *testing.T) {
 	}))
 	require.Empty(t, collected)
 
-	p.stop()
+	p.stop(t.Context())
 
 	expected := []Entry{
 		newEntry(

@@ -200,30 +200,32 @@ func (m *multilineStage) start() {
 				// it only affects blocks that already timed out. Something we
 				// can revisit in the future.
 				expired := m.streams.FlushOlderThan(time.Now().Add(-m.cfg.MaxWaitTime))
-				if len(expired) > 0 {
-					ctx, cancel := context.WithTimeout(context.Background(), multilineFlushTimeout)
-					if err := m.next(ctx, expired); err != nil {
-						m.logger.Error("failed to flush", "err", err)
-					}
-					cancel()
+				if len(expired) == 0 {
+					continue
 				}
+
+				ctx, cancel := context.WithTimeout(context.Background(), multilineFlushTimeout)
+				if err := m.next(ctx, expired); err != nil {
+					m.logger.Error("failed to flush", "err", err)
+				}
+				cancel()
 			}
 		}
 	})
 }
 
 // stop implements stopper.
-func (m *multilineStage) stop() {
+func (m *multilineStage) stop(ctx context.Context) {
 	m.once.Do(func() { close(m.done) })
 	m.wg.Wait()
 
 	entries := m.streams.FlushAll()
-	if len(entries) > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), multilineFlushTimeout)
-		defer cancel()
-		if err := m.next(ctx, entries); err != nil {
-			m.logger.Error("failed to flush", "err", err)
-		}
+	if len(entries) == 0 {
+		return
+	}
+
+	if err := m.next(ctx, entries); err != nil {
+		m.logger.Error("failed to flush", "err", err)
 	}
 }
 

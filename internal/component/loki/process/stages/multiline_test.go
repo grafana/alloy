@@ -249,7 +249,7 @@ func TestMultilineStageMaxWaitTime(t *testing.T) {
 
 	p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, cfgs, next)
 	require.NoError(t, err)
-	defer p.stop()
+	defer p.stop(t.Context())
 
 	require.NoError(t, p.process(context.Background(), []Entry{entries[0]}))
 	require.NoError(t, p.process(context.Background(), []Entry{entries[1]}))
@@ -309,7 +309,7 @@ func TestMultilineStageStreamsCleanup(t *testing.T) {
 		newEntry(map[string]any{}, model.LabelSet{"value": "stream-c"}, "START c", time.Now()),
 	}))
 
-	p.stop()
+	p.stop(t.Context())
 
 	require.Equal(t, 3, len(res))
 	var count int
@@ -359,7 +359,7 @@ func TestMultilineStagePassThroughNoLabelRace(t *testing.T) {
 	}
 
 	wg.Wait()
-	p.stop()
+	p.stop(t.Context())
 }
 
 func TestValidateMultilineConfig(t *testing.T) {

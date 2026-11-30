@@ -143,11 +143,7 @@ func (c *criStage) process(ctx context.Context, entries []Entry) error {
 	return c.next(ctx, out)
 }
 
-func (c *criStage) stop() {
-	const flushTimeout = 5 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
-	defer cancel()
-
+func (c *criStage) stop(ctx context.Context) {
 	entries := c.partialLinesStriped.FlushAll()
 	if len(entries) == 0 {
 		return
