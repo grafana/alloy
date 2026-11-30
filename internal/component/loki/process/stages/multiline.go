@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/grafana/loki/pkg/push"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
@@ -22,7 +23,10 @@ var (
 	errMultilineStageEmptyConfig = errors.New("multiline stage config must define `firstline` regular expression")
 )
 
-const multilineFlushTimeout = 10 * time.Second
+const (
+	multilineFlushTimeout    = 10 * time.Second
+	multilineFlushDropReason = "multiline_stage_flush"
+)
 
 // MultilineConfig contains the configuration for a Multiline stage.
 type MultilineConfig struct {
@@ -70,6 +74,8 @@ func newMultilineStage(config MultilineConfig, opts stageOpts) *multilineStage {
 		cfg:     config,
 		streams: newMultilineStreamsStriped(),
 		done:    make(chan struct{}),
+
+		linesDropped: opts.metrics.linesDropped.WithLabelValues(multilineFlushDropReason),
 	}
 }
 
@@ -84,6 +90,8 @@ type multilineStage struct {
 	done chan struct{}
 	once sync.Once
 	wg   sync.WaitGroup
+
+	linesDropped prometheus.Counter
 }
 
 func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
@@ -225,7 +233,13 @@ func (m *multilineStage) stop(ctx context.Context) {
 	}
 
 	if err := m.next(ctx, entries); err != nil {
-		m.logger.Error("failed to flush", "err", err)
+		m.linesDropped.Add(float64(len(entries)))
+
+		dropped := make(map[string]int)
+		for _, e := range entries {
+			dropped[e.Labels.String()]++
+		}
+		m.logger.Error("dropped held multiline blocks that could not be flushed on stop", "lines", len(entries), "streams", dropped, "err", err)
 	}
 }
 

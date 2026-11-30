@@ -60,6 +60,7 @@ func newCRIStage(cfg CRIConfig, opts stageOpts) *criStage {
 		partialLinesStriped: newPartialLinesStriped(cfg, logger, linesTruncated, linesFlushed),
 		linesFlushed:        linesFlushed,
 		linesTruncated:      linesTruncated,
+		linesDropped:        opts.metrics.linesDropped.WithLabelValues(criFlushDropReason),
 	}
 }
 
@@ -93,9 +94,12 @@ type criStage struct {
 
 	linesFlushed   prometheus.Counter
 	linesTruncated prometheus.Counter
+	linesDropped   prometheus.Counter
 }
 
 const (
+	criFlushDropReason = "cri_stage_flush"
+
 	criFlags   = "flags"
 	criStream  = "stream"
 	criContent = "content"
@@ -150,7 +154,13 @@ func (c *criStage) stop(ctx context.Context) {
 	}
 
 	if err := c.next(ctx, entries); err != nil {
-		c.logger.Error("failed to flush held partial lines on stop", "err", err)
+		c.linesDropped.Add(float64(len(entries)))
+
+		dropped := make(map[string]int)
+		for _, e := range entries {
+			dropped[e.Labels.String()]++
+		}
+		c.logger.Error("dropped held partial lines that could not be flushed on stop", "lines", len(entries), "streams", dropped, "err", err)
 	}
 }
 
