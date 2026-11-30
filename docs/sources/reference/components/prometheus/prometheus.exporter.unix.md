@@ -371,13 +371,15 @@ The `systemd` block configures the `systemd` collector.
 
 You can use the following arguments with the `systemd` block:
 
-| Name              | Type      | Description                                                                                                          | Default                                           | Required |
-| ----------------- | --------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------- |
-| `enable_restarts` | `bool`    | Enables service unit metric `node_systemd_service_restart_total`.                                                    | `false`                                           | no       |
-| `start_time`      | `bool`    | Enables service unit metric `node_systemd_unit_start_time_seconds`.                                                  | `false`                                           | no       |
-| `task_metrics`    | `bool`    | Enables service unit task metrics `node_systemd_unit_tasks_current` and `node_systemd_unit_tasks_max`.               | `false`                                           | no       |
-| `unit_exclude`    | `string`  | Regular expression of systemd units to exclude. Units must both match include and not match exclude to be collected. | `".+\\.(automount\|device\|mount\|scope\|slice)"` | no       |
-| `unit_include`    | `string`  | Regular expression of systemd units to include. Units must both match include and not match exclude to be collected. | `".+"`                                            | no       |
+| Name              | Type      | Description                                                                                            | Default                                           | Required |
+| ----------------- | --------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | -------- |
+| `enable_restarts` | `bool`    | Enables service unit metric `node_systemd_service_restart_total`.                                      | `false`                                           | no       |
+| `start_time`      | `bool`    | Enables service unit metric `node_systemd_unit_start_time_seconds`.                                    | `false`                                           | no       |
+| `task_metrics`    | `bool`    | Enables service unit task metrics `node_systemd_unit_tasks_current` and `node_systemd_unit_tasks_max`. | `false`                                           | no       |
+| `unit_exclude`    | `string`  | Regular expression of systemd units to exclude.                                                        | `".+\\.(automount\|device\|mount\|scope\|slice)"` | no       |
+| `unit_include`    | `string`  | Regular expression of systemd units to include.                                                        | `".+"`                                            | no       |
+
+The component collects a unit only if it matches `unit_include` and doesn't match `unit_exclude`.
 
 ### `tapestats`
 
