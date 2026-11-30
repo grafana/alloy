@@ -517,9 +517,11 @@ You can choose to enable a subset of collectors to limit the amount of metrics e
 
 ## Run on Docker/Kubernetes
 
-When running {{< param "PRODUCT_NAME" >}} in a Docker container, you need to bind mount the filesystem, procfs, and sysfs from the host machine, as well as set the corresponding arguments for the component to work.
+When you run {{< param "PRODUCT_NAME" >}} in a Docker container, bind mount the host root filesystem, procfs, and sysfs into the container.
+Set `rootfs_path`, `procfs_path`, and `sysfs_path` to the paths where you mount them.
 
-You may also need to add capabilities such as `SYS_TIME` and make sure that {{< param "PRODUCT_NAME" >}} is running with elevated privileges for some of the collectors to work properly.
+Some collectors require {{< param "PRODUCT_NAME" >}} to run with elevated privileges.
+On some systems, the `timex` collector also requires the `SYS_TIME` capability.
 
 ## Example
 
