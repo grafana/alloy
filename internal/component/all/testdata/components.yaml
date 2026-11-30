@@ -38,6 +38,7 @@
 - faro.receiver
 - local.file
 - local.file_match
+- loki.buffer
 - loki.echo
 - loki.enrich
 - loki.process

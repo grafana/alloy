@@ -30,6 +30,12 @@ components:
       Added to Alloy in v1.18.0 (2026-07-17). Reason awaiting human review for
       further details.
     expires: 2027-05-06
+  - name: loki.buffer
+    stability: experimental
+    reason: |-
+      Prototype for replaying logs that Adaptive Logs drops. The arguments,
+      the on-disk format and the replay marker may still change.
+    expires: 2027-05-30
   - name: loki.enrich
     stability: public-preview
     reason: |-

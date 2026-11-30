@@ -1,0 +1,285 @@
+// Package buffer implements the loki.buffer component.
+package buffer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/prometheus/common/model"
+	"go.uber.org/atomic"
+	"golang.org/x/time/rate"
+
+	"github.com/grafana/alloy/internal/component"
+	"github.com/grafana/alloy/internal/component/common/logql"
+	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/featuregate"
+)
+
+func init() {
+	component.Register(component.Registration{
+		Name:      "loki.buffer",
+		Stability: featuregate.StabilityExperimental,
+		Args:      Arguments{},
+		Exports:   Exports{},
+
+		Build: func(opts component.Options, args component.Arguments) (component.Component, error) {
+			return New(opts, args.(Arguments))
+		},
+	})
+}
+
+// Exports holds the values exported by the loki.buffer component.
+type Exports struct {
+	Receiver loki.LogsReceiver `alloy:"receiver,attr"`
+}
+
+const (
+	// defaultQueueSize is how many entries can wait to be written to disk
+	// before new entries are dropped.
+	defaultQueueSize = 10_000
+
+	partitionsDir = "partitions"
+)
+
+var _ component.Component = (*Component)(nil)
+
+// Component implements the loki.buffer component.
+type Component struct {
+	opts     component.Options
+	metrics  *metrics
+	receiver loki.LogsReceiver
+	queue    chan loki.Entry
+	fanout   *loki.Fanout
+	store    *stateStore
+	limiter  *rate.Limiter
+
+	replayMaxBytes atomic.Int64
+	replaySignal   chan struct{}
+	flushRequests  chan chan struct{}
+
+	// view is what the capture path reads for every entry. Update replaces
+	// it as a whole.
+	view atomic.Pointer[view]
+
+	// mu serializes Update and shutdown, and guards partitions.
+	mu         sync.Mutex
+	partitions map[string]*partition
+	stopped    bool
+}
+
+// view is an immutable snapshot of the config the capture path needs.
+type view struct {
+	label      model.LabelName
+	partitions map[string]*partition
+	exclusions []exclusion
+}
+
+// exclusion stops matching entries from being retained until until.
+type exclusion struct {
+	selector logql.Selector
+	until    time.Time
+}
+
+// New creates a new loki.buffer component.
+func New(o component.Options, args Arguments) (*Component, error) {
+	return newComponent(o, args, defaultQueueSize)
+}
+
+func newComponent(o component.Options, args Arguments, queueSize int) (*Component, error) {
+	if o.DataPath == "" {
+		return nil, errors.New("loki.buffer requires a data path")
+	}
+
+	store, err := loadState(filepath.Join(o.DataPath, stateFileName))
+	if err != nil {
+		// Starting with an empty state can replay an activation again, which
+		// is better than not buffering at all.
+		o.Logger.Warn("failed to load activation state, starting with an empty state", "err", err)
+	}
+
+	c := &Component{
+		opts:          o,
+		metrics:       newMetrics(o.Registerer),
+		receiver:      loki.NewLogsReceiver(loki.WithComponentID(o.ID)),
+		queue:         make(chan loki.Entry, queueSize),
+		fanout:        loki.NewFanout(args.ForwardTo),
+		store:         store,
+		limiter:       rate.NewLimiter(rate.Limit(args.ReplayRateLimit), int(args.ReplayRateLimit)),
+		replaySignal:  make(chan struct{}, 1),
+		flushRequests: make(chan chan struct{}),
+		partitions:    map[string]*partition{},
+	}
+
+	if err := c.removeUnconfiguredPartitions(args); err != nil {
+		return nil, err
+	}
+
+	if err := c.Update(args); err != nil {
+		c.closePartitions()
+		return nil, err
+	}
+
+	o.OnStateChange(Exports{Receiver: c.receiver})
+	return c, nil
+}
+
+// removeUnconfiguredPartitions deletes the data of partitions that were
+// removed from the config while Alloy wasn't running.
+func (c *Component) removeUnconfiguredPartitions(args Arguments) error {
+	dir := filepath.Join(c.opts.DataPath, partitionsDir)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	configured := make(map[string]struct{}, len(args.Partitions))
+	for _, p := range args.Partitions {
+		configured[p.Name] = struct{}{}
+	}
+	for _, e := range entries {
+		if _, ok := configured[e.Name()]; ok {
+			continue
+		}
+		c.opts.Logger.Info("deleting data of removed partition", "partition", e.Name())
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Run implements component.Component.
+func (c *Component) Run(ctx context.Context) error {
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.stopped = true
+		c.closePartitionsLocked()
+		if err := c.store.save(); err != nil {
+			c.opts.Logger.Warn("failed to save activation state", "err", err)
+		}
+	}()
+
+	var wg sync.WaitGroup
+	wg.Go(func() { c.runReceiver(ctx) })
+	wg.Go(func() { c.runWriter(ctx) })
+	wg.Go(func() { c.runReplay(ctx) })
+	wg.Wait()
+	return nil
+}
+
+// Update implements component.Component.
+func (c *Component) Update(args component.Arguments) error {
+	newArgs := args.(Arguments)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
+		return errors.New("component is stopped")
+	}
+
+	// Open new partitions first, so a failure leaves the running config
+	// untouched.
+	opened := map[string]*partition{}
+	for _, cfg := range newArgs.Partitions {
+		if _, ok := c.partitions[cfg.Name]; ok {
+			continue
+		}
+		p, err := openPartition(c.opts.Logger, filepath.Join(c.opts.DataPath, partitionsDir, cfg.Name), cfg)
+		if err != nil {
+			for _, p := range opened {
+				_ = p.remove()
+			}
+			return err
+		}
+		opened[cfg.Name] = p
+	}
+
+	partitions := make(map[string]*partition, len(newArgs.Partitions))
+	for _, cfg := range newArgs.Partitions {
+		if p, ok := opened[cfg.Name]; ok {
+			partitions[cfg.Name] = p
+			continue
+		}
+		p := c.partitions[cfg.Name]
+		p.setConfig(cfg)
+		partitions[cfg.Name] = p
+	}
+
+	removed := make([]*partition, 0)
+	for name, p := range c.partitions {
+		if _, ok := partitions[name]; !ok {
+			removed = append(removed, p)
+		}
+	}
+
+	now := time.Now()
+	added, err := c.store.apply(now, newArgs.Activations, newArgs.Partitions)
+	if err != nil {
+		// The generations are applied in memory. Failing to persist them only
+		// matters if Alloy restarts before the next successful write.
+		c.opts.Logger.Warn("failed to save activation state", "err", err)
+	}
+
+	exclusions := make([]exclusion, 0, len(newArgs.Activations))
+	for _, act := range newArgs.Activations {
+		if now.Before(act.Until) {
+			exclusions = append(exclusions, exclusion{selector: act.Selector, until: act.Until})
+		}
+	}
+
+	c.partitions = partitions
+	c.view.Store(&view{
+		label:      model.LabelName(newArgs.PartitionLabel),
+		partitions: partitions,
+		exclusions: exclusions,
+	})
+
+	// Removing a partition from the config deletes its data.
+	for _, p := range removed {
+		c.opts.Logger.Info("deleting data of removed partition", "partition", p.name)
+		if err := p.remove(); err != nil {
+			c.opts.Logger.Warn("failed to delete data of removed partition", "partition", p.name, "err", err)
+		}
+		c.metrics.deletePartition(p.name)
+	}
+
+	c.limiter.SetLimit(rate.Limit(newArgs.ReplayRateLimit))
+	c.limiter.SetBurst(int(newArgs.ReplayRateLimit))
+	c.replayMaxBytes.Store(int64(newArgs.ReplayMaxBytes))
+	c.fanout.UpdateChildren(newArgs.ForwardTo)
+
+	if added {
+		c.signalReplay()
+	}
+	return nil
+}
+
+func (c *Component) signalReplay() {
+	select {
+	case c.replaySignal <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Component) closePartitions() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closePartitionsLocked()
+}
+
+func (c *Component) closePartitionsLocked() {
+	for _, p := range c.partitions {
+		if err := p.close(); err != nil {
+			c.opts.Logger.Warn("failed to close partition", "partition", p.name, "err", fmt.Errorf("close: %w", err))
+		}
+	}
+}

@@ -240,6 +240,7 @@ The following components, grouped by namespace, _export_ Loki `LogsReceiver`.
 {{< /collapse >}}
 
 {{< collapse title="loki" >}}
+- [`loki.buffer`](../components/loki/loki.buffer)
 - [`loki.echo`](../components/loki/loki.echo)
 - [`loki.enrich`](../components/loki/loki.enrich)
 - [`loki.process`](../components/loki/loki.process)
@@ -272,6 +273,7 @@ The following components, grouped by namespace, _consume_ Loki `LogsReceiver`.
 {{< /collapse >}}
 
 {{< collapse title="loki" >}}
+- [`loki.buffer`](../components/loki/loki.buffer)
 - [`loki.enrich`](../components/loki/loki.enrich)
 - [`loki.process`](../components/loki/loki.process)
 - [`loki.relabel`](../components/loki/loki.relabel)
