@@ -45,7 +45,7 @@ You can use the following arguments with `otelcol.receiver.zipkin`:
 | `idle_timeout`           | `duration`                 | Maximum idle time before closing a keep-alive connection.                    | `"1m"`                                                     | no       |
 | `include_metadata`       | `bool`                     | Propagate incoming connection metadata to downstream consumers.              | `false`                                                    | no       |
 | `keep_alives_enabled`    | `boolean`                  | Deprecated. HTTP keep-alives are always enabled, and setting this to `false` returns an error. | `true`                                                     | no       |
-| `max_request_body_size`  | `string`                   | Maximum request body size the server will allow.                             | `"20MiB"`                                                  | no       |
+| `max_request_body_size`  | `string`                   | Maximum request body size the server allows.                                 | `"20MiB"`                                                  | no       |
 | `parse_string_tags`      | `bool`                     | Parse string tags and binary annotations into non-string types.              | `false`                                                    | no       |
 | `read_header_timeout`    | `duration`                 | Maximum time allowed to read request headers.                                | `"1m"`                                                     | no       |
 | `read_timeout`           | `duration`                 | Maximum time allowed to read an HTTP request, including the body.            | `""`                                                       | no       |
