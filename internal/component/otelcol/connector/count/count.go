@@ -27,6 +27,9 @@ const (
 
 	defaultMetricNameLogs = "log.record.count"
 	defaultMetricDescLogs = "The number of log records observed."
+
+	defaultMetricNameProfiles = "profile.count"
+	defaultMetricDescProfiles = "The number of profiles observed."
 )
 
 const (
@@ -35,6 +38,7 @@ const (
 	kindMetrics    = "metrics"
 	kindDataPoints = "datapoints"
 	kindLogs       = "logs"
+	kindProfiles   = "profiles"
 )
 
 func init() {
@@ -59,6 +63,7 @@ type Arguments struct {
 	Metrics    []MetricInfo `alloy:"metrics,block,optional"`
 	DataPoints []MetricInfo `alloy:"datapoints,block,optional"`
 	Logs       []MetricInfo `alloy:"logs,block,optional"`
+	Profiles   []MetricInfo `alloy:"profiles,block,optional"`
 
 	// Output configures where to send processed data. Required.
 	Output *otelcol.ConsumerArguments `alloy:"output,block"`
@@ -104,6 +109,9 @@ func NewMetricInfo(kind string) MetricInfo {
 	case kindLogs:
 		name = defaultMetricNameLogs
 		desc = defaultMetricDescLogs
+	case kindProfiles:
+		name = defaultMetricNameProfiles
+		desc = defaultMetricDescProfiles
 	}
 
 	return MetricInfo{
@@ -168,12 +176,27 @@ func (args Arguments) Convert() (otelcomponent.Config, error) {
 		}
 	}
 
+	profiles := make(map[string]countconnector.MetricInfo, max(len(args.Profiles), 1))
+	if len(args.Profiles) == 0 {
+		info := NewMetricInfo(kindProfiles)
+		profiles[info.Name] = info.Convert()
+	} else {
+		for _, info := range args.Profiles {
+			profiles[info.Name] = info.Convert()
+		}
+		// The upstream profile factory relies on configuration validation for OTTL conditions.
+		if err := (&countconnector.Config{Profiles: profiles}).Validate(); err != nil {
+			return nil, err
+		}
+	}
+
 	conf := &countconnector.Config{
 		Spans:      spans,
 		SpanEvents: spanEvents,
 		Metrics:    metrics,
 		DataPoints: dataPoints,
 		Logs:       logs,
+		Profiles:   profiles,
 	}
 
 	return conf, nil
@@ -215,7 +238,7 @@ func (args Arguments) NextConsumers() *otelcol.ConsumerArguments {
 
 // ConnectorType() int implements connector.Arguments.
 func (Arguments) ConnectorType() int {
-	return connector.ConnectorLogsToMetrics | connector.ConnectorTracesToMetrics | connector.ConnectorMetricsToMetrics
+	return connector.ConnectorLogsToMetrics | connector.ConnectorTracesToMetrics | connector.ConnectorMetricsToMetrics | connector.ConnectorProfilesToMetrics
 }
 
 // DebugMetricsConfig implements connector.Arguments.

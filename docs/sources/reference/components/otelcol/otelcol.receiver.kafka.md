@@ -180,6 +180,8 @@ You can use the following blocks with `otelcol.receiver.kafka`:
 
 {{< docs/shared lookup="reference/components/output-block-with-profiles.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
+For profiles, the receiver consumes OTLP protobuf messages from the `otlp_profiles` topic.
+
 ### `logs`
 
 The `logs` block configures how to receive logs from Kafka brokers.
