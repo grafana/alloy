@@ -83,6 +83,21 @@ func TestState(t *testing.T) {
 		require.ElementsMatch(t, []string{"one", "two"}, s.FlushIfAtLeast(2))
 		require.Equal(t, 0, int(s.size.Load()))
 	})
+
+	t.Run("FlushIf removes only the streams fn matches", func(t *testing.T) {
+		s := New[string](0)
+
+		// 1 and 1+stripeCount share a stripe, 2 is in another one.
+		s.Update(1, func(string, bool) (string, bool) { return "flush", true })
+		s.Update(1+stripeCount, func(string, bool) (string, bool) { return "keep", true })
+		s.Update(2, func(string, bool) (string, bool) { return "flush", true })
+
+		require.ElementsMatch(t, []string{"flush", "flush"}, s.FlushIf(func(v string) bool { return v == "flush" }))
+		require.Equal(t, 1, int(s.size.Load()))
+
+		require.Empty(t, s.FlushIf(func(v string) bool { return v == "flush" }))
+		require.Equal(t, []string{"keep"}, s.FlushAll())
+	})
 }
 
 func TestStateConcurrent(t *testing.T) {

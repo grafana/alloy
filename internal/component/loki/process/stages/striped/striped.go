@@ -69,11 +69,24 @@ func (s *State[V]) Update(fp model.Fingerprint, fn func(held V, ok bool) (V, boo
 	}
 }
 
-// FlushAll removes and returns every stream.
-func (s *State[V]) FlushAll() []V {
-	s.lockAll()
-	defer s.unlockAll()
-	return s.flushLocked()
+// FlushIf removes and returns every stream for which fn returns true. It locks
+// one stripe at a time, so it does not see a consistent view of all streams.
+func (s *State[V]) FlushIf(fn func(V) bool) []V {
+	var out []V
+	for i := range s.stripes {
+		st := &s.stripes[i]
+		st.mu.Lock()
+		for fp, v := range st.data {
+			if !fn(v) {
+				continue
+			}
+			delete(st.data, fp)
+			s.size.Add(-1)
+			out = append(out, v)
+		}
+		st.mu.Unlock()
+	}
+	return out
 }
 
 // FlushIfAtLeast removes and returns every stream when at least n are held.
@@ -93,6 +106,13 @@ func (s *State[V]) FlushIfAtLeast(n int) []V {
 	if int(s.size.Load()) < n {
 		return nil
 	}
+	return s.flushLocked()
+}
+
+// FlushAll removes and returns every stream.
+func (s *State[V]) FlushAll() []V {
+	s.lockAll()
+	defer s.unlockAll()
 	return s.flushLocked()
 }
 
