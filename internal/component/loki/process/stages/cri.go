@@ -153,14 +153,16 @@ func (c *criStage) stop(ctx context.Context) {
 		return
 	}
 
-	if err := c.next(ctx, entries); err != nil {
-		c.linesDropped.Add(float64(len(entries)))
+	linesByStream := make(map[string]int)
+	for _, e := range entries {
+		linesByStream[e.Labels.String()]++
+	}
 
-		dropped := make(map[string]int)
-		for _, e := range entries {
-			dropped[e.Labels.String()]++
-		}
-		c.logger.Error("dropped held partial lines that could not be flushed on stop", "lines", len(entries), "streams", dropped, "err", err)
+	if err := c.next(ctx, entries); err != nil {
+		// next doesn't report how many entries got through, so this can
+		// include entries a downstream stage already dropped or still holds.
+		c.linesDropped.Add(float64(len(entries)))
+		c.logger.Error("dropped held partial lines that could not be flushed on stop", "lines", len(entries), "streams", linesByStream, "err", err)
 	}
 }
 

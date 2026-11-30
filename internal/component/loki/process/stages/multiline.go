@@ -232,14 +232,16 @@ func (m *multilineStage) stop(ctx context.Context) {
 		return
 	}
 
-	if err := m.next(ctx, entries); err != nil {
-		m.linesDropped.Add(float64(len(entries)))
+	linesByStream := make(map[string]int)
+	for _, e := range entries {
+		linesByStream[e.Labels.String()]++
+	}
 
-		dropped := make(map[string]int)
-		for _, e := range entries {
-			dropped[e.Labels.String()]++
-		}
-		m.logger.Error("dropped held multiline blocks that could not be flushed on stop", "lines", len(entries), "streams", dropped, "err", err)
+	if err := m.next(ctx, entries); err != nil {
+		// next doesn't report how many entries got through, so this can
+		// include entries a downstream stage already dropped or still holds.
+		m.linesDropped.Add(float64(len(entries)))
+		m.logger.Error("dropped held multiline blocks that could not be flushed on stop", "lines", len(entries), "streams", linesByStream, "err", err)
 	}
 }
 
