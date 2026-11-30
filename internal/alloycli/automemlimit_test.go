@@ -22,6 +22,9 @@ func TestWithSystemFallback(t *testing.T) {
 		{"system experiment, no limit", noLimit, "other,system", 1},
 		{"system experiment, cgroup limit wins", cgroupLimit, "system", 1234},
 		{"no experiment, cgroup limit", cgroupLimit, "", 1234},
+		{"spaces around names", noLimit, " other , system ", 1},
+		{"none clears system", noLimit, "system,none", 0},
+		{"system after none", noLimit, "none,system", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := withSystemFallback(tc.base, tc.experiments)()
@@ -37,4 +40,17 @@ func TestWithSystemFallback(t *testing.T) {
 			require.Equal(t, tc.wantLimit, got)
 		})
 	}
+}
+
+func TestProviderFromEnv(t *testing.T) {
+	noLimit := func() (uint64, error) { return 0, errors.New("no cgroup limit") }
+
+	t.Setenv(experimentsEnv, "system")
+	got, err := providerFromEnv(noLimit)()
+	require.NoError(t, err)
+	require.NotZero(t, got)
+
+	t.Setenv(experimentsEnv, "")
+	_, err = providerFromEnv(noLimit)()
+	require.Error(t, err)
 }

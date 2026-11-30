@@ -845,10 +845,15 @@ func (a *appender) getOrCreate(l labels.Labels) (*memSeries, error) {
 	return series, nil
 }
 
-func (a *appender) AppendExemplar(ref storage.SeriesRef, _ labels.Labels, e exemplar.Exemplar) (storage.SeriesRef, error) {
+func (a *appender) AppendExemplar(ref storage.SeriesRef, l labels.Labels, e exemplar.Exemplar) (storage.SeriesRef, error) {
 	readRef := chunks.HeadSeriesRef(ref)
 
 	s := a.w.series.GetByID(readRef)
+	if s == nil && ref == 0 && !l.IsEmpty() {
+		// Some callers, such as the Remote Write 2.0 receiver, send exemplars
+		// without a series ref. Find the series by its labels instead.
+		s = a.w.series.GetByHash(l.Hash(), l)
+	}
 	if s == nil {
 		return 0, fmt.Errorf("unknown series ref when trying to add exemplar: %d", readRef)
 	}
@@ -892,7 +897,7 @@ func (a *appender) AppendExemplar(ref storage.SeriesRef, _ labels.Labels, e exem
 	a.w.series.SetLatestExemplar(s.ref, &e)
 
 	a.pendingExamplars = append(a.pendingExamplars, record.RefExemplar{
-		Ref:    readRef,
+		Ref:    s.ref,
 		T:      e.Ts,
 		V:      e.Value,
 		Labels: e.Labels,

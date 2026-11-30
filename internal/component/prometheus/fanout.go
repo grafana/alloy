@@ -296,7 +296,8 @@ func (a *appender) AppendExemplar(ref storage.SeriesRef, l labels.Labels, e exem
 		a.start = time.Now()
 	}
 	if ref == 0 {
-		ref = storage.SeriesRef(a.fanout.ls.GetOrAddGlobalRefID(l))
+		// Look up the id only. An exemplar must not add a series to the label store.
+		ref = storage.SeriesRef(a.fanout.ls.GetGlobalRefID(l))
 	}
 	var multiErr error
 	for _, x := range a.children {
@@ -446,7 +447,8 @@ func (a *appenderV2) AppendExemplars(ref storage.SeriesRef, l labels.Labels, exe
 		a.start = time.Now()
 	}
 	if ref == 0 {
-		ref = storage.SeriesRef(a.fanout.ls.GetOrAddGlobalRefID(l))
+		// Look up the id only. An exemplar must not add a series to the label store.
+		ref = storage.SeriesRef(a.fanout.ls.GetGlobalRefID(l))
 	}
 
 	var (

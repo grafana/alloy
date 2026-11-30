@@ -33,3 +33,20 @@ func TestInterceptorAppenderV2_AppendExemplars(t *testing.T) {
 		require.NoError(t, err)
 	})
 }
+
+func TestInterceptorAppenderV2_V1HooksSeeV2Appends(t *testing.T) {
+	lbls := labels.FromStrings("job", "test")
+	var got []float64
+	interceptor := prometheus.NewInterceptor(nil,
+		prometheus.WithAppendHook(func(ref storage.SeriesRef, _ labels.Labels, _ int64, v float64, _ storage.Appender) (storage.SeriesRef, error) {
+			got = append(got, v)
+			return ref, nil
+		}),
+	)
+
+	app := interceptor.AppenderV2(t.Context())
+	_, err := app.Append(0, lbls, 0, 10, 3.5, nil, nil, storage.AppendV2Options{})
+	require.NoError(t, err)
+	require.NoError(t, app.Commit())
+	require.Equal(t, []float64{3.5}, got)
+}

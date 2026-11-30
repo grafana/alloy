@@ -85,8 +85,7 @@ func (a *v1AsV2) Append(ref storage.SeriesRef, ls labels.Labels, st, t int64, v 
 	isHistogram := h != nil || fh != nil
 
 	// The ref returned by the ST append is deliberately not passed on to the
-	// sample append. Some appenders don't translate refs for ST appends (for
-	// example, the prometheus.remote_write Interceptor has no ST hook), so the
+	// sample append. Some appenders don't translate refs for ST appends, so the
 	// returned ref may not be one they accept as input.
 	if st != 0 {
 		if isHistogram {

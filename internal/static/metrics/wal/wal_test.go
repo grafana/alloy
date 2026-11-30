@@ -376,6 +376,53 @@ func TestStorage_DuplicateExemplarsIgnored(t *testing.T) {
 	require.Equal(t, 4, len(collector.exemplars))
 }
 
+func TestStorage_ExemplarWithoutRef(t *testing.T) {
+	series := labels.FromStrings("a", "1")
+	tests := []struct {
+		name      string
+		lset      labels.Labels
+		wantError bool
+	}{
+		{name: "known series labels", lset: series},
+		{name: "unknown series labels", lset: labels.FromStrings("a", "2"), wantError: true},
+		{name: "empty labels", lset: labels.EmptyLabels(), wantError: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := NewStorage(logging.NewSlogNop(), nil, t.TempDir())
+			require.NoError(t, err)
+			defer func() {
+				require.NoError(t, s.Close())
+			}()
+
+			app := s.Appender(t.Context())
+			sRef, err := app.Append(0, series, 0, 0)
+			require.NoError(t, err)
+
+			e := exemplar.Exemplar{Labels: labels.FromStrings("trace_id", "abc"), Value: 20, Ts: 10, HasTs: true}
+			gotRef, err := app.AppendExemplar(0, tc.lset, e)
+			if tc.wantError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, sRef, gotRef)
+			}
+			require.NoError(t, app.Commit())
+
+			collector := walDataCollector{}
+			replayer := walReplayer{w: &collector}
+			require.NoError(t, replayer.Replay(s.wal.Dir()))
+			if tc.wantError {
+				require.Empty(t, collector.exemplars)
+				return
+			}
+			require.Len(t, collector.exemplars, 1)
+			require.Equal(t, chunks.HeadSeriesRef(sRef), collector.exemplars[0].Ref)
+		})
+	}
+}
+
 func TestStorage_ExistingWAL(t *testing.T) {
 	walDir := t.TempDir()
 

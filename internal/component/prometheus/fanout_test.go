@@ -355,11 +355,13 @@ func TestFanoutAppenderV2_AppendExemplars(t *testing.T) {
 		ls := labelstore.New(nil, promclient.NewRegistry())
 		fanout := prometheus.NewFanout([]storage.AppendableV2{exemplarStore{child1}, exemplarStore{child2}}, "", promclient.NewRegistry(), ls)
 
+		known := storage.SeriesRef(ls.GetOrAddGlobalRefID(lbls))
+
 		app := fanout.AppenderV2(t.Context()).(storage.ExemplarAppenderV2)
 		ref, err := app.AppendExemplars(0, lbls, exemplars)
 
-		// Unknown series get a global ref, which both children receive.
-		require.NotZero(t, ref)
+		// Known series use their global ref, which both children receive.
+		require.Equal(t, known, ref)
 		require.Equal(t, []storage.SeriesRef{ref}, child1.refs)
 		require.Equal(t, []storage.SeriesRef{ref}, child2.refs)
 		require.Equal(t, [][]exemplar.Exemplar{exemplars}, child2.exemplars)
@@ -367,6 +369,18 @@ func TestFanoutAppenderV2_AppendExemplars(t *testing.T) {
 		var partialErr *storage.AppendPartialError
 		require.ErrorAs(t, err, &partialErr)
 		require.Equal(t, []storage.ExemplarError{{Index: 0, Err: exemplarErr}}, partialErr.ExemplarErrors)
+	})
+
+	t.Run("an unknown series is not added to the label store", func(t *testing.T) {
+		child := &exemplarAppenderV2{}
+		ls := labelstore.New(nil, promclient.NewRegistry())
+		fanout := prometheus.NewFanout([]storage.AppendableV2{exemplarStore{child}}, "", promclient.NewRegistry(), ls)
+
+		ref, err := fanout.AppenderV2(t.Context()).(storage.ExemplarAppenderV2).AppendExemplars(0, lbls, exemplars)
+
+		require.NoError(t, err)
+		require.Zero(t, ref)
+		require.Zero(t, ls.GetGlobalRefID(lbls))
 	})
 
 	t.Run("a hard child error is returned", func(t *testing.T) {
