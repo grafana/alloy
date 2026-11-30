@@ -47,7 +47,6 @@ var metricFeatureValues = []string{
 	"application_span_otel",
 	"application_span_sizes",
 	"ebpf",
-	"gpu",
 	"network",
 	"network_flow_packets",
 	"network_inter_zone",

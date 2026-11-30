@@ -943,7 +943,6 @@ The accepted values are `always_on`, `always_off`, and `trace_based`.
 * `application_span_sizes` exports span size metrics for trace analysis.
 * `application_host` exports application-level host metrics for host-based pricing.
 * `application_runtime` exports language-runtime metrics (for example JVM, .NET, Go, and Node.js runtime metrics) from instrumented processes.
-* `gpu` exports hardware metrics for AMD and Intel GPUs when Alloy can read the driver data in `/sys`. The `all` feature group includes `gpu`. The embedded Beyla binary lacks the NVIDIA Management Library (NVML) support required for NVIDIA hardware metrics.
 * `network` exports network-level metrics.
 * `network_inter_zone` exports network-level inter-zone metrics.
 * `stats` exports kernel-level connection statistics per service.
