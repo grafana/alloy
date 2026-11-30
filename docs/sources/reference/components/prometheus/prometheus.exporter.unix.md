@@ -174,7 +174,7 @@ You can use the following arguments with the `ethtool` block:
 | ----------------- | -------- | --------------------------------------------------- | ------- | -------- |
 | `device_exclude`  | `string` | Regular expression of `ethtool` devices to exclude. |         | no       |
 | `device_include`  | `string` | Regular expression of `ethtool` devices to include. |         | no       |
-| `metrics_include` | `string` | Regular expression of `ethtool` stats to include.   | `.*`    | no       |
+| `metrics_include` | `string` | Regular expression of `ethtool` stats to include.   | `".*"`  | no       |
 
 If you set both `device_include` and `device_exclude`, a device must match `device_include` and not match `device_exclude`.
 
