@@ -12,7 +12,7 @@ title: prometheus.exporter.unix
 
 # `prometheus.exporter.unix`
 
-The `prometheus.exporter.unix` component uses the [`node_exporter`](https://github.com/prometheus/node_exporter) to expose a wide variety of hardware and OS metrics for Unix-based systems.
+The `prometheus.exporter.unix` component embeds the [`node_exporter`][node-exporter] to collect hardware and OS metrics from Unix-based systems.
 
 The `node_exporter` itself is comprised of various _collectors_, which you can enable and disable.
 For more information on collectors, refer to the [`collectors-list`](#collectors-list) section.
@@ -20,6 +20,8 @@ For more information on collectors, refer to the [`collectors-list`](#collectors
 {{< docs/shared lookup="reference/components/exporter-clustering-warning.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 You can specify multiple `prometheus.exporter.unix` components by giving them different labels.
+
+[node-exporter]: https://github.com/prometheus/node_exporter
 
 ## Usage
 
