@@ -26,6 +26,9 @@ var (
 const (
 	multilineFlushTimeout    = 10 * time.Second
 	multilineFlushDropReason = "multiline_stage_flush"
+	// stripeCount is the number of independently locked stripes in
+	// multilineStreamsStriped.
+	stripeCount = 16
 )
 
 // MultilineConfig contains the configuration for a Multiline stage.
