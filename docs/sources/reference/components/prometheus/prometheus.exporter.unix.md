@@ -48,7 +48,7 @@ You can use the following arguments with `prometheus.exporter.unix`:
 
 `set_collectors` replaces the default set of enabled collectors.
 If you set it, the component disables every collector that isn't in the list.
-Refer to the [Collectors list](#collectors-list) for the default set of enabled collectors for each supported operating system.
+Refer to the [Collectors list][collectors-list] for the default set of enabled collectors for each supported operating system.
 
 `enable_collectors` enables more collectors in addition to the default set, or in addition to the collectors in `set_collectors`.
 
