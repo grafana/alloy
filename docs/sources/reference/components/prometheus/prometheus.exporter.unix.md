@@ -115,6 +115,11 @@ You can use the following blocks with `prometheus.exporter.unix`:
 
 {{< /docs/alloy-config >}}
 
+{{< admonition type="caution" >}}
+Make sure the regular expressions you set in block arguments are valid.
+If a regular expression is invalid and the related collector is enabled, {{< param "PRODUCT_NAME" >}} exits.
+{{< /admonition >}}
+
 ### `arp`
 
 The `arp` block configures the `arp` collector.
