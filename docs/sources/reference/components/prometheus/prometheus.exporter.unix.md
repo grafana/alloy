@@ -126,7 +126,7 @@ You can use the following arguments with the `arp` block:
 
 If you set both `device_include` and `device_exclude`, a device must match `device_include` and not match `device_exclude`.
 
-It is recommended to set `netlink` to `true` on systems with InfiniBand or other non-Ethernet devices.
+Set `netlink` to `true` on systems with InfiniBand or other non-Ethernet devices.
 
 ### `bcache`
 
