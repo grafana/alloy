@@ -149,7 +149,9 @@ You can use the following arguments with the `cpu` block:
 | `bugs_include`  | `string`  | Regular expression of `bugs` field in `cpu` info to filter.  |         | no       |
 | `flags_include` | `string`  | Regular expression of `flags` field in `cpu` info to filter. |         | no       |
 | `guest`         | `bool`    | Enable the `node_cpu_guest_seconds_total` metric.            | `false` | no       |
-| `info`          | `bool`    | Enable the `cpu_info` metric for the `cpu` collector.        | `false` | no       |
+| `info`          | `bool`    | Enable the `node_cpu_info` metric for the `cpu` collector.   | `false` | no       |
+
+Setting `bugs_include` or `flags_include` also enables `info`.
 
 ### `disk`
 
