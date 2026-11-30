@@ -230,7 +230,10 @@ func newPipeline(
 	next nextFn,
 ) (*pipeline, error) {
 
-	p := &pipeline{}
+	var (
+		p       = &pipeline{}
+		metrics = newStageMetrics(registerer)
+	)
 
 	// We build stages from the back so we can pass the correct next function
 	// to the constructor.
@@ -239,6 +242,7 @@ func newPipeline(
 			slogger:      slogger,
 			registerer:   registerer,
 			minStability: minStability,
+			metrics:      metrics,
 			next:         next,
 		})
 		if err != nil {
