@@ -221,6 +221,9 @@ loki_process_cri_lines_truncated_total %d
 # HELP loki_process_cri_partial_lines_flushed_total A count of partial lines that were flushed prematurely due to the max_partial_lines limit being exceeded or shutdown
 # TYPE loki_process_cri_partial_lines_flushed_total counter
 loki_process_cri_partial_lines_flushed_total %d
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="cri_stage_flush"} 0
 `, tt.expectedLinesTruncated, tt.expectedPartialLinesFlushed)
 
 			runPipelineTest(t, []StageConfig{{CRIConfig: &tt.cfg}}, tt.entries, tt.expected, entryCheckFNs{metrics: func(reg *prometheus.Registry) error {
@@ -255,6 +258,9 @@ loki_process_cri_lines_truncated_total 0
 # HELP loki_process_cri_partial_lines_flushed_total A count of partial lines that were flushed prematurely due to the max_partial_lines limit being exceeded or shutdown
 # TYPE loki_process_cri_partial_lines_flushed_total counter
 loki_process_cri_partial_lines_flushed_total 3
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="cri_stage_flush"} 0
 `
 
 	expected := []Entry{
@@ -306,12 +312,12 @@ loki_process_cri_partial_lines_flushed_total 3
 	p, err := newPipeline(logging.NewSlogNop(), registry, featuregate.StabilityGenerallyAvailable, cfgs, next)
 	require.NoError(t, err)
 
-	// One entry per call, matching how Stage.Run offers entries to the
-	// limit check one at a time off the channel.
+	// One entry per call, matching how Pipeline.Start feeds entries off the
+	// channel one at a time.
 	for _, e := range newEntries() {
 		require.NoError(t, p.process(context.Background(), []Entry{e}))
 	}
-	p.stop()
+	p.stop(t.Context())
 
 	assertEntriesUnordered(t, expected, collected, entryCheckFNs{})
 	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(expectedMetrics)))
@@ -374,7 +380,7 @@ func TestCRIStageNoContentLost(t *testing.T) {
 	}
 	require.NoError(t, p.process(context.Background(), batch))
 
-	p.stop()
+	p.stop(t.Context())
 
 	all := strings.Join(got, "")
 	for _, line := range want {
@@ -388,39 +394,76 @@ func TestCRIStageNoContentLost(t *testing.T) {
 	require.Equal(t, wantLen, len(all), "the output must not gain or lose content")
 }
 
-// TestCRIStageFlushOnShutdown verifies that buffered entries are flushed when stop is called.
-// This is only implemented for the new pipeline.
+// TestCRIStageFlushOnShutdown verifies that buffered entries are flushed when
+// stop is called, and counted as dropped when the flush fails.
 func TestCRIStageFlushOnShutdown(t *testing.T) {
+	type testCase struct {
+		name            string
+		nextErr         error
+		expected        []Entry
+		expectedMetrics string
+	}
 	var (
 		partialTimeStr = "2019-05-07T18:57:50.904275087+00:00"
 		partialTime, _ = time.Parse(time.RFC3339Nano, partialTimeStr)
 	)
 
-	var collected []Entry
-	next := func(_ context.Context, entries []Entry) error {
-		collected = append(collected, entries...)
-		return nil
+	tests := []testCase{
+		{
+			name: "flushes held partial lines",
+			expected: []Entry{
+				newEntry(
+					map[string]any{"foo": "bar", "flags": "P", "stream": "stdout", "content": "partial line ", "time": partialTimeStr},
+					model.LabelSet{"foo": "bar", "stream": "stdout"},
+					"partial line ",
+					partialTime,
+				),
+			},
+			expectedMetrics: `
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="cri_stage_flush"} 0
+`,
+		},
+		{
+			name:    "records dropped lines when flush fails",
+			nextErr: context.DeadlineExceeded,
+			expectedMetrics: `
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="cri_stage_flush"} 1
+`,
+		},
 	}
 
-	p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, []StageConfig{{CRIConfig: &defaultCRIConfig}}, next)
-	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	require.NoError(t, p.process(context.Background(), []Entry{
-		newEntry(map[string]any{}, model.LabelSet{"foo": "bar"}, partialTimeStr+" stdout P partial line ", time.Now()),
-	}))
-	require.Empty(t, collected)
+			var collected []Entry
+			next := func(_ context.Context, entries []Entry) error {
+				if tt.nextErr != nil {
+					return tt.nextErr
+				}
+				collected = append(collected, entries...)
+				return nil
+			}
 
-	p.stop()
+			registry := prometheus.NewRegistry()
+			p, err := newPipeline(logging.NewSlogNop(), registry, featuregate.StabilityGenerallyAvailable, []StageConfig{{CRIConfig: &defaultCRIConfig}}, next)
+			require.NoError(t, err)
 
-	expected := []Entry{
-		newEntry(
-			map[string]any{"foo": "bar", "flags": "P", "stream": "stdout", "content": "partial line ", "time": partialTimeStr},
-			model.LabelSet{"foo": "bar", "stream": "stdout"},
-			"partial line ",
-			partialTime,
-		),
+			require.NoError(t, p.process(context.Background(), []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"foo": "bar"}, partialTimeStr+" stdout P partial line ", time.Now()),
+			}))
+			require.Empty(t, collected)
+
+			p.stop(t.Context())
+
+			assertEntriesUnordered(t, tt.expected, collected, entryCheckFNs{})
+			require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(tt.expectedMetrics), "loki_process_dropped_lines_total"))
+		})
 	}
-	assertEntriesUnordered(t, expected, collected, entryCheckFNs{})
 }
 
 func TestPartialLinesStriped(t *testing.T) {
