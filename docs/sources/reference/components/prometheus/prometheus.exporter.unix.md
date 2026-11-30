@@ -399,9 +399,9 @@ The `textfile` block configures the `textfile` collector.
 
 You can use the following arguments with the `textfile` block:
 
-| Name        | Type     | Description                                                         | Default | Required |
-| ----------- | -------- | ------------------------------------------------------------------- | ------- | -------- |
-| `directory` | `string` | Directory to read `*.prom` files from for the `textfile` collector. |         | no       |
+| Name        | Type     | Description                                                                         | Default | Required |
+| ----------- | -------- | ----------------------------------------------------------------------------------- | ------- | -------- |
+| `directory` | `string` | Directory or glob pattern to read `*.prom` files from for the `textfile` collector. |         | no       |
 
 ### `vmstat`
 
