@@ -299,8 +299,8 @@ You can use the following arguments with the `ntp` block:
 | `local_offset_tolerance` | `duration` | Offset between local clock and local NTPD time to tolerate.  | `"1ms"`       | no       |
 | `max_distance`           | `duration` | Max accumulated distance to the root.                        | `"3466080us"` | no       |
 | `protocol_version`       | `int`      | NTP protocol version.                                        | `4`           | no       |
-| `server_is_local`        | `bool`     | Certifies that the server address isn't a public NTP server. | `false`       | no       |
 | `server`                 | `string`   | NTP server to use for the collector.                         | `"127.0.0.1"` | no       |
+| `server_is_local`        | `bool`     | Certifies that the server address isn't a public NTP server. | `false`       | no       |
 
 ### `perf`
 
