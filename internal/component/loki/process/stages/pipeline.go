@@ -6,12 +6,16 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/featuregate"
 )
+
+// stopFlushTimeout bounds how long stopping a pipeline can spend flushing state held by its stages.
+const stopFlushTimeout = 10 * time.Second
 
 // StageConfig defines a single stage in a processing pipeline.
 // We define these as pointers types so we can use reflection to check that
@@ -70,7 +74,7 @@ type starter interface {
 // stopper is implemented by stages that need to flush buffered entries or
 // release resources when the pipeline shuts down.
 type stopper interface {
-	stop()
+	stop(ctx context.Context)
 }
 
 // Pipeline passes log entries down to each stage for mutation and/or label extraction.
@@ -143,7 +147,10 @@ func (p *Pipeline) Start(in chan loki.Entry, out chan<- loki.Entry) {
 func (p *Pipeline) Stop() {
 	p.cancel()
 	p.wg.Wait()
-	p.inner.stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), stopFlushTimeout)
+	defer cancel()
+	p.inner.stop(ctx)
 }
 
 var _ loki.Consumer = (*PipelineConsumer)(nil)
@@ -202,7 +209,9 @@ func (p *PipelineConsumer) Consume(ctx context.Context, batch loki.Batch) error 
 func (p *PipelineConsumer) Stop() {
 	// TODO(kalleep): Release entries blocked inside a stage (e.g. stage.limit)
 	// on shutdown, like Pipeline.Stop does.
-	p.inner.stop()
+	ctx, cancel := context.WithTimeout(context.Background(), stopFlushTimeout)
+	defer cancel()
+	p.inner.stop(ctx)
 }
 
 func (p *PipelineConsumer) collect(ctx context.Context, entries []Entry) error {
@@ -230,7 +239,10 @@ func newPipeline(
 	next nextFn,
 ) (*pipeline, error) {
 
-	p := &pipeline{}
+	var (
+		p       = &pipeline{}
+		metrics = newStageMetrics(registerer)
+	)
 
 	// We build stages from the back so we can pass the correct next function
 	// to the constructor.
@@ -239,10 +251,11 @@ func newPipeline(
 			slogger:      slogger,
 			registerer:   registerer,
 			minStability: minStability,
+			metrics:      metrics,
 			next:         next,
 		})
 		if err != nil {
-			p.stop()
+			p.stop(context.Background())
 			return nil, fmt.Errorf("invalid stage config %w", err)
 		}
 
@@ -273,13 +286,13 @@ func (p *pipeline) process(ctx context.Context, entries []Entry) error {
 	return p.next(ctx, entries)
 }
 
-func (p *pipeline) stop() {
+func (p *pipeline) stop(ctx context.Context) {
 	// stages is stored in the reverse of its config order, so iterate
 	// backwards to stop in the original, upstream-first order.
 	for _, s := range slices.Backward(p.stages) {
 		c, ok := s.(stopper)
 		if ok {
-			c.stop()
+			c.stop(ctx)
 		}
 	}
 }
