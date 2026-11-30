@@ -37,6 +37,14 @@ func TestVM_Evaluate_Literals(t *testing.T) {
 		"number with leading zeros to int":      {`0100`, int(100)},
 		"number with leading zero and 8 to int": {`08`, int(8)},
 		"number with leading zero to string":    {`010`, string("10")},
+		"number zero with leading zeros":        {`000`, int(0)},
+		"number with many leading zeros":        {`00010`, int(10)},
+		"number with octal-looking digits":      {`0777`, int(777)},
+		"number with leading zero and 9 to int": {`0189`, int(189)},
+		"number with leading zero to uint":      {`09223372036854775808`, uint64(9223372036854775808)},
+		"number with leading zero to float":     {`018446744073709551616`, float64(18446744073709551616)},
+		"float with leading zero":               {`010.5`, float64(10.5)},
+		"float exponent with leading zero":      {`010e1`, float64(100)},
 
 		"float to float32": {`3.2`, float32(3.2)},
 		"float to float64": {`3.5`, float64(3.5)},
@@ -129,6 +137,9 @@ func TestVM_Evaluate(t *testing.T) {
 		{`3 == 3`, bool(true)},
 		{`3 != 5`, bool(true)},
 		{`010 == 010.0`, bool(true)},
+		{`010 == 10`, bool(true)},
+		{`010 + 1`, int(11)},
+		{`-010`, int(-10)},
 		{`3 < 5`, bool(true)},
 		{`3 <= 5`, bool(true)},
 		{`3 > 5`, bool(false)},
@@ -321,4 +332,15 @@ func trimWhitespace(in string) string {
 	}
 
 	return strings.TrimFunc(out.String(), unicode.IsSpace)
+}
+
+func TestVM_Evaluate_UnsupportedNumberLiterals(t *testing.T) {
+	// Only decimal number literals are supported. Prefixed and separated forms
+	// must keep failing to parse rather than be silently reinterpreted.
+	for _, input := range []string{`0x10`, `0o10`, `0b1`, `1_000`} {
+		t.Run(input, func(t *testing.T) {
+			_, err := parser.ParseExpression(input)
+			require.Error(t, err)
+		})
+	}
 }
