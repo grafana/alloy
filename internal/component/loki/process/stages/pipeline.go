@@ -14,6 +14,9 @@ import (
 	"github.com/grafana/alloy/internal/featuregate"
 )
 
+// stopFlushTimeout bounds how long stopping a pipeline can spend flushing state held by its stages.
+const stopFlushTimeout = 10 * time.Second
+
 // StageConfig defines a single stage in a processing pipeline.
 // We define these as pointers types so we can use reflection to check that
 // exactly one is set.
@@ -144,7 +147,10 @@ func (p *Pipeline) Start(in chan loki.Entry, out chan<- loki.Entry) {
 func (p *Pipeline) Stop() {
 	p.cancel()
 	p.wg.Wait()
-	p.inner.stop(context.Background())
+
+	ctx, cancel := context.WithTimeout(context.Background(), stopFlushTimeout)
+	defer cancel()
+	p.inner.stop(ctx)
 }
 
 var _ loki.Consumer = (*PipelineConsumer)(nil)
@@ -201,8 +207,6 @@ func (p *PipelineConsumer) Consume(ctx context.Context, batch loki.Batch) error 
 // in flight or can start after this point. A racing Consume can buffer an entry
 // after the flush has passed it, and nothing will forward it.
 func (p *PipelineConsumer) Stop() {
-	const stopFlushTimeout = 10 * time.Second
-
 	// TODO(kalleep): Release entries blocked inside a stage (e.g. stage.limit)
 	// on shutdown, like Pipeline.Stop does.
 	ctx, cancel := context.WithTimeout(context.Background(), stopFlushTimeout)
