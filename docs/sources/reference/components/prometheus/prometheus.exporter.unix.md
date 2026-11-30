@@ -137,9 +137,9 @@ The `bcache` block configures the `bcache` collector.
 
 You can use the following arguments with the `bcache` block:
 
-| Name             | Type      | Description                                           | Default | Required |
-| ---------------- | --------- | ----------------------------------------------------- | ------- | -------- |
-| `priority_stats` | `bool`    | Enable exposing of expensive `bcache` priority stats. | `false` | no       |
+| Name             | Type   | Description                                    | Default | Required |
+| ---------------- | ------ | ---------------------------------------------- | ------- | -------- |
+| `priority_stats` | `bool` | Expose expensive `bcache` priority statistics. | `false` | no       |
 
 ### `cpu`
 
@@ -188,11 +188,11 @@ The default values vary by the operating system {{< param "PRODUCT_NAME" >}} run
 
 You can use the following arguments with the `filesystem` block:
 
-| Name                   | Type       | Description                                                                | Default     | Required |
-| ---------------------- | ---------- | -------------------------------------------------------------------------- | ----------- | -------- |
-| `fs_types_exclude`     | `string`   | Regular expression of filesystem types to ignore for filesystem collector. | _see below_ | no       |
-| `mount_points_exclude` | `string`   | Regular expression of mount points to ignore for filesystem collector.     | _see below_ | no       |
-| `mount_timeout`        | `duration` | How long to wait for a mount to respond before marking it as stale.        | `"5s"`      | no       |
+| Name                   | Type       | Description                                                                      | Default     | Required |
+| ---------------------- | ---------- | -------------------------------------------------------------------------------- | ----------- | -------- |
+| `fs_types_exclude`     | `string`   | Regular expression of filesystem types to ignore for the `filesystem` collector. | _see below_ | no       |
+| `mount_points_exclude` | `string`   | Regular expression of mount points to ignore for the `filesystem` collector.     | _see below_ | no       |
+| `mount_timeout`        | `duration` | How long to wait for a mount to respond before marking it as stale.              | `"5s"`      | no       |
 
 `fs_types_exclude` defaults to the following regular expression string:
 
@@ -259,10 +259,10 @@ The `netclass` block configures the `netclass` collector.
 
 You can use the following arguments with the `netclass` block:
 
-| Name                          | Type      | Description                                                           | Default | Required |
-| ----------------------------- | --------- | --------------------------------------------------------------------- | ------- | -------- |
-| `ignore_invalid_speed_device` | `bool`    | Ignore net devices with invalid speed values.                         | `false` | no       |
-| `ignored_devices`             | `string`  | Regular expression of net devices to ignore for `netclass` collector. | `"^$"`  | no       |
+| Name                          | Type      | Description                                                               | Default | Required |
+| ----------------------------- | --------- | ------------------------------------------------------------------------- | ------- | -------- |
+| `ignore_invalid_speed_device` | `bool`    | Ignore net devices with invalid speed values.                             | `false` | no       |
+| `ignored_devices`             | `string`  | Regular expression of net devices to ignore for the `netclass` collector. | `"^$"`  | no       |
 
 ### `netdev`
 
@@ -282,9 +282,9 @@ The `netstat` block configures the `netstat` collector.
 
 You can use the following arguments with the `netstat` block:
 
-| Name     | Type     | Description                                                     | Default     | Required |
-| -------- | -------- | --------------------------------------------------------------- | ----------- | -------- |
-| `fields` | `string` | Regular expression of fields to return for `netstat` collector. | _see below_ | no       |
+| Name     | Type     | Description                                                         | Default     | Required |
+| -------- | -------- | ------------------------------------------------------------------- | ----------- | -------- |
+| `fields` | `string` | Regular expression of fields to return for the `netstat` collector. | _see below_ | no       |
 
 `fields` defaults to the following regular expression string:
 
