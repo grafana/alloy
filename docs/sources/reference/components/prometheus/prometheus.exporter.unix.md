@@ -246,9 +246,9 @@ The `ipvs` block configures the `ipvs` collector.
 
 You can use the following arguments with the `ipvs` block:
 
-| Name             | Type           | Description                         | Default                                                                       | Required |
-| ---------------- | -------------- | ----------------------------------- | ----------------------------------------------------------------------------- | -------- |
-| `backend_labels` | `list(string)` | Array of IPVS backend stats labels. | `[local_address, local_port, remote_address, remote_port, proto, local_mark]` | no       |
+| Name             | Type           | Description                         | Default                                                                                   | Required |
+| ---------------- | -------------- | ----------------------------------- | ----------------------------------------------------------------------------------------- | -------- |
+| `backend_labels` | `list(string)` | Array of IPVS backend stats labels. | `["local_address", "local_port", "remote_address", "remote_port", "proto", "local_mark"]` | no       |
 
 ### `netclass`
 
