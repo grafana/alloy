@@ -64,29 +64,29 @@ You can use the following blocks with `prometheus.exporter.unix`:
 
 {{< docs/alloy-config >}}
 
-| Block                        | Description                             | Required |
-| ---------------------------- | --------------------------------------- | -------- |
-| [`arp`][arp]                 | Configures the `arp` collector.         | no       |
-| [`bcache`][bcache]           | Configures the `bcache` collector.      | no       |
-| [`cpu`][cpu]                 | Configures the `cpu` collector.         | no       |
-| [`disk`][disk]               | Configures the `diskstats` collector.   | no       |
-| [`ethtool`][ethtool]         | Configures the `ethtool` collector.     | no       |
-| [`filesystem`][filesystem]   | Configures the `filesystem` collector.  | no       |
-| [`hwmon`][hwmon]             | Configures the `hwmon` collector.       | no       |
-| [`ipvs`][ipvs]               | Configures the `ipvs` collector.        | no       |
-| [`netclass`][netclass]       | Configures the `netclass` collector.    | no       |
-| [`netdev`][netdev]           | Configures the `netdev` collector.      | no       |
-| [`netstat`][netstat]         | Configures the `netstat` collector.     | no       |
-| [`ntp`][ntp]                 | Configures the `ntp` collector.         | no       |
-| [`perf`][perf]               | Configures the `perf` collector.        | no       |
-| [`powersupply`][powersupply] | Configures the `powersupply` collector. | no       |
-| [`runit`][runit]             | Configures the `runit` collector.       | no       |
-| [`supervisord`][supervisord] | Configures the `supervisord` collector. | no       |
-| [`sysctl`][sysctl]           | Configures the `sysctl` collector.      | no       |
-| [`systemd`][systemd]         | Configures the `systemd` collector.     | no       |
-| [`tapestats`][tapestats]     | Configures the `tapestats` collector.   | no       |
-| [`textfile`][textfile]       | Configures the `textfile` collector.    | no       |
-| [`vmstat`][vmstat]           | Configures the `vmstat` collector.      | no       |
+| Block                        | Description                                  | Required |
+| ---------------------------- | -------------------------------------------- | -------- |
+| [`arp`][arp]                 | Configures the `arp` collector.              | no       |
+| [`bcache`][bcache]           | Configures the `bcache` collector.           | no       |
+| [`cpu`][cpu]                 | Configures the `cpu` collector.              | no       |
+| [`disk`][disk]               | Configures the `diskstats` collector.        | no       |
+| [`ethtool`][ethtool]         | Configures the `ethtool` collector.          | no       |
+| [`filesystem`][filesystem]   | Configures the `filesystem` collector.       | no       |
+| [`hwmon`][hwmon]             | Configures the `hwmon` collector.            | no       |
+| [`ipvs`][ipvs]               | Configures the `ipvs` collector.             | no       |
+| [`netclass`][netclass]       | Configures the `netclass` collector.         | no       |
+| [`netdev`][netdev]           | Configures the `netdev` collector.           | no       |
+| [`netstat`][netstat]         | Configures the `netstat` collector.          | no       |
+| [`ntp`][ntp]                 | Configures the `ntp` collector.              | no       |
+| [`perf`][perf]               | Configures the `perf` collector.             | no       |
+| [`powersupply`][powersupply] | Configures the `powersupplyclass` collector. | no       |
+| [`runit`][runit]             | Configures the `runit` collector.            | no       |
+| [`supervisord`][supervisord] | Configures the `supervisord` collector.      | no       |
+| [`sysctl`][sysctl]           | Configures the `sysctl` collector.           | no       |
+| [`systemd`][systemd]         | Configures the `systemd` collector.          | no       |
+| [`tapestats`][tapestats]     | Configures the `tapestats` collector.        | no       |
+| [`textfile`][textfile]       | Configures the `textfile` collector.         | no       |
+| [`vmstat`][vmstat]           | Configures the `vmstat` collector.           | no       |
 
 [arp]: #arp
 [bcache]: #bcache
