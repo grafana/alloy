@@ -64,7 +64,7 @@ You can use the following blocks with `prometheus.exporter.unix`:
 
 {{< docs/alloy-config >}}
 
-| Name                         | Description                             | Required |
+| Block                        | Description                             | Required |
 | ---------------------------- | --------------------------------------- | -------- |
 | [`arp`][arp]                 | Configures the `arp` collector.         | no       |
 | [`bcache`][bcache]           | Configures the `bcache` collector.      | no       |
@@ -74,10 +74,10 @@ You can use the following blocks with `prometheus.exporter.unix`:
 | [`filesystem`][filesystem]   | Configures the `filesystem` collector.  | no       |
 | [`hwmon`][hwmon]             | Configures the `hwmon` collector.       | no       |
 | [`ipvs`][ipvs]               | Configures the `ipvs` collector.        | no       |
-| [`ntp`][ntp]                 | Configures the `ntp` collector.         | no       |
 | [`netclass`][netclass]       | Configures the `netclass` collector.    | no       |
 | [`netdev`][netdev]           | Configures the `netdev` collector.      | no       |
 | [`netstat`][netstat]         | Configures the `netstat` collector.     | no       |
+| [`ntp`][ntp]                 | Configures the `ntp` collector.         | no       |
 | [`perf`][perf]               | Configures the `perf` collector.        | no       |
 | [`powersupply`][powersupply] | Configures the `powersupply` collector. | no       |
 | [`runit`][runit]             | Configures the `runit` collector.       | no       |
