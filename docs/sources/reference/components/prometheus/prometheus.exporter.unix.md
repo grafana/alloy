@@ -114,6 +114,10 @@ You can use the following blocks with `prometheus.exporter.unix`:
 
 ### `arp`
 
+The `arp` block configures the `arp` collector.
+
+You can use the following arguments with the `arp` block:
+
 | Name             | Type      | Description                                                                                             | Default | Required |
 | ---------------- | --------- | --------------------------------------------------------------------------------------------------------| ------- | -------- |
 | `device_exclude` | `string`  | Regular expression of devices to exclude for `arp` collector. Mutually exclusive with `device_include`. |         | no       |
@@ -124,11 +128,19 @@ It is recommended to set `netlink` to `true` on systems with InfiniBand or other
 
 ### `bcache`
 
+The `bcache` block configures the `bcache` collector.
+
+You can use the following arguments with the `bcache` block:
+
 | Name             | Type      | Description                                           | Default | Required |
 | ---------------- | --------- | ----------------------------------------------------- | ------- | -------- |
 | `priority_stats` | `boolean` | Enable exposing of expensive `bcache` priority stats. | false   | no       |
 
 ### `cpu`
+
+The `cpu` block configures the `cpu` collector.
+
+You can use the following arguments with the `cpu` block:
 
 | Name            | Type      | Description                                                  | Default | Required |
 | --------------- | --------- | ------------------------------------------------------------ | ------- | -------- |
@@ -139,12 +151,20 @@ It is recommended to set `netlink` to `true` on systems with InfiniBand or other
 
 ### `disk`
 
+The `disk` block configures the `diskstats` collector.
+
+You can use the following arguments with the `disk` block:
+
 | Name             | Type     | Description                                                                                    | Default                                                        | Required |
 | ---------------- | -------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------- |
 | `device_exclude` | `string` | Regular expression of devices to exclude for `diskstats`.                                      | `"^(ram\|loop\|fd\|(h\|s\|v\|xv)d[a-z]\|nvme\\d+n\\d+p)\\d+$"` | no       |
 | `device_include` | `string` | Regular expression of devices to include for `diskstats`. If set, `device_exclude` is ignored. |                                                                | no       |
 
 ### `ethtool`
+
+The `ethtool` block configures the `ethtool` collector.
+
+You can use the following arguments with the `ethtool` block:
 
 | Name              | Type     | Description                                                                                   | Default | Required |
 | ----------------- | -------- | --------------------------------------------------------------------------------------------- | ------- | -------- |
@@ -154,7 +174,10 @@ It is recommended to set `netlink` to `true` on systems with InfiniBand or other
 
 ### `filesystem`
 
+The `filesystem` block configures the `filesystem` collector.
 The default values vary by the operating system {{< param "PRODUCT_NAME" >}} runs on.
+
+You can use the following arguments with the `filesystem` block:
 
 | Name                   | Type       | Description                                                                | Default     | Required |
 | ---------------------- | ---------- | -------------------------------------------------------------------------- | ----------- | -------- |
@@ -200,6 +223,10 @@ The default values vary by the operating system {{< param "PRODUCT_NAME" >}} run
 
 ### `hwmon`
 
+The `hwmon` block configures the `hwmon` collector.
+
+You can use the following arguments with the `hwmon` block:
+
 | Name           | Type     | Description                                                                          | Default | Required |
 | -------------- | -------- | ------------------------------------------------------------------------------------ | ------- | -------- |
 | `chip_include` | `string` | Regular expression of `hwmon` chip to include. Mutually exclusive to `chip-exclude`. |         | no       |
@@ -207,11 +234,19 @@ The default values vary by the operating system {{< param "PRODUCT_NAME" >}} run
 
 ### `ipvs`
 
+The `ipvs` block configures the `ipvs` collector.
+
+You can use the following arguments with the `ipvs` block:
+
 | Name             | Type           | Description                         | Default                                                                       | Required |
 | ---------------- | -------------- | ----------------------------------- | ----------------------------------------------------------------------------- | -------- |
 | `backend_labels` | `list(string)` | Array of IPVS backend stats labels. | `[local_address, local_port, remote_address, remote_port, proto, local_mark]` | no       |
 
 ### `netclass`
+
+The `netclass` block configures the `netclass` collector.
+
+You can use the following arguments with the `netclass` block:
 
 | Name                          | Type      | Description                                                           | Default | Required |
 | ----------------------------- | --------- | --------------------------------------------------------------------- | ------- | -------- |
@@ -220,6 +255,10 @@ The default values vary by the operating system {{< param "PRODUCT_NAME" >}} run
 
 ### `netdev`
 
+The `netdev` block configures the `netdev` collector.
+
+You can use the following arguments with the `netdev` block:
+
 | Name             | Type      | Description                                                                             | Default | Required |
 | ---------------- | --------- | --------------------------------------------------------------------------------------- | ------- | -------- |
 | `address_info`   | `boolean` | Enable collecting address-info for every device.                                        | `false` | no       |
@@ -227,6 +266,10 @@ The default values vary by the operating system {{< param "PRODUCT_NAME" >}} run
 | `device_include` | `string`  | Regular expression of net devices to include. Mutually exclusive with `device_exclude`. |         | no       |
 
 ### `netstat`
+
+The `netstat` block configures the `netstat` collector.
+
+You can use the following arguments with the `netstat` block:
 
 | Name     | Type     | Description                                                     | Default     | Required |
 | -------- | -------- | --------------------------------------------------------------- | ----------- | -------- |
@@ -240,6 +283,10 @@ The default values vary by the operating system {{< param "PRODUCT_NAME" >}} run
 
 ### `ntp`
 
+The `ntp` block configures the `ntp` collector.
+
+You can use the following arguments with the `ntp` block:
+
 | Name                     | Type       | Description                                                  | Default       | Required |
 | ------------------------ | ---------- | ------------------------------------------------------------ | ------------- | -------- |
 | `ip_ttl`                 | `int`      | TTL to use while sending NTP query.                          | `1`           | no       |
@@ -250,6 +297,10 @@ The default values vary by the operating system {{< param "PRODUCT_NAME" >}} run
 | `server`                 | `string`   | NTP server to use for the collector.                         | `"127.0.0.1"` | no       |
 
 ### `perf`
+
+The `perf` block configures the `perf` collector.
+
+You can use the following arguments with the `perf` block:
 
 | Name                         | Type           | Description                                                 | Default | Required |
 | ---------------------------- | -------------- | ----------------------------------------------------------- | ------- | -------- |
@@ -264,17 +315,29 @@ The default values vary by the operating system {{< param "PRODUCT_NAME" >}} run
 
 ### `powersupply`
 
+The `powersupply` block configures the `powersupplyclass` collector.
+
+You can use the following arguments with the `powersupply` block:
+
 | Name               | Type     | Description                                                                          | Default | Required |
 | ------------------ | -------- | ------------------------------------------------------------------------------------ | ------- | -------- |
 | `ignored_supplies` | `string` | Regular expression of power supplies to ignore for the `powersupplyclass` collector. | `"^$"`  | no       |
 
 ### `runit`
 
+The `runit` block configures the `runit` collector.
+
+You can use the following arguments with the `runit` block:
+
 | Name          | Type     | Description                        | Default          | Required |
 | ------------- | -------- | ---------------------------------- | ---------------- | -------- |
 | `service_dir` | `string` | Path to `runit` service directory. | `"/etc/service"` | no       |
 
 ### `supervisord`
+
+The `supervisord` block configures the `supervisord` collector.
+
+You can use the following arguments with the `supervisord` block:
 
 | Name  | Type     | Description                                       | Default                        | Required |
 | ----- | -------- | ------------------------------------------------- | ------------------------------ | -------- |
@@ -285,12 +348,20 @@ An explicit value in the block takes precedence over the environment variable.
 
 ### `sysctl`
 
+The `sysctl` block configures the `sysctl` collector.
+
+You can use the following arguments with the `sysctl` block:
+
 | Name           | Type           | Description                        | Default | Required |
 | -------------- | -------------- | ---------------------------------- | ------- | -------- |
 | `include`      | `list(string)` | Numeric `sysctl` values to expose. | `[]`    | no       |
 | `include_info` | `list(string)` | String `sysctl` values to expose.  | `[]`    | no       |
 
 ### `systemd`
+
+The `systemd` block configures the `systemd` collector.
+
+You can use the following arguments with the `systemd` block:
 
 | Name              | Type      | Description                                                                                                          | Default                                           | Required |
 | ----------------- | --------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------- |
@@ -302,17 +373,29 @@ An explicit value in the block takes precedence over the environment variable.
 
 ### `tapestats`
 
+The `tapestats` block configures the `tapestats` collector.
+
+You can use the following arguments with the `tapestats` block:
+
 | Name              | Type     | Description                                          | Default | Required |
 | ----------------- | -------- | ---------------------------------------------------- | ------- | -------- |
 | `ignored_devices` | `string` | Regular expression of `tapestats` devices to ignore. | `"^$"`  | no       |
 
 ### `textfile`
 
+The `textfile` block configures the `textfile` collector.
+
+You can use the following arguments with the `textfile` block:
+
 | Name        | Type     | Description                                                         | Default | Required |
 | ----------- | -------- | ------------------------------------------------------------------- | ------- | -------- |
 | `directory` | `string` | Directory to read `*.prom` files from for the `textfile` collector. |         | no       |
 
 ### `vmstat`
+
+The `vmstat` block configures the `vmstat` collector.
+
+You can use the following arguments with the `vmstat` block:
 
 | Name     | Type     | Description                                                        | Default                                  | Required |
 | -------- | -------- | ------------------------------------------------------------------ | ---------------------------------------- | -------- |
