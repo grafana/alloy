@@ -60,8 +60,9 @@ func (a *Arguments) Validate() error {
 }
 
 func (a *Arguments) SetToDefault() {
-	// Matches the default of the upstream receiver.
-	a.MaxConnections = 100
+	// Follow the default of the upstream receiver, so an upstream change doesn't leave a stale value.
+	upstream := fluentforwardreceiver.NewFactory().CreateDefaultConfig().(*fluentforwardreceiver.Config)
+	a.MaxConnections = upstream.MaxConnections
 	a.DebugMetrics.SetToDefault()
 }
 
