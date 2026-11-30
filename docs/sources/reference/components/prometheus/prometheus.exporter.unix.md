@@ -17,9 +17,9 @@ The `prometheus.exporter.unix` component uses the [`node_exporter`](https://gith
 The `node_exporter` itself is comprised of various _collectors_, which you can enable and disable.
 For more information on collectors, refer to the [`collectors-list`](#collectors-list) section.
 
-You can specify multiple `prometheus.exporter.unix` components by giving them different labels.
-
 {{< docs/shared lookup="reference/components/exporter-clustering-warning.md" source="alloy" version="<ALLOY_VERSION>" >}}
+
+You can specify multiple `prometheus.exporter.unix` components by giving them different labels.
 
 ## Usage
 
