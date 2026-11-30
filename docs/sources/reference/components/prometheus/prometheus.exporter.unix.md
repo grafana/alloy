@@ -387,6 +387,7 @@ You can use the following arguments with the `systemd` block:
 | `unit_include`    | `string`  | Regular expression of systemd units to include.                                                        | `".+"`                                            | no       |
 
 The component collects a unit only if it matches `unit_include` and doesn't match `unit_exclude`.
+Both patterns must match the full unit name.
 
 ### `tapestats`
 
@@ -448,7 +449,7 @@ You can choose to enable a subset of collectors to limit the amount of metrics e
 | `arp`              | Exposes ARP statistics from `/proc/net/arp` or via netlink.                                                                                                                     | Linux                                                              | yes                |
 | `bcache`           | Exposes bcache statistics from `/sys/fs/bcache`.                                                                                                                                | Linux                                                              | yes                |
 | `bonding`          | Exposes the number of configured and active member interfaces of Linux bonding interfaces.                                                                                      | Linux                                                              | yes                |
-| `boottime`         | Exposes system boot time derived from the `kern.boottime sysctl`.                                                                                                               | Darwin, Dragonfly, FreeBSD, NetBSD, OpenBSD, Oracle Solaris        | yes                |
+| `boottime`         | Exposes system boot time derived from the `kern.boottime` sysctl.                                                                                                               | Darwin, Dragonfly, FreeBSD, NetBSD, OpenBSD, Oracle Solaris        | yes                |
 | `btrfs`            | Exposes statistics on btrfs.                                                                                                                                                    | Linux                                                              | yes                |
 | `buddyinfo`        | Exposes statistics of memory fragments as reported by `/proc/buddyinfo`.                                                                                                        | Linux                                                              | no                 |
 | `cgroups`          | Exposes a summary of the number of active and enabled cgroups.                                                                                                                  | Linux                                                              | no                 |
