@@ -134,7 +134,7 @@ You can use the following arguments with the `bcache` block:
 
 | Name             | Type      | Description                                           | Default | Required |
 | ---------------- | --------- | ----------------------------------------------------- | ------- | -------- |
-| `priority_stats` | `bool`    | Enable exposing of expensive `bcache` priority stats. | false   | no       |
+| `priority_stats` | `bool`    | Enable exposing of expensive `bcache` priority stats. | `false` | no       |
 
 ### `cpu`
 
@@ -146,8 +146,8 @@ You can use the following arguments with the `cpu` block:
 | --------------- | --------- | ------------------------------------------------------------ | ------- | -------- |
 | `bugs_include`  | `string`  | Regular expression of `bugs` field in `cpu` info to filter.  |         | no       |
 | `flags_include` | `string`  | Regular expression of `flags` field in `cpu` info to filter. |         | no       |
-| `guest`         | `bool`    | Enable the `node_cpu_guest_seconds_total` metric.            | false   | no       |
-| `info`          | `bool`    | Enable the `cpu_info` metric for the `cpu` collector.        | false   | no       |
+| `guest`         | `bool`    | Enable the `node_cpu_guest_seconds_total` metric.            | `false` | no       |
+| `info`          | `bool`    | Enable the `cpu_info` metric for the `cpu` collector.        | `false` | no       |
 
 ### `disk`
 
