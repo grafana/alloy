@@ -147,12 +147,12 @@ The `cpu` block configures the `cpu` collector.
 
 You can use the following arguments with the `cpu` block:
 
-| Name            | Type      | Description                                                  | Default | Required |
-| --------------- | --------- | ------------------------------------------------------------ | ------- | -------- |
-| `bugs_include`  | `string`  | Regular expression of `bugs` field in `cpu` info to filter.  |         | no       |
-| `flags_include` | `string`  | Regular expression of `flags` field in `cpu` info to filter. |         | no       |
-| `guest`         | `bool`    | Enable the `node_cpu_guest_seconds_total` metric.            | `false` | no       |
-| `info`          | `bool`    | Enable the `node_cpu_info` metric for the `cpu` collector.   | `false` | no       |
+| Name            | Type      | Description                                                                                  | Default | Required |
+| --------------- | --------- | -------------------------------------------------------------------------------------------- | ------- | -------- |
+| `bugs_include`  | `string`  | Regular expression of `bugs` values from `/proc/cpuinfo` to expose as `node_cpu_bug_info`.   |         | no       |
+| `flags_include` | `string`  | Regular expression of `flags` values from `/proc/cpuinfo` to expose as `node_cpu_flag_info`. |         | no       |
+| `guest`         | `bool`    | Enable the `node_cpu_guest_seconds_total` metric.                                            | `false` | no       |
+| `info`          | `bool`    | Enable the `node_cpu_info` metric for the `cpu` collector.                                   | `false` | no       |
 
 Setting `bugs_include` or `flags_include` also enables `info`.
 
