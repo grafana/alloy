@@ -7,6 +7,7 @@ labels:
   stage: general-availability
   products:
     - oss
+review_date: 2026-11-30
 title: prometheus.exporter.unix
 ---
 
@@ -305,6 +306,10 @@ You can use the following arguments with the `ntp` block:
 | `protocol_version`       | `int`      | NTP protocol version.                                        | `4`           | no       |
 | `server`                 | `string`   | NTP server to use for the collector.                         | `"127.0.0.1"` | no       |
 | `server_is_local`        | `bool`     | Certifies that the server address isn't a public NTP server. | `false`       | no       |
+
+`server` must be a loopback IP address unless you set `server_is_local` to `true`.
+`protocol_version` must be `2`, `3`, or `4`.
+Otherwise, the component fails to start.
 
 ### `perf`
 
