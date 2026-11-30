@@ -312,14 +312,14 @@ You can use the following arguments with the `perf` block:
 
 | Name                         | Type           | Description                                                 | Default | Required |
 | ---------------------------- | -------------- | ----------------------------------------------------------- | ------- | -------- |
-| `cache_profilers`            | `list(string)` | `Perf` cache profilers that should be collected.            |         | no       |
-| `cpus`                       | `string`       | List of CPUs from which `perf` metrics should be collected. |         | no       |
+| `cache_profilers`            | `list(string)` | `perf` cache profilers to collect.                          |         | no       |
+| `cpus`                       | `string`       | List of CPUs to collect `perf` metrics from.                |         | no       |
 | `disable_cache_profilers`    | `bool`         | Disable `perf` cache profilers.                             | `false` | no       |
 | `disable_hardware_profilers` | `bool`         | Disable `perf` hardware profilers.                          | `false` | no       |
 | `disable_software_profilers` | `bool`         | Disable `perf` software profilers.                          | `false` | no       |
-| `hardware_profilers`         | `list(string)` | `Perf` hardware profilers that should be collected.         |         | no       |
-| `software_profilers`         | `list(string)` | `Perf` software profilers that should be collected.         |         | no       |
-| `tracepoint`                 | `list(string)` | Array of `perf` tracepoints that should be collected.       |         | no       |
+| `hardware_profilers`         | `list(string)` | `perf` hardware profilers to collect.                       |         | no       |
+| `software_profilers`         | `list(string)` | `perf` software profilers to collect.                       |         | no       |
+| `tracepoint`                 | `list(string)` | Array of `perf` tracepoints to collect.                     |         | no       |
 
 ### `powersupply`
 
