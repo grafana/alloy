@@ -23,7 +23,7 @@ const (
 )
 
 // newReader creates a new reader that is used to read from file.
-func newReader(logger *slog.Logger, f io.ReadSeeker, offset int64, enc encoding.Encoding, compression string, startFromEnd bool) (*reader, error) {
+func newReader(logger *slog.Logger, f io.ReadSeeker, offset int64, maxLineSize int, enc encoding.Encoding, compression string, startFromEnd bool) (*reader, error) {
 	rr, err := newReaderAt(f, compression, 0)
 	if err != nil {
 		return nil, err
@@ -71,6 +71,7 @@ func newReader(logger *slog.Logger, f io.ReadSeeker, offset int64, enc encoding.
 		lastNl:      nl[len(nl)-1],
 		cr:          cr,
 		compression: compression,
+		maxLineSize: max(0, maxLineSize),
 		pending:     make([]byte, 0, defaultBufSize),
 	}, nil
 }
@@ -80,6 +81,7 @@ type reader struct {
 	br      *bufio.Reader
 	pending []byte
 
+	maxLineSize int
 	compression string
 	decoder     *encoding.Decoder
 
@@ -91,6 +93,13 @@ type reader struct {
 // next reads and returns the next complete line from the file.
 // It will return EOF if there is no more data to read.
 func (r *reader) next() (string, error) {
+	// Emit buffered data first. This is required when maxLineSize is set,
+	// because a line is emitted in multiple chunks and the remainder can be
+	// buffered without new reads.
+	if line, ok := r.consumeLine(); ok {
+		return r.decode(line)
+	}
+
 	for {
 		// Read more data up until the last byte of nl.
 		chunk, err := r.br.ReadSlice(r.lastNl)
@@ -137,23 +146,54 @@ func (r *reader) decode(line []byte) (string, error) {
 	return unsafe.String(unsafe.SliceData(converted), len(converted)), nil
 }
 
-// consumeLine checks if pending ends with the delimiter; if so, it returns
-// the line without the delimiter and resets pending.
+// consumeLine returns the next line from pending. A complete line is returned
+// when pending ends with the delimiter. When maxLineSize is set and pending
+// grows beyond it, consumeLine returns the first maxLineSize bytes as a line
+// and keeps the remainder for subsequent reads.
 func (r *reader) consumeLine() ([]byte, bool) {
-	if !bytes.HasSuffix(r.pending, r.nl) {
-		return nil, false
+	if bytes.HasSuffix(r.pending, r.nl) {
+		line := r.pending[:len(r.pending)-len(r.nl)]
+		if r.fitsMaxLineSize(line, true) {
+			// Reset pending. We never buffer beyond newline so it is safe to reset.
+			r.pending = r.pending[:0]
+			r.trimPending()
+
+			// Advance the position on bytes we have consumed as a full line.
+			r.pos += int64(len(line) + len(r.nl))
+			return line, true
+		}
 	}
 
-	// Extract everything up until newline.
-	line := r.pending[:len(r.pending)-len(r.nl)]
+	if !r.fitsMaxLineSize(r.pending, false) {
+		// Copy the chunk because pending is reused between calls.
+		partial := make([]byte, r.maxLineSize)
+		copy(partial, r.pending[:r.maxLineSize])
 
-	// Reset pending. We never buffer beyond newline so it is safe to reset.
-	r.pending = r.pending[:0]
-	r.trimPending()
+		// Keep the remainder at the start of pending.
+		n := copy(r.pending, r.pending[r.maxLineSize:])
+		r.pending = r.pending[:n]
 
-	// Advance the position on bytes we have consumed as a full line.
-	r.pos += int64(len(line) + len(r.nl))
-	return line, true
+		// Advance the position on the bytes that were emitted.
+		r.pos += int64(len(partial))
+		return partial, true
+	}
+
+	return nil, false
+}
+
+// fitsMaxLineSize reports whether a line is within maxLineSize. includeCR
+// allows one carriage return on top of the limit, because it is trimmed during
+// decoding.
+func (r *reader) fitsMaxLineSize(line []byte, includeCR bool) bool {
+	if r.maxLineSize <= 0 {
+		return true
+	}
+
+	limit := r.maxLineSize
+	if includeCR && bytes.HasSuffix(line, r.cr) {
+		limit += len(r.cr)
+	}
+	return len(line) <= limit
 }
 
 // trimPending releases the pending buffer when its capacity exceeds

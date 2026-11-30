@@ -48,7 +48,7 @@ func BenchmarkReader(b *testing.B) {
 			require.NoError(b, err)
 			reader := strings.NewReader(content)
 
-			r, err := newReader(logging.NewSlogNop(), reader, 0, tt.enc, "", false)
+			r, err := newReader(logging.NewSlogNop(), reader, 0, 0, tt.enc, "", false)
 			require.NoError(b, err)
 
 			b.ReportAllocs()
@@ -69,7 +69,7 @@ func BenchmarkReader(b *testing.B) {
 func TestReaderReleasesLargePendingBufferAfterLine(t *testing.T) {
 	large := strings.Repeat("a", maxRetainedBufSize+1) + "\n"
 
-	r, err := newReader(logging.NewSlogNop(), strings.NewReader(large), 0, encoding.Nop, "", false)
+	r, err := newReader(logging.NewSlogNop(), strings.NewReader(large), 0, 0, encoding.Nop, "", false)
 	require.NoError(t, err)
 
 	line, err := r.next()
@@ -81,7 +81,7 @@ func TestReaderReleasesLargePendingBufferAfterLine(t *testing.T) {
 func TestReaderReleasesLargePendingBufferOnFlush(t *testing.T) {
 	large := strings.Repeat("a", maxRetainedBufSize+1)
 
-	r, err := newReader(logging.NewSlogNop(), strings.NewReader(large), 0, encoding.Nop, "", false)
+	r, err := newReader(logging.NewSlogNop(), strings.NewReader(large), 0, 0, encoding.Nop, "", false)
 	require.NoError(t, err)
 
 	_, err = r.next()
@@ -92,4 +92,35 @@ func TestReaderReleasesLargePendingBufferOnFlush(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, line, maxRetainedBufSize+1)
 	require.LessOrEqual(t, cap(r.pending), maxRetainedBufSize)
+}
+
+func TestReaderMaxLineSize(t *testing.T) {
+	content := strings.Repeat("a", 25) + "\n"
+
+	r, err := newReader(logging.NewSlogNop(), strings.NewReader(content), 0, 10, encoding.Nop, "", false)
+	require.NoError(t, err)
+
+	for _, want := range []string{
+		strings.Repeat("a", 10),
+		strings.Repeat("a", 10),
+		strings.Repeat("a", 5),
+	} {
+		line, err := r.next()
+		require.NoError(t, err)
+		require.Equal(t, want, line)
+	}
+
+	_, err = r.next()
+	require.ErrorIs(t, err, io.EOF)
+}
+
+func TestReaderMaxLineSizeDisabled(t *testing.T) {
+	content := strings.Repeat("a", 25) + "\n"
+
+	r, err := newReader(logging.NewSlogNop(), strings.NewReader(content), 0, 0, encoding.Nop, "", false)
+	require.NoError(t, err)
+
+	line, err := r.next()
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("a", 25), line)
 }

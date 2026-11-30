@@ -9,6 +9,11 @@ type Config struct {
 	// Filename is the path to the file to tail.
 	Filename string
 
+	// MaxLineSize is the maximum size in bytes of a single emitted log line.
+	// A line that grows beyond this limit before a newline is emitted in
+	// maxLineSize chunks. Values less than or equal to zero disable the limit.
+	MaxLineSize int
+
 	// Offset is the byte offset in the file where tailing should start.
 	// If 0, tailing starts from the beginning of the file.
 	Offset int64

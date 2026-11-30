@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alecthomas/units"
 	"github.com/grafana/dskit/backoff"
 	"github.com/prometheus/common/model"
 	"go.uber.org/atomic"
@@ -53,6 +54,7 @@ type Arguments struct {
 	DecompressionConfig  DecompressionConfig  `alloy:"decompression,block,optional"`
 	FileWatch            FileWatch            `alloy:"file_watch,block,optional"`
 	FileMatch            FileMatch            `alloy:"file_match,block,optional"`
+	Line                 LineConfig           `alloy:"line,block,optional"`
 	TailFromEnd          bool                 `alloy:"tail_from_end,attr,optional"`
 	LegacyPositionsFile  string               `alloy:"legacy_positions_file,attr,optional"`
 	OnPositionsFileError OnPositionsFileError `alloy:"on_positions_file_error,attr,optional"`
@@ -121,6 +123,14 @@ func (a *FileMatch) Validate() error {
 		return errors.New("sync period must be greater than 0")
 	}
 	return nil
+}
+
+// LineConfig configures how individual log lines are read.
+type LineConfig struct {
+	// MaxSize is the maximum size in bytes of a single emitted log line.
+	// A line that grows beyond this limit before a newline is emitted in
+	// MaxSize chunks. Zero disables the limit.
+	MaxSize units.Base2Bytes `alloy:"max_size,attr,optional"`
 }
 
 type DecompressionConfig struct {
@@ -369,6 +379,7 @@ func (c *Component) scheduleSources() {
 				encoding:             c.args.Encoding,
 				decompressionConfig:  c.args.DecompressionConfig,
 				fileWatch:            c.args.FileWatch,
+				lineConfig:           c.args.Line,
 				tailFromEnd:          c.args.TailFromEnd,
 				onPositionsFileError: c.args.OnPositionsFileError,
 				legacyPositionUsed:   c.args.LegacyPositionsFile != "",
@@ -410,6 +421,7 @@ type sourceOptions struct {
 	encoding             string
 	decompressionConfig  DecompressionConfig
 	fileWatch            FileWatch
+	lineConfig           LineConfig
 	tailFromEnd          bool
 	onPositionsFileError OnPositionsFileError
 	legacyPositionUsed   bool

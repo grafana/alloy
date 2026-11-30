@@ -80,10 +80,12 @@ You can use the following blocks with `loki.source.file`:
 | [`decompression`][decompression] | Configure reading logs from compressed files.                                | no       |
 | [`file_match`][file_match]       | Configure file discovery using glob patterns for automatic target discovery. | no       |
 | [`file_watch`][file_watch]       | Configure how often files should be polled from disk for changes.            | no       |
+| [`line`][line]                   | Configure how individual log lines are read.                                 | no       |
 
 [decompression]: #decompression
 [file_watch]: #file_watch
 [file_match]: #file_match
+[line]: #line
 
 {{< /docs/alloy-config >}}
 
@@ -123,6 +125,21 @@ The following arguments are supported:
 If no file changes are detected, the poll frequency doubles until a file change is detected or the poll frequency reaches the `max_poll_frequency`.
 
 If file changes are detected, the poll frequency is reset to `min_poll_frequency`.
+
+### `line`
+
+The `line` block configures how individual log lines are read.
+The following arguments are supported:
+
+| Name       | Type     | Description                                | Default | Required |
+| ---------- | -------- | ------------------------------------------ | ------- | -------- |
+| `max_size` | `string` | Maximum size of a single emitted log line. | `"0"`   | no       |
+
+`max_size` is the maximum size in bytes of a single emitted log line.
+The default value `0` disables the limit.
+When a line grows beyond `max_size` before a newline, {{< param "PRODUCT_NAME" >}} emits the first `max_size` bytes as a log line and continues reading the remainder as subsequent lines.
+Set a value to protect against unbounded memory use from very long lines.
+For `UTF-16` encoded files, choose an even value for `max_size`.
 
 ### `file_match`
 

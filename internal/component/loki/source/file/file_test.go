@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/alecthomas/units"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,6 +37,29 @@ func Test_UnmarshalConfig(t *testing.T) {
 				forward_to = []
 				targets = []`,
 			expected: Arguments{
+				FileWatch: FileWatch{
+					MinPollFrequency: 250 * time.Millisecond,
+					MaxPollFrequency: 250 * time.Millisecond,
+				},
+				FileMatch: FileMatch{
+					Enabled:    false,
+					SyncPeriod: 10 * time.Second,
+				},
+				OnPositionsFileError: OnPositionsFileErrorRestartBeginning,
+				ForwardTo:            []loki.LogsReceiver{},
+				Targets:              []discovery.Target{},
+			},
+		},
+		{
+			name: "line",
+			config: `
+				forward_to = []
+				targets = []
+				line {
+					max_size = "128KiB"
+				}`,
+			expected: Arguments{
+				Line: LineConfig{MaxSize: 128 * units.KiB},
 				FileWatch: FileWatch{
 					MinPollFrequency: 250 * time.Millisecond,
 					MaxPollFrequency: 250 * time.Millisecond,
