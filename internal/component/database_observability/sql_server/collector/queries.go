@@ -36,11 +36,12 @@ const SelectOriginalLogin = `SELECT ` + QueryMarker + ` ORIGINAL_LOGIN()`
 //
 // Note: the final SELECT sums the full retained history per ranked hash
 // (no lookback filter on the aggregation), while the lookback window only
-// constrains the top-N ranking/eligibility in the eligible/ranked CTEs.
+// constrains the top-N ranking in the ranked CTE.
 // A hash is ranked only when one of the runtime_stats rows the statement reads
-// ran within the window: sys.query_store_query.last_execution_time also moves
-// when any other replica executes the query, so on its own it can't tell
-// whether the replica whose rows are read ran it recently.
+// ran within the window, so on a secondary replica the window applies to the
+// connected replica's own executions. The window can't be checked against
+// sys.query_store_query.last_execution_time, which only reflects the primary's
+// executions.
 // In internal state, on a Query Store bucket rollover (when interval ends),
 // the cumulative totals keep growing → deltas stay non-negative → the
 // Prometheus counters remain monotonic. The only time totals decrease
@@ -84,22 +85,15 @@ const queryMetricsBody = `filtered_queries AS (
 	JOIN sys.query_store_query_text qt ON qt.query_text_id = q.query_text_id
 	WHERE (@exclude_current_user = 0 OR CHARINDEX(@collector_marker, qt.query_sql_text) = 0)
 ),
-eligible AS (
-	SELECT DISTINCT q.query_hash
-	FROM filtered_queries q
-	WHERE q.is_internal_query = 0
-		AND q.query_hash IS NOT NULL
-		AND q.last_execution_time >= DATEADD(SECOND, -CONVERT(int, @lookback_window), SYSUTCDATETIME())
-),
 ranked AS (
 	SELECT TOP (@limit) q.query_hash
 	FROM filtered_queries q
-	JOIN eligible e ON e.query_hash = q.query_hash
 	JOIN sys.query_store_plan p ON p.query_id = q.query_id
 	JOIN runtime_stats rs ON rs.plan_id = p.plan_id
 	JOIN sys.query_store_runtime_stats_interval i
 		ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
 	WHERE q.is_internal_query = 0
+		AND q.query_hash IS NOT NULL
 		AND i.end_time >= DATEADD(SECOND, -CONVERT(int, @lookback_window), SYSUTCDATETIME())
 	GROUP BY q.query_hash
 	HAVING MAX(rs.last_execution_time) >= DATEADD(SECOND, -CONVERT(int, @lookback_window), SYSUTCDATETIME())

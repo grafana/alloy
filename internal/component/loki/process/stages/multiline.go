@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/grafana/loki/pkg/push"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
@@ -22,7 +23,10 @@ var (
 	errMultilineStageEmptyConfig = errors.New("multiline stage config must define `firstline` regular expression")
 )
 
-const multilineFlushTimeout = 10 * time.Second
+const (
+	multilineFlushTimeout    = 10 * time.Second
+	multilineFlushDropReason = "multiline_stage_flush"
+)
 
 // MultilineConfig contains the configuration for a Multiline stage.
 type MultilineConfig struct {
@@ -70,6 +74,8 @@ func newMultilineStage(config MultilineConfig, opts stageOpts) *multilineStage {
 		cfg:     config,
 		streams: newMultilineStreamsStriped(),
 		done:    make(chan struct{}),
+
+		linesDropped: opts.metrics.linesDropped.WithLabelValues(multilineFlushDropReason),
 	}
 }
 
@@ -84,6 +90,8 @@ type multilineStage struct {
 	done chan struct{}
 	once sync.Once
 	wg   sync.WaitGroup
+
+	linesDropped prometheus.Counter
 }
 
 func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
@@ -200,30 +208,40 @@ func (m *multilineStage) start() {
 				// it only affects blocks that already timed out. Something we
 				// can revisit in the future.
 				expired := m.streams.FlushOlderThan(time.Now().Add(-m.cfg.MaxWaitTime))
-				if len(expired) > 0 {
-					ctx, cancel := context.WithTimeout(context.Background(), multilineFlushTimeout)
-					if err := m.next(ctx, expired); err != nil {
-						m.logger.Error("failed to flush", "err", err)
-					}
-					cancel()
+				if len(expired) == 0 {
+					continue
 				}
+
+				ctx, cancel := context.WithTimeout(context.Background(), multilineFlushTimeout)
+				if err := m.next(ctx, expired); err != nil {
+					m.logger.Error("failed to flush", "err", err)
+				}
+				cancel()
 			}
 		}
 	})
 }
 
 // stop implements stopper.
-func (m *multilineStage) stop() {
+func (m *multilineStage) stop(ctx context.Context) {
 	m.once.Do(func() { close(m.done) })
 	m.wg.Wait()
 
 	entries := m.streams.FlushAll()
-	if len(entries) > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), multilineFlushTimeout)
-		defer cancel()
-		if err := m.next(ctx, entries); err != nil {
-			m.logger.Error("failed to flush", "err", err)
-		}
+	if len(entries) == 0 {
+		return
+	}
+
+	linesByStream := make(map[string]int)
+	for _, e := range entries {
+		linesByStream[e.Labels.String()]++
+	}
+
+	if err := m.next(ctx, entries); err != nil {
+		// next doesn't report how many entries got through, so this can
+		// include entries a downstream stage already dropped or still holds.
+		m.linesDropped.Add(float64(len(entries)))
+		m.logger.Error("dropped held multiline blocks that could not be flushed on stop", "lines", len(entries), "streams", linesByStream, "err", err)
 	}
 }
 
