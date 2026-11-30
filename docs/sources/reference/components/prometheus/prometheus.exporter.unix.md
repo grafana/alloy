@@ -52,6 +52,9 @@ Refer to the [Collectors list](#collectors-list) for the default set of enabled 
 `disable_collectors` adds collectors to the default set of disabled collectors.
 If a collector is in both `disable_collectors` and `enable_collectors`, `enable_collectors` takes precedence.
 
+The component sets the `instance` label on its exported targets to the `HOSTNAME` environment variable.
+If `HOSTNAME` isn't set, the component uses the operating system hostname, or `unknown` if it can't determine one.
+
 ## Blocks
 
 You can use the following blocks with `prometheus.exporter.unix`:
