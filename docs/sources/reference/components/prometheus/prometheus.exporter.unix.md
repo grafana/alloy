@@ -49,8 +49,8 @@ Refer to the [Collectors list](#collectors-list) for the default set of enabled 
 
 `enable_collectors` enables more collectors over the default set, or on top of the ones provided in `set_collectors`.
 
-`disable_collectors` extends the default set of disabled collectors.
-If there are conflicts, it takes precedence over `enable_collectors`.
+`disable_collectors` adds collectors to the default set of disabled collectors.
+If a collector is in both `disable_collectors` and `enable_collectors`, `enable_collectors` takes precedence.
 
 ## Blocks
 
