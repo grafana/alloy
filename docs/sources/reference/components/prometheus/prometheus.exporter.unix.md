@@ -42,7 +42,7 @@ You can use the following arguments with `prometheus.exporter.unix`:
 | `include_exporter_metrics` | `bool`         | Include metrics about the exporter itself.                                  | `false`            | no       |
 | `procfs_path`              | `string`       | The procfs mount point.                                                     | `"/proc"`          | no       |
 | `rootfs_path`              | `string`       | Prefix for accessing the host filesystem.                                   | `"/"`              | no       |
-| `set_collectors`           | `list(string)` | Overrides the default set of enabled collectors with the collectors listed. |                    | no       |
+| `set_collectors`           | `list(string)` | Overrides the default set of enabled collectors with the collectors listed. | `[]`               | no       |
 | `sysfs_path`               | `string`       | The sysfs mount point.                                                      | `"/sys"`           | no       |
 | `udev_data_path`           | `string`       | The udev data path.                                                         | `"/run/udev/data"` | no       |
 
