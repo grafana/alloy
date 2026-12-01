@@ -16,11 +16,8 @@ The `prometheus.exporter.windows` component embeds the [`windows_exporter`][wind
 
 The `windows_exporter` itself comprises various _collectors_, which you can enable and disable as needed.
 
-The available collectors depend on the [`windows_exporter`][windows_exporter] version embedded in your {{< param "PRODUCT_NAME" >}} release. If a documented collector isn't available:
-
-1. Make sure you're using the latest {{< param "PRODUCT_NAME" >}} version.
-1. Refer to the {{< param "PRODUCT_NAME" >}} release notes for component upgrades.
-1. Upgrade {{< param "PRODUCT_NAME" >}} to a version that includes the collector.
+The available collectors depend on the [`windows_exporter`][windows_exporter] version embedded in your {{< param "PRODUCT_NAME" >}} release.
+If a collector in the upstream documentation isn't available, check the {{< param "PRODUCT_NAME" >}} release notes and upgrade to a release that includes it.
 
 For more information on available collectors, refer to the [Collectors list][collectors-list].
 
