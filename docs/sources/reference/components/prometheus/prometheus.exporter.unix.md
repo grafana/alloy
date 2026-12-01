@@ -11,6 +11,8 @@ review_date: 2026-11-30
 title: prometheus.exporter.unix
 ---
 
+<!-- vale Grafana.Spelling = NO -->
+
 # `prometheus.exporter.unix`
 
 The `prometheus.exporter.unix` component embeds the [`node_exporter`][node-exporter] to collect hardware and OS metrics from Unix-based systems.

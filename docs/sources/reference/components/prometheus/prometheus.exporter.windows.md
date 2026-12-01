@@ -11,6 +11,8 @@ review_date: 2026-12-01
 title: prometheus.exporter.windows
 ---
 
+<!-- vale Grafana.Spelling = NO -->
+
 # `prometheus.exporter.windows`
 
 The `prometheus.exporter.windows` component embeds the [`windows_exporter`][windows_exporter] which exposes a wide variety of hardware and OS metrics for Windows-based systems.
