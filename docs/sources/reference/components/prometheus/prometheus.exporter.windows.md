@@ -630,17 +630,19 @@ debug metrics.
 
 ## Wrap regular expression strings
 
-Some collector blocks such as [`scheduled_task`][scheduled_task] accept a regular expression as a string argument.
+Some collector blocks such as [`scheduled_task`][scheduled_task-block] accept a regular expression as a string argument.
 `prometheus.exporter.windows` prefixes some regular expression string arguments with `^(?:` and suffixes them with `)$`.
-For example, if a user sets an `exclude` argument to `".*"`, Alloy sets it to `"^(?:.*)$"`.
+For example, if you set an `exclude` argument to `".*"`, {{< param "PRODUCT_NAME" >}} sets it to `"^(?:.*)$"`.
 
 To find out if the component wraps a particular regular expression argument, refer to the collector block documentation.
 
 {{< admonition type="note" >}}
-The wrapping may change the behaviour of your regular expression.
+The wrapping may change the behavior of your regular expression.
 For example, the `e.*` regular expression would normally match both the "service" and "email" strings.
 However, `^(?:e.*)$` would only match "email".
 {{< /admonition >}}
+
+[scheduled_task-block]: #scheduled_task
 
 ## Collectors list
 
