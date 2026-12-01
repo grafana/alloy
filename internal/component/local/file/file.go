@@ -39,15 +39,15 @@ func init() {
 // Arguments holds values which are used to configure the local.file component.
 type Arguments struct {
 	// Filename indicates the file to watch.
-	Filename string `alloy:"filename,attr"`
+	Filename string `mapstructure:"filename"`
 	// Type indicates how to detect changes to the file.
-	Type filedetector.Detector `alloy:"detector,attr,optional"`
+	Type filedetector.Detector `mapstructure:"detector"`
 	// PollFrequency determines the frequency to check for changes when Type is
 	// Poll.
-	PollFrequency time.Duration `alloy:"poll_frequency,attr,optional"`
+	PollFrequency time.Duration `mapstructure:"poll_frequency"`
 	// IsSecret marks the file as holding a secret value which should not be
 	// displayed to the user.
-	IsSecret bool `alloy:"is_secret,attr,optional"`
+	IsSecret bool `mapstructure:"is_secret"`
 }
 
 // DefaultArguments provides the default arguments for the local.file
@@ -62,11 +62,17 @@ func (a *Arguments) SetToDefault() {
 	*a = DefaultArguments
 }
 
+// RequiredFields implements syntax.RequiredFielder.
+func (Arguments) RequiredFields() []string { return []string{"filename"} }
+
 // Exports holds values which are exported by the local.file component.
 type Exports struct {
 	// Content of the file.
-	Content alloytypes.OptionalSecret `alloy:"content,attr"`
+	Content alloytypes.OptionalSecret `mapstructure:"content"`
 }
+
+// RequiredFields implements syntax.RequiredFielder.
+func (Exports) RequiredFields() []string { return []string{"content"} }
 
 // Component implements the local.file component.
 type Component struct {

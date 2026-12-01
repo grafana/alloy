@@ -12,6 +12,7 @@ import (
 	filedetector "github.com/grafana/alloy/internal/filedetector"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/syntax/alloytypes"
+	"github.com/grafana/alloy/syntax/syntaxtest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -139,4 +140,43 @@ func canceledContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	return ctx
+}
+
+func TestArguments_UnmarshalAlloy(t *testing.T) {
+	syntaxtest.TestDecode(t, []syntaxtest.Case[file.Arguments]{
+		{
+			Name:   "defaults",
+			Config: `filename = "/tmp/f"`,
+			Expected: file.Arguments{
+				Filename:      "/tmp/f",
+				Type:          filedetector.DetectorFSNotify,
+				PollFrequency: time.Minute,
+			},
+		},
+		{
+			Name: "every setting",
+			Config: `
+				filename       = "/tmp/f"
+				detector       = "poll"
+				poll_frequency = "5s"
+				is_secret      = true
+			`,
+			Expected: file.Arguments{
+				Filename:      "/tmp/f",
+				Type:          filedetector.DetectorPoll,
+				PollFrequency: 5 * time.Second,
+				IsSecret:      true,
+			},
+		},
+		{
+			Name:   "missing filename",
+			Config: `is_secret = true`,
+			Error:  `missing required attribute "filename"`,
+		},
+		{
+			Name:   "unknown attribute",
+			Config: `filename = "/tmp/f"` + "\n" + `nope = 1`,
+			Error:  `unrecognized attribute name "nope"`,
+		},
+	})
 }
