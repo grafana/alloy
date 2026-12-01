@@ -126,11 +126,6 @@ Each block only takes effect if you include its corresponding collector in `enab
 
 {{< /docs/alloy-config >}}
 
-{{< admonition type="caution" >}}
-The `text_file` block is deprecated as of {{< param "PRODUCT_NAME" >}} v1.11.0.
-Use the `textfile` block to configure the `textfile` collector.
-{{< /admonition >}}
-
 {{< admonition type="note" >}}
 The `msmq` block is deprecated as of {{< param "PRODUCT_NAME" >}} v1.9.0.
 You can still include this block in your configuration files, but it has no effect.
