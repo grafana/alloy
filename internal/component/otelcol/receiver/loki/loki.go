@@ -3,19 +3,14 @@ package loki
 
 import (
 	"context"
-	"path"
-	"slices"
-	"strings"
 	"sync"
 
-	"github.com/grafana/loki/pkg/push"
-	loki_translator "github.com/open-telemetry/opentelemetry-collector-contrib/pkg/translator/loki"
-	"github.com/prometheus/common/model"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/pdata/plog"
 
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/common/loki/lokiotlp"
 	"github.com/grafana/alloy/internal/component/otelcol"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/fanoutconsumer"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/interceptconsumer"
@@ -37,12 +32,23 @@ func init() {
 	})
 }
 
-const hintAttributes = "loki.attribute.labels"
-
 // Arguments configures the otelcol.receiver.loki component.
 type Arguments struct {
+	// LabelsAsResourceAttributes puts each stream's labels in resource
+	// attributes instead of log attributes.
+	LabelsAsResourceAttributes bool `alloy:"labels_as_resource_attributes,attr,optional"`
+
+	// LogFileAttributes adds log.file.path and log.file.name attributes to
+	// entries with a filename label.
+	LogFileAttributes bool `alloy:"log_file_attributes,attr,optional"`
+
 	// Output configures where to send received data. Required.
 	Output *otelcol.ConsumerArguments `alloy:"output,block"`
+}
+
+// SetToDefault implements syntax.Defaulter.
+func (args *Arguments) SetToDefault() {
+	*args = Arguments{LogFileAttributes: true}
 }
 
 // Exports holds the receiver that is used to send log entries to the
@@ -59,6 +65,7 @@ type Component struct {
 	stopped  bool
 	receiver loki.LogsReceiver
 	logsSink consumer.Logs
+	convert  lokiotlp.LogsOptions
 
 	debugDataPublisher livedebugging.DebugDataPublisher
 }
@@ -108,7 +115,7 @@ func (c *Component) Run(ctx context.Context) error {
 			return nil
 		case entry := <-c.receiver.Chan():
 			c.mut.RLock()
-			if err := c.logsSink.ConsumeLogs(ctx, convertLokiEntryToPlog(entry)); err != nil {
+			if err := c.logsSink.ConsumeLogs(ctx, c.convert.EntryToLogs(entry.Labels, entry.Entry)); err != nil {
 				c.opts.Logger.Error("failed to consume log entries", "err", err)
 			}
 			c.mut.RUnlock()
@@ -127,6 +134,10 @@ func (c *Component) Update(args component.Arguments) error {
 		componentMetadata = otelcol.GetComponentMetadata(newArgs.Output.Logs)
 	)
 
+	c.convert = lokiotlp.LogsOptions{
+		LabelsAsResourceAttributes: newArgs.LabelsAsResourceAttributes,
+		LogFileAttributes:          newArgs.LogFileAttributes,
+	}
 	c.logsSink = interceptconsumer.Logs(
 		fanout,
 		func(ctx context.Context, ld plog.Logs) error {
@@ -150,70 +161,11 @@ func (c *Component) Consume(ctx context.Context, batch loki.Batch) error {
 		return nil
 	}
 
-	logs := plog.NewLogs()
-	logRecords := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords()
-	logRecords.EnsureCapacity(batch.EntryLen())
-
-	for _, stream := range batch.Streams() {
-		appendToLogRecords(logRecords, stream.Labels, stream.Entries...)
-	}
-
-	return c.logsSink.ConsumeLogs(ctx, logs)
+	return c.logsSink.ConsumeLogs(ctx, c.convert.BatchToLogs(batch))
 }
 
 func (c *Component) String() string {
 	return c.opts.ID + ".receiver"
-}
-
-// Create a new Otlp Logs entry from a loki.Entry
-func convertLokiEntryToPlog(entry loki.Entry) plog.Logs {
-	logs := plog.NewLogs()
-	logRecords := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords()
-	appendToLogRecords(logRecords, entry.Labels, entry.Entry)
-	return logs
-}
-
-// appendToLogRecords converts each entry in into a LogRecord and appends it to logRecords.
-func appendToLogRecords(logRecords plog.LogRecordSlice, lset model.LabelSet, entries ...push.Entry) {
-	filename, hasFilename := lset["filename"]
-
-	lbls := make([]string, 0, len(lset))
-	for key := range lset {
-		lbls = append(lbls, string(key))
-	}
-	slices.Sort(lbls)
-	hint := strings.Join(lbls, ",")
-
-	for _, entry := range entries {
-		lr := logRecords.AppendEmpty()
-
-		if hasFilename {
-			filenameStr := string(filename)
-			// The `lokireceiver` from the opentelemetry-collector-contrib
-			// repo adds these two labels based on these "semantic conventions
-			// for log media".
-			// https://opentelemetry.io/docs/reference/specification/logs/semantic_conventions/media/
-			// We're keeping them as well, but we're also adding the `filename`
-			// attribute so that it can be used from the
-			// `loki.attribute.labels` hint for when the opposite OTel -> Loki
-			// transformation happens.
-			lr.Attributes().PutStr("log.file.path", filenameStr)
-			lr.Attributes().PutStr("log.file.name", path.Base(filenameStr))
-			// TODO(@tpaschalis) Remove the addition of "log.file.path" and "log.file.name",
-			// because the Collector doesn't do it and we would be more in line with it.
-		}
-
-		if len(lbls) > 0 {
-			// This hint is defined in the pkg/translator/loki package and the
-			// opentelemetry-collector-contrib repo, but is not exported so we
-			// re-define it.
-			// It is used to detect which attributes should be promoted to labels
-			// when transforming back from OTel -> Loki.
-			lr.Attributes().PutStr(hintAttributes, hint)
-		}
-
-		loki_translator.ConvertEntryToLogRecord(&entry, &lr, lset, true)
-	}
 }
 
 func (c *Component) LiveDebugging() {}

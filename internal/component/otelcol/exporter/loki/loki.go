@@ -6,6 +6,7 @@ import (
 
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/common/loki/lokiotlp"
 	"github.com/grafana/alloy/internal/component/otelcol"
 	"github.com/grafana/alloy/internal/component/otelcol/exporter/loki/internal/convert"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/lazyconsumer"
@@ -28,6 +29,42 @@ func init() {
 // Arguments configures the otelcol.exporter.loki component.
 type Arguments struct {
 	ForwardTo []loki.LogsReceiver `alloy:"forward_to,attr"`
+
+	// DefaultLabelsEnabled says which default labels to add.
+	DefaultLabelsEnabled DefaultLabelsEnabled `alloy:"default_labels_enabled,block,optional"`
+
+	// StructuredMetadata sends attributes that aren't labels as structured
+	// metadata, and the log body as the line, instead of encoding the
+	// attributes into the line.
+	StructuredMetadata bool `alloy:"structured_metadata,attr,optional"`
+}
+
+// DefaultLabelsEnabled turns each default label on or off. The names match the
+// default_labels_enabled setting of the deprecated upstream Loki exporter.
+type DefaultLabelsEnabled struct {
+	Exporter bool `alloy:"exporter,attr,optional"`
+	Job      bool `alloy:"job,attr,optional"`
+	Instance bool `alloy:"instance,attr,optional"`
+	Level    bool `alloy:"level,attr,optional"`
+}
+
+// SetToDefault implements syntax.Defaulter.
+func (args *Arguments) SetToDefault() {
+	*args = Arguments{
+		DefaultLabelsEnabled: DefaultLabelsEnabled{Exporter: true, Job: true, Instance: true, Level: true},
+	}
+}
+
+func (args Arguments) entryOptions() lokiotlp.EntryOptions {
+	return lokiotlp.EntryOptions{
+		DefaultLabelsEnabled: map[string]bool{
+			lokiotlp.DefaultLabelExporter: args.DefaultLabelsEnabled.Exporter,
+			lokiotlp.DefaultLabelJob:      args.DefaultLabelsEnabled.Job,
+			lokiotlp.DefaultLabelInstance: args.DefaultLabelsEnabled.Instance,
+			lokiotlp.DefaultLabelLevel:    args.DefaultLabelsEnabled.Level,
+		},
+		StructuredMetadata: args.StructuredMetadata,
+	}
 }
 
 // Component is the otelcol.exporter.loki component.
@@ -71,6 +108,7 @@ func (c *Component) Run(ctx context.Context) error {
 // Update implements Component.
 func (c *Component) Update(newConfig component.Arguments) error {
 	cfg := newConfig.(Arguments)
+	c.converter.UpdateOptions(cfg.entryOptions())
 	c.converter.UpdateFanout(cfg.ForwardTo)
 	return nil
 }

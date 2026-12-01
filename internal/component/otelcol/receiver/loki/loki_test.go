@@ -19,6 +19,7 @@ import (
 	"github.com/grafana/alloy/internal/service/livedebugging"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/syntaxtest"
 	"github.com/grafana/loki/pkg/push"
 )
 
@@ -100,7 +101,8 @@ func TestComponent(t *testing.T) {
 				return livedebugging.NewLiveDebugging(), nil
 			},
 		}, Arguments{
-			Output: makeLogsOutput(recv),
+			LogFileAttributes: true, // The default.
+			Output:            makeLogsOutput(recv),
 		})
 		require.NoError(t, err)
 
@@ -288,4 +290,44 @@ func makeLogsOutput(ch chan plog.Logs) *otelcol.ConsumerArguments {
 	return &otelcol.ConsumerArguments{
 		Logs: []otelcol.Consumer{&logsConsumer},
 	}
+}
+
+func TestArguments(t *testing.T) {
+	syntaxtest.TestDecode(t, []syntaxtest.Case[Arguments]{
+		{
+			Name:   "defaults",
+			Config: `output {}`,
+			Expected: Arguments{
+				LogFileAttributes: true, // On by default, as before.
+				Output:            &otelcol.ConsumerArguments{},
+			},
+		},
+		{
+			Name: "every setting",
+			Config: `
+				labels_as_resource_attributes = true
+				log_file_attributes           = false
+
+				output {
+					metrics = []
+					logs    = []
+					traces  = []
+				}
+			`,
+			Expected: Arguments{
+				LabelsAsResourceAttributes: true,
+				LogFileAttributes:          false,
+				Output: &otelcol.ConsumerArguments{
+					Metrics: []otelcol.Consumer{},
+					Logs:    []otelcol.Consumer{},
+					Traces:  []otelcol.Consumer{},
+				},
+			},
+		},
+		{
+			Name:   "missing output",
+			Config: `log_file_attributes = false`,
+			Error:  `missing required block "output"`,
+		},
+	})
 }

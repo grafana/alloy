@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/common/loki/lokiotlp"
 	"github.com/grafana/alloy/internal/component/otelcol/exporter/loki/internal/convert"
 	"github.com/grafana/alloy/internal/component/otelcol/processor/processortest"
 	"github.com/grafana/alloy/internal/util"
@@ -395,4 +396,26 @@ func entryToStream(entry *loki.Entry) push.Stream {
 			entry.Entry,
 		},
 	}
+}
+
+// TestUpdateOptions checks that the converter uses the options it's given.
+// lokiotlp tests the conversion itself.
+func TestUpdateOptions(t *testing.T) {
+	in := loki.Entry{
+		Labels: model.LabelSet{"job": "app"},
+		Entry: push.Entry{
+			Timestamp:          time.Unix(1700000000, 42).UTC(),
+			Line:               "hello",
+			StructuredMetadata: push.LabelsAdapter{{Name: "pod", Value: "p1"}},
+		},
+	}
+
+	receiver := loki.NewLogsReceiver(loki.WithChannel(make(chan loki.Entry, 1)))
+	converter := convert.New(util.TestAlloyLogger(t).Slog(), prometheus.NewRegistry(), []loki.LogsReceiver{receiver})
+	converter.UpdateOptions(lokiotlp.RoundTripEntries)
+
+	require.NoError(t, converter.ConsumeLogs(t.Context(), lokiotlp.RoundTripLogs.EntryToLogs(in.Labels, in.Entry)))
+	out := <-receiver.Chan()
+	out.Timestamp = out.Timestamp.UTC() // Only the instant is sent to Loki.
+	require.Equal(t, in, out)
 }

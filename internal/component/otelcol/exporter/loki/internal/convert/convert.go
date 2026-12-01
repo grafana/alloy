@@ -13,12 +13,12 @@ import (
 	"log/slog"
 	"sync"
 
-	loki_translator "github.com/open-telemetry/opentelemetry-collector-contrib/pkg/translator/loki"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/pdata/plog"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/common/loki/lokiotlp"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -30,6 +30,7 @@ type Converter struct {
 
 	mut  sync.RWMutex
 	next []loki.LogsReceiver // Location to write converted logs.
+	opts lokiotlp.EntryOptions
 }
 
 var _ consumer.Logs = (*Converter)(nil)
@@ -59,33 +60,20 @@ func (conv *Converter) Capabilities() consumer.Capabilities {
 func (conv *Converter) ConsumeLogs(ctx context.Context, ld plog.Logs) error {
 	var entries []loki.Entry
 
-	rls := ld.ResourceLogs()
-	for i := 0; i < rls.Len(); i++ {
-		ills := rls.At(i).ScopeLogs()
-		for j := 0; j < ills.Len(); j++ {
-			logs := ills.At(j).LogRecords()
-			scope := ills.At(j).Scope()
-			for k := 0; k < logs.Len(); k++ {
-				conv.metrics.entriesTotal.Inc()
+	conv.mut.RLock()
+	opts := conv.opts
+	conv.mut.RUnlock()
 
-				// TODO: loki added a parameter `defaultLabelsEnabled` to this function to add the possibility to disable default labels (exporter, job, instance, level)
-				// Is this interesting for us in any ways? (@wildum)
-				// https://github.com/open-telemetry/opentelemetry-collector-contrib/pull/23863/files#diff-ef7831fcba373f6e8aa7f799b5b89f4e113b2064cd7ef1688286ce193d2256a8
-				entry, err := loki_translator.LogToLokiEntry(logs.At(k), rls.At(i).Resource(), scope, nil)
-				if err != nil {
-					conv.log.Error("failed to convert log to loki entry", "err", err)
-					conv.metrics.entriesFailed.Inc()
-					continue
-				}
-
-				conv.metrics.entriesProcessed.Inc()
-				entries = append(entries, loki.Entry{
-					Labels: entry.Labels,
-					Entry:  *entry.Entry,
-				})
-			}
+	opts.FromLogs(ld, func(entry loki.Entry, err error) {
+		conv.metrics.entriesTotal.Inc()
+		if err != nil {
+			conv.log.Error("failed to convert log to loki entry", "err", err)
+			conv.metrics.entriesFailed.Inc()
+			return
 		}
-	}
+		conv.metrics.entriesProcessed.Inc()
+		entries = append(entries, entry)
+	})
 
 	for _, entry := range entries {
 		conv.mut.RLock()
@@ -101,6 +89,14 @@ func (conv *Converter) ConsumeLogs(ctx context.Context, ld plog.Logs) error {
 		conv.mut.RUnlock()
 	}
 	return nil
+}
+
+// UpdateOptions sets how logs are converted.
+func (conv *Converter) UpdateOptions(opts lokiotlp.EntryOptions) {
+	conv.mut.Lock()
+	defer conv.mut.Unlock()
+
+	conv.opts = opts
 }
 
 // UpdateFanout sets the locations the converter forwards log entries to.
