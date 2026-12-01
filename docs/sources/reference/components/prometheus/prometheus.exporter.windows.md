@@ -122,7 +122,7 @@ Each block only takes effect if you include its corresponding collector in `enab
 [tcp]: #tcp
 [time]: #time
 [update]: #update
-[`enabled_collectors`](#arguments)
+[`enabled_collectors`]: #arguments
 
 {{< /docs/alloy-config >}}
 
