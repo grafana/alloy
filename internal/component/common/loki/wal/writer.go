@@ -113,6 +113,7 @@ func (wrt *Writer) WriteEntry(entry loki.Entry) error {
 	)
 
 	if err := wrt.wal.Log(rec); err != nil {
+		wrt.metrics.failures.Inc()
 		return err
 	}
 
@@ -157,6 +158,7 @@ func (wrt *Writer) WriteBatch(batch loki.Batch) error {
 	}
 
 	if err := wrt.wal.Log(rec); err != nil {
+		wrt.metrics.failures.Inc()
 		return err
 	}
 
