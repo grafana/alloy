@@ -22,6 +22,16 @@ const (
 	// alloyOtelCommandPlaceholder is replaced with the container command, as a
 	// JSON array, which YAML reads as a flow sequence.
 	alloyOtelCommandPlaceholder = "__ALLOY_OTEL_COMMAND__"
+	// The host log placeholders are YAML comments, replaced with a read-only
+	// mount of the node's /var/log when HostLogMount is set.
+	hostLogMountPlaceholder  = "# __HOST_LOG_MOUNT__"
+	hostLogVolumePlaceholder = "# __HOST_LOG_VOLUME__"
+	hostLogMount             = `- name: varlog
+              mountPath: /var/log
+              readOnly: true`
+	hostLogVolume = `- name: varlog
+          hostPath:
+            path: /var/log`
 )
 
 var (
@@ -58,6 +68,10 @@ type AlloyOtelOptions struct {
 	// wrapper, as tools that expect an otelcol binary do, instead of running
 	// `alloy otel` directly.
 	OtelcolEntrypoint bool
+	// HostLogMount mounts the node's /var/log, read-only, so that components
+	// such as loki_source_file can read pod logs. The test cluster has a single
+	// node, so the Deployment's pod sees the logs of every pod.
+	HostLogMount bool
 }
 
 func NewAlloyOtel(opts AlloyOtelOptions) *AlloyOtel {
@@ -82,18 +96,11 @@ func (a *AlloyOtel) Install(ctx *harness.TestContext) error {
 	}
 	a.installed = true
 
-	command := alloyOtelCommand
-	if a.opts.OtelcolEntrypoint {
-		command = otelcolCommand
-	}
-	commandJSON, err := json.Marshal(command)
+	manifest, err := a.renderManifest(image)
 	if err != nil {
-		return fmt.Errorf("encode alloy-otel command: %w", err)
+		return err
 	}
-	a.manifest = strings.NewReplacer(
-		alloyImagePlaceholder, image,
-		alloyOtelCommandPlaceholder, string(commandJSON),
-	).Replace(alloyOtelManifest)
+	a.manifest = manifest
 	if err := util.Step("apply alloy-otel manifest", func() error {
 		return harness.ApplyManifest(a.opts.Namespace, a.manifest)
 	}); err != nil {
@@ -112,6 +119,29 @@ func (a *AlloyOtel) Install(ctx *harness.TestContext) error {
 		})
 	})
 	return nil
+}
+
+// renderManifest fills in the placeholders of the manifest.
+func (a *AlloyOtel) renderManifest(image string) (string, error) {
+	command := alloyOtelCommand
+	if a.opts.OtelcolEntrypoint {
+		command = otelcolCommand
+	}
+	commandJSON, err := json.Marshal(command)
+	if err != nil {
+		return "", fmt.Errorf("encode alloy-otel command: %w", err)
+	}
+	replacements := []string{
+		alloyImagePlaceholder, image,
+		alloyOtelCommandPlaceholder, string(commandJSON),
+	}
+	if a.opts.HostLogMount {
+		replacements = append(replacements,
+			hostLogMountPlaceholder, hostLogMount,
+			hostLogVolumePlaceholder, hostLogVolume,
+		)
+	}
+	return strings.NewReplacer(replacements...).Replace(alloyOtelManifest), nil
 }
 
 func (a *AlloyOtel) Cleanup() {
