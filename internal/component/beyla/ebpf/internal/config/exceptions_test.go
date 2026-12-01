@@ -19,6 +19,9 @@ func TestExceptionsConfig(t *testing.T) {
    panics = false
    formatted_errors = true
   }
+  python {
+   enabled = false
+  }
  }
  discovery {
   instrument {
@@ -31,7 +34,11 @@ func TestExceptionsConfig(t *testing.T) {
 	args.Output = &otelcol.ConsumerArguments{Logs: []otelcol.Consumer{nil}}
 	require.NoError(t, args.Validate())
 	cfg := args.Convert(Runtime{OTLPAddr: "@test"})
-	require.Equal(t, map[string]any{"enabled": true, "go": map[string]any{"panics": false, "formatted_errors": true}}, cfg["exceptions"])
+	require.Equal(t, map[string]any{
+		"enabled": true,
+		"go":      map[string]any{"panics": false, "formatted_errors": true},
+		"python":  map[string]any{"enabled": false},
+	}, cfg["exceptions"])
 	require.Equal(t, map[string]any{"endpoint": "unix://@test", "protocol": "http/protobuf"}, cfg["otel_logs_export"])
 	require.NotContains(t, Arguments{}.Convert(Runtime{}), "exceptions")
 	require.NotContains(t, Arguments{}.Convert(Runtime{}), "otel_logs_export")
