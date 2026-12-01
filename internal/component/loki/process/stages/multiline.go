@@ -294,7 +294,7 @@ func (s *multilineState) flush() Entry {
 
 	// Start a new buffer rather than reusing this one: an undo snapshot may still
 	// reference it, and the next block would overwrite its bytes.
-	s.buf = nil
+	s.buf = make([]byte, 0, cap(s.buf))
 	s.currentLines = 0
 
 	return collapsed
