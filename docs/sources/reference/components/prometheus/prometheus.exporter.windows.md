@@ -667,7 +667,7 @@ prometheus.exporter.windows "advanced" {
   // Enable additional collectors beyond the default set
   enabled_collectors = [
     "cpu", "logical_disk", "net", "os", "service", "system",  // defaults
-    "dns", "iis", "process", "scheduled_task"                 // additional
+    "dns", "iis", "process", "scheduled_task",                // additional
   ]
 
   // Configure DNS collector settings
