@@ -75,16 +75,6 @@ Error: main.alloy:5:2: unrecognized attribute name "test"
   |     ^^^^^^^^^^^^^
 6 | }
 
-Error: main.alloy:4:1: missing required attribute "targets"
-
-3 |   
-4 |   loki.source.file "invalid_property" {
-  |  _^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-5 | |     test = "test"
-6 | | }
-  | |_^
-7 |   
-
 Error: main.alloy:4:1: missing required attribute "forward_to"
 
 3 |   

@@ -28,11 +28,11 @@ discovery.relabel "fun" {
 }
 
 loki.source.file "fun" {
-	targets    = discovery.relabel.fun.output
-	forward_to = []
+	targets = discovery.relabel.fun.output
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = []
 }

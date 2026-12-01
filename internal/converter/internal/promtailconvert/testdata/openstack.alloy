@@ -39,10 +39,10 @@ loki.source.file "prometheus1" {
 			__address__ = "localhost:9090",
 		}],
 	)
-	forward_to = []
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = []
 }

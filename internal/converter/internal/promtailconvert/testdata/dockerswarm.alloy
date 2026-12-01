@@ -30,10 +30,10 @@ loki.source.file "fun" {
 		discovery.dockerswarm.fun.targets,
 		discovery.dockerswarm.fun_2.targets,
 	)
-	forward_to = []
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = []
 }
