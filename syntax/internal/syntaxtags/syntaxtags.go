@@ -152,6 +152,14 @@ func Get(ty reflect.Type) []Field {
 		panic(fmt.Sprintf("syntaxtags: Get requires struct kind, got %s", k))
 	}
 
+	if isMapstructureType(ty) || usesOnlyMapstructureTags(ty) {
+		return GetMapstructure(ty)
+	}
+	return getAlloyTags(ty)
+}
+
+// getAlloyTags returns the fields of ty described by its `alloy` tags.
+func getAlloyTags(ty reflect.Type) []Field {
 	var (
 		fields []Field
 
@@ -160,8 +168,15 @@ func Get(ty reflect.Type) []Field {
 	)
 
 	for _, field := range reflect.VisibleFields(ty) {
-		// Alloy's syntax does not support embedding of fields
-		if field.Anonymous {
+		// Fields promoted from an embedded struct are handled by the embedded
+		// field's squash below.
+		if len(field.Index) > 1 {
+			continue
+		}
+
+		// Embedded structs are only supported when squashed, which is how a
+		// component's arguments embed its Config.
+		if field.Anonymous && field.Tag.Get("alloy") != ",squash" {
 			panic(fmt.Sprintf("syntax: anonymous fields not supported %s", printPathToField(ty, field.Index)))
 		}
 
@@ -237,13 +252,9 @@ func Get(ty reflect.Type) []Field {
 				// The index of the squashed field is prepended to the index of the inner
 				// struct.
 				// Use slices.Concat to avoid append aliasing when field.Index has spare capacity.
-				innerFields := Get(deferenceType(field.Type))
-				for _, innerField := range innerFields {
-					fields = append(fields, Field{
-						Name:  innerField.Name,
-						Index: slices.Concat(field.Index, innerField.Index),
-						Flags: innerField.Flags,
-					})
+				for _, innerField := range Get(innerType) {
+					innerField.Index = slices.Concat(field.Index, innerField.Index)
+					fields = append(fields, innerField)
 				}
 
 			default:

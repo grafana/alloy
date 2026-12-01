@@ -25,13 +25,13 @@ func Test_Get(t *testing.T) {
 	fs := syntaxtags.Get(reflect.TypeOf(Struct{}))
 
 	expect := []syntaxtags.Field{
-		{[]string{"req_attr"}, []int{1}, syntaxtags.FlagAttr},
-		{[]string{"opt_attr"}, []int{2}, syntaxtags.FlagAttr | syntaxtags.FlagOptional},
-		{[]string{"req_block"}, []int{3}, syntaxtags.FlagBlock},
-		{[]string{"opt_block"}, []int{4}, syntaxtags.FlagBlock | syntaxtags.FlagOptional},
-		{[]string{"req_enum"}, []int{5}, syntaxtags.FlagEnum},
-		{[]string{"opt_enum"}, []int{6}, syntaxtags.FlagEnum | syntaxtags.FlagOptional},
-		{[]string{""}, []int{7}, syntaxtags.FlagLabel},
+		{Name: []string{"req_attr"}, Index: []int{1}, Flags: syntaxtags.FlagAttr},
+		{Name: []string{"opt_attr"}, Index: []int{2}, Flags: syntaxtags.FlagAttr | syntaxtags.FlagOptional},
+		{Name: []string{"req_block"}, Index: []int{3}, Flags: syntaxtags.FlagBlock},
+		{Name: []string{"opt_block"}, Index: []int{4}, Flags: syntaxtags.FlagBlock | syntaxtags.FlagOptional},
+		{Name: []string{"req_enum"}, Index: []int{5}, Flags: syntaxtags.FlagEnum},
+		{Name: []string{"opt_enum"}, Index: []int{6}, Flags: syntaxtags.FlagEnum | syntaxtags.FlagOptional},
+		{Name: []string{""}, Index: []int{7}, Flags: syntaxtags.FlagLabel},
 	}
 
 	require.Equal(t, expect, fs)
@@ -179,4 +179,20 @@ func Test_Get_Panics(t *testing.T) {
 		expect := `syntax: label field already used by syntaxtags_test.Struct.Label2`
 		expectPanic(t, expect, Struct{})
 	})
+}
+
+func TestEmbeddedSquash(t *testing.T) {
+	type InnerStruct struct {
+		InnerField1 string `alloy:"inner_field_1,attr"`
+	}
+
+	type Struct struct {
+		InnerStruct `alloy:",squash"`
+		Field2      string `alloy:"parent_field_2,attr"`
+	}
+
+	require.Equal(t, []syntaxtags.Field{
+		{Name: []string{"inner_field_1"}, Index: []int{0, 0}, Flags: syntaxtags.FlagAttr},
+		{Name: []string{"parent_field_2"}, Index: []int{1}, Flags: syntaxtags.FlagAttr},
+	}, syntaxtags.Get(reflect.TypeOf(Struct{})))
 }
