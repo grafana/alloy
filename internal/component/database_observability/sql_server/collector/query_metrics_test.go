@@ -29,11 +29,17 @@ func mockSelectQueryStoreState(mock sqlmock.Sqlmock, state string) {
 }
 
 func mockSelectQueryStoreStateWithReplicaRoles(mock sqlmock.Sqlmock, state string, replicaRolesSupported bool) {
+	mockSelectQueryStoreStateWithSupport(mock, state, replicaRolesSupported, false)
+}
+
+func mockSelectQueryStoreStateWithSupport(mock sqlmock.Sqlmock, state string, replicaRolesSupported, cloudDBInternalQueriesColumnSupported bool) {
 	mock.ExpectQuery(selectQueryStoreState).WillReturnRows(
-		sqlmock.NewRows([]string{"database_name", "actual_state_desc", "query_capture_mode_desc", "readonly_reason", "replica_roles_supported"}).
-			AddRow(testDatabase, state, "ALL", int64(0), replicaRolesSupported),
+		sqlmock.NewRows(queryStoreStateColumns).
+			AddRow(testDatabase, state, "ALL", int64(0), replicaRolesSupported, cloudDBInternalQueriesColumnSupported),
 	)
 }
+
+var queryStoreStateColumns = []string{"database_name", "actual_state_desc", "query_capture_mode_desc", "readonly_reason", "replica_roles_supported", "clouddb_internal_queries_supported"}
 
 func mockReplicaProperties(mock sqlmock.Sqlmock, engineEdition int, updateability string) {
 	mockReplicaPropertiesWithEdition(mock, engineEdition, "GeneralPurpose", updateability)
@@ -162,9 +168,7 @@ func TestQueryMetrics_QueryStoreStateChecks(t *testing.T) {
 			case tc.queryErr:
 				mock.ExpectQuery(selectQueryStoreState).WillReturnError(errors.New("permission denied"))
 			case tc.noRows:
-				mock.ExpectQuery(selectQueryStoreState).WillReturnRows(
-					sqlmock.NewRows([]string{"database_name", "actual_state_desc", "query_capture_mode_desc", "readonly_reason"}),
-				)
+				mock.ExpectQuery(selectQueryStoreState).WillReturnRows(sqlmock.NewRows(queryStoreStateColumns))
 			default:
 				mockSelectQueryStoreState(mock, tc.state)
 			}
@@ -233,6 +237,32 @@ func TestQueryMetrics_ReadsConnectedReplicaRole(t *testing.T) {
 			},
 			query: selectRoleQueryMetrics,
 			args:  queryMetricsArgs(sql.Named("role_type", 2)),
+		},
+		{
+			name: "primary without replica roles skips azure internal queries where marked",
+			expectPreflight: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithSupport(mock, "READ_WRITE", false, true)
+			},
+			query: selectQueryMetricsExcludingCloudDBInternal,
+			args:  queryMetricsArgs(),
+		},
+		{
+			name: "primary with replica roles skips azure internal queries where marked",
+			expectPreflight: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithSupport(mock, "READ_WRITE", true, true)
+			},
+			query: selectRoleQueryMetricsExcludingCloudDBInternal,
+			args:  queryMetricsArgs(sql.Named("role_type", 1)),
+		},
+		{
+			name: "azure geo-secondary skips azure internal queries where marked",
+			expectPreflight: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithSupport(mock, "READ_CAPTURE_SECONDARY", true, true)
+				mockReplicaProperties(mock, azureSQLDatabaseEngineEdition, "READ_ONLY")
+				mockGeoSecondaryLinks(mock, 1)
+			},
+			query: selectRoleQueryMetricsExcludingCloudDBInternal,
+			args:  queryMetricsArgs(sql.Named("role_type", 3)),
 		},
 	}
 

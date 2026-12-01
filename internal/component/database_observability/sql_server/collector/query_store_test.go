@@ -26,6 +26,36 @@ func TestCheckQueryStoreState(t *testing.T) {
 			wantOK: true,
 		},
 		{
+			name: "primary carries the supported Query Store columns",
+			expect: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithSupport(mock, "READ_WRITE", true, true)
+			},
+			want: queryStoreTarget{
+				database:                              testDatabase,
+				mode:                                  queryStoreModePrimary,
+				roleType:                              replicaRolePrimary,
+				replicaRolesSupported:                 true,
+				cloudDBInternalQueriesColumnSupported: true,
+			},
+			wantOK: true,
+		},
+		{
+			name: "secondary carries the supported Query Store columns",
+			expect: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithSupport(mock, "READ_CAPTURE_SECONDARY", true, true)
+				mockReplicaProperties(mock, azureSQLDatabaseEngineEdition, "READ_ONLY")
+				mockGeoSecondaryLinks(mock, 1)
+			},
+			want: queryStoreTarget{
+				database:                              testDatabase,
+				mode:                                  queryStoreModeSecondary,
+				roleType:                              replicaRoleGeoSecondary,
+				replicaRolesSupported:                 true,
+				cloudDBInternalQueriesColumnSupported: true,
+			},
+			wantOK: true,
+		},
+		{
 			name: "azure geo-secondary is read as the geo-secondary role",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")

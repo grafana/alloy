@@ -366,6 +366,8 @@ exceptions:
     go:
         formatted_errors: true
         panics: true
+    python:
+        enabled: true
 filter:
     application:
         x:
