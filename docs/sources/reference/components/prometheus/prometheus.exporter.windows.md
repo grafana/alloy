@@ -268,7 +268,7 @@ You can construct this directly in {{< param "PRODUCT_NAME" >}} syntax with [raw
 
 ```alloy
 local.file "counters" {
-  filename = "/etc/alloy/performance_counters.yaml"
+  filename = "C:\\Program Files\\GrafanaLabs\\Alloy\\performance_counters.yaml"
 }
 
 prometheus.exporter.windows "default" {
