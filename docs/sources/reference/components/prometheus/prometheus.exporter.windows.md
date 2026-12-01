@@ -657,9 +657,9 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 | [`adcs`][adcs]                             | Active Directory Certificate Services                          |                    |
 | [`adfs`][adfs]                             | Active Directory Federation Services                           |                    |
 | [`cache`][cache]                           | Cache metrics                                                  |                    |
+| [`container`][container]                   | Container metrics                                              |                    |
 | [`cpu`][cpu]                               | CPU usage                                                      | Yes                |
 | [`cpu_info`][cpu_info]                     | CPU Information                                                |                    |
-| [`container`][container]                   | Container metrics                                              |                    |
 | [`dfsr`][dfsr]                             | DFSR metrics                                                   |                    |
 | [`dhcp`][dhcp]                             | DHCP Server                                                    |                    |
 | [`diskdrive`][diskdrive]                   | Disk drive metrics                                             |                    |
@@ -676,10 +676,10 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 | [`mscluster`][mscluster]                   | MSCluster metrics                                              |                    |
 | [`msmq`][msmq]                             | MSMQ queues                                                    |                    |
 | [`mssql`][mssql]                           | [SQL Server Performance Objects][sql_server] metrics           |                    |
-| [`netframework`][netframework]             | .NET Framework metrics                                         |                    |
 | [`net`][net]                               | Network interface I/O                                          | Yes                |
+| [`netframework`][netframework]             | .NET Framework metrics                                         |                    |
 | [`nps`][nps]                               | NPS server metrics                                             |                    |
-| [`os`][os]                                 | OS metrics (memory, processes, users)                          | Yes                |
+| [`os`][os]                                 | OS metrics: memory, processes, and users                       | Yes                |
 | [`pagefile`][pagefile]                     | `pagefile` metrics                                             |                    |
 | [`performancecounter`][performancecounter] | Performance Counter metrics                                    |                    |
 | [`physical_disk`][physical_disk]           | Physical disks                                                 |                    |
@@ -693,10 +693,10 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 | [`smtp`][smtp]                             | IIS SMTP Server                                                |                    |
 | [`system`][system]                         | System calls                                                   | Yes                |
 | [`tcp`][tcp]                               | TCP connections                                                |                    |
-| [`time`][time]                             | Windows Time Service                                           |                    |
-| [`thermalzone`][thermalzone]               | Thermal information                                            |                    |
 | [`terminal_services`][terminal_services]   | Terminal services (RDS)                                        |                    |
 | [`textfile`][textfile]                     | Read Prometheus metrics from a text file                       |                    |
+| [`thermalzone`][thermalzone]               | Thermal information                                            |                    |
+| [`time`][time]                             | Windows Time Service                                           |                    |
 | [`udp`][udp]                               | UDP connections                                                |                    |
 | [`update`][update]                         | Windows Update service metrics                                 |                    |
 | [`vmware`][vmware]                         | Performance counters installed by the VMware Guest agent       |                    |
