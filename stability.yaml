@@ -305,7 +305,7 @@ features:
       run. Public-preview feature gated by the minimum stability level. Added to
       Alloy before v1.0.0 (not recorded in the changelog). Reason awaiting human
       review for further details.
-    expires: 2026-11-30
+    expires: 2026-12-07
   - name: debug graph page
     stability: experimental
     reason: |-
