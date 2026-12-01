@@ -15,6 +15,10 @@ import (
 
 	// Register the bridged components so the loop below can find them.
 	_ "github.com/grafana/alloy/internal/component/otelcol/processor/batch"
+	_ "github.com/grafana/alloy/internal/component/otelcol/processor/deltatocumulative"
+	_ "github.com/grafana/alloy/internal/component/otelcol/processor/groupbyattrs"
+	_ "github.com/grafana/alloy/internal/component/otelcol/processor/metricstarttime"
+	_ "github.com/grafana/alloy/internal/component/otelcol/processor/probabilistic_sampler"
 )
 
 // Bridged components don't need a hand-written converter: their Alloy

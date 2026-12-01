@@ -4,11 +4,14 @@ import (
 	"context"
 	"testing"
 
+	"github.com/grafana/alloy/internal/component/otelcol"
+	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
 	probabilisticsampler "github.com/grafana/alloy/internal/component/otelcol/processor/probabilistic_sampler"
 	"github.com/grafana/alloy/internal/component/otelcol/processor/processortest"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/syntaxtest"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/probabilisticsamplerprocessor"
 	"github.com/stretchr/testify/require"
 )
@@ -219,4 +222,45 @@ func TestTraceProcessing(t *testing.T) {
 	}`
 
 	testRunProcessor(t, cfg, processortest.NewTraceSignal(inputTraces, expectedOutputTraces))
+}
+
+func TestDecode(t *testing.T) {
+	var expected probabilisticsampler.Arguments
+	expected.SetToDefault()
+	expected.Output = &otelcol.ConsumerArguments{}
+	expected.Config.SamplingPercentage = 25
+	expected.Config.HashSeed = 123
+	expected.Config.Mode = "proportional"
+	expected.Config.FailClosed = false
+	expected.Config.SamplingPrecision = 6
+	expected.Config.AttributeSource = "record"
+	expected.Config.FromAttribute = "log.id"
+	expected.Config.SamplingPriority = "priority"
+
+	syntaxtest.TestDecode(t, []syntaxtest.Case[probabilisticsampler.Arguments]{
+		{
+			Name: "every setting",
+			Config: `
+				sampling_percentage = 25
+				hash_seed           = 123
+				mode                = "proportional"
+				fail_closed         = false
+				sampling_precision  = 6
+				attribute_source    = "record"
+				from_attribute      = "log.id"
+				sampling_priority   = "priority"
+				output {}
+			`,
+			Expected: expected,
+		},
+		{
+			Name:   "negative sampling percentage",
+			Config: `sampling_percentage = -1` + "\n" + `output {}`,
+			Error:  "sampling rate is negative",
+		},
+	},
+		// Covered by the otelcol.processor.interval test.
+		syntaxtest.IgnoreType[otelcol.ConsumerArguments](),
+		syntaxtest.IgnoreType[otelcolCfg.DebugMetricsArguments](),
+	)
 }
