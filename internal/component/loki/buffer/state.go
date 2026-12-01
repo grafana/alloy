@@ -59,9 +59,11 @@ type replayState struct {
 	selector logql.Selector
 }
 
-// partitionProgress is where a replay is in one partition. Cut is -1 until
-// the partition was snapshotted; afterwards the replay reads segments below
-// Cut. Segment and Record point at the next record to replay.
+// partitionProgress is where a replay is in one partition. The replay reads
+// the segments below Cut, which hold the entries stored before the handoff.
+// Cut is -1 if the active segment couldn't be closed at the handoff; the
+// replay then closes it when it starts. Segment and Record point at the next
+// record to replay.
 type partitionProgress struct {
 	Lookback time.Duration `json:"lookback"`
 	Cut      int           `json:"cut"`
@@ -80,9 +82,11 @@ func (r *replayState) clone() *replayState {
 	return &out
 }
 
-// window returns the time range of entries a replay sends from a partition.
-func (r *replayState) window(p *partitionProgress) (start, end time.Time) {
-	return r.Handoff.Add(-p.Lookback), r.Handoff
+// windowStart returns the oldest timestamp of entries a replay sends from a
+// partition. There is no upper bound: the cut already limits a replay to the
+// entries stored before the handoff, whatever their timestamps.
+func (r *replayState) windowStart(p *partitionProgress) time.Time {
+	return r.Handoff.Add(-p.Lookback)
 }
 
 type stateData struct {
@@ -178,8 +182,10 @@ func replayKey(identity string, generation int) string {
 // generation, with handoff now, for every identity that is active and has no
 // open generation, and closes the generation of every identity that is
 // missing from acts or whose until has passed. Partitions lists the
-// partitions a new replay reads from. It reports whether a replay was added.
-func (s *stateStore) apply(now time.Time, acts []ActivationArguments, partitions []PartitionArguments) (bool, error) {
+// partitions a new replay reads from, and cut returns the cut of a partition
+// for a new replay, or -1. A nil cut leaves every cut at -1. It reports
+// whether a replay was added.
+func (s *stateStore) apply(now time.Time, acts []ActivationArguments, partitions []PartitionArguments, cut func(partition string) int) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -216,7 +222,11 @@ func (s *stateStore) apply(now time.Time, acts []ActivationArguments, partitions
 				selector:   act.Selector,
 			}
 			for _, p := range partitions {
-				r.Partitions[p.Name] = &partitionProgress{Lookback: p.Lookback, Cut: -1}
+				prog := &partitionProgress{Lookback: p.Lookback, Cut: -1}
+				if cut != nil {
+					prog.Cut = cut(p.Name)
+				}
+				r.Partitions[p.Name] = prog
 			}
 			s.data.Replays[replayKey(key, id.Generation)] = r
 			added = true

@@ -2,6 +2,7 @@ package buffer
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 	"golang.org/x/time/rate"
 
 	"github.com/grafana/alloy/internal/component"
@@ -53,6 +55,70 @@ func TestBufferRestart(t *testing.T) {
 	h.update(t, args)
 	h.waitReplayed(t)
 	require.Equal(t, []string{"for b"}, h.replayedLines())
+}
+
+func TestBufferActivationCutover(t *testing.T) {
+	args := testArgs(testPartition("p"))
+	h := startHarness(t, t.TempDir(), args)
+	recv := h.ctrl.Exports().(Exports).Receiver
+
+	// Send entries continuously while the activation is applied, so that some
+	// are captured before it and some after.
+	var sent atomic.Int64
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(200 * time.Microsecond)
+		defer ticker.Stop()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			select {
+			case recv.Chan() <- testLogEntry("p", "a", time.Now(), fmt.Sprintf("line %05d", i)):
+				sent.Inc()
+			case <-stop:
+				return
+			}
+		}
+	}()
+	waitSent := func(n int64) {
+		t.Helper()
+		require.Eventually(t, func() bool { return sent.Load() >= n }, waitTimeout, time.Millisecond)
+	}
+
+	waitSent(200)
+	now := time.Now()
+	args.Activations = []ActivationArguments{testActivation(t, `{app="a"}`, now, now.Add(time.Hour))}
+	h.update(t, args)
+	waitSent(sent.Load() + 200)
+	close(stop)
+	<-done
+	total := int(sent.Load())
+
+	// Every entry is either replayed or forwarded, exactly once.
+	h.waitReplayed(t)
+	require.Eventually(t, func() bool { return len(h.out.Entries()) >= total }, waitTimeout, 10*time.Millisecond)
+
+	var replayed, forwarded int
+	seen := make(map[string]int, total)
+	for _, e := range h.out.Entries() {
+		seen[e.Line]++
+		if slices.ContainsFunc(e.StructuredMetadata, func(l push.LabelAdapter) bool { return l.Name == ReplayedMetadataName }) {
+			replayed++
+		} else {
+			forwarded++
+		}
+	}
+	require.Len(t, seen, total)
+	for line, n := range seen {
+		require.Equal(t, 1, n, "%s was sent %d times", line, n)
+	}
+	require.Positive(t, replayed)
+	require.Positive(t, forwarded)
 }
 
 func TestBufferRemovePartition(t *testing.T) {
@@ -207,20 +273,22 @@ func sortedLines(entries []loki.Entry) []string {
 }
 
 // newTestComponent returns a component that isn't running, for testing the
-// capture and replay steps directly. It forwards to the returned receiver.
+// capture and replay steps directly. Replays go to the returned receiver;
+// forwarded entries stay in the live queue.
 func newTestComponent(t *testing.T, partitions ...*partition) (*Component, *lokitest.CollectingReceiver) {
 	t.Helper()
 	out := lokitest.NewCollectingReceiver()
 	t.Cleanup(out.Stop)
 
 	c := &Component{
-		opts:          component.Options{ID: "loki.buffer.test", Logger: logging.NewSlogNop()},
-		metrics:       newMetrics(nil),
-		fanout:        loki.NewFanout([]loki.LogsReceiver{out}),
-		store:         newStateStore(filepath.Join(t.TempDir(), stateFileName)),
-		limiter:       rate.NewLimiter(rate.Inf, int(units.GiB)),
-		replaySignal:  make(chan struct{}, 1),
-		flushRequests: make(chan chan struct{}),
+		opts:         component.Options{ID: "loki.buffer.test", Logger: logging.NewSlogNop()},
+		metrics:      newMetrics(nil),
+		live:         make(chan liveEntry, liveQueueSize),
+		fanout:       loki.NewFanout([]loki.LogsReceiver{out}),
+		store:        newStateStore(filepath.Join(t.TempDir(), stateFileName)),
+		limiter:      rate.NewLimiter(rate.Inf, int(units.GiB)),
+		replaySignal: make(chan struct{}, 1),
+		ws:           newWriterState(),
 	}
 	c.replayMaxBytes.Store(int64(units.GiB))
 

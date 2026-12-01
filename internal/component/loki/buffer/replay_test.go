@@ -1,7 +1,6 @@
 package buffer
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -29,17 +28,19 @@ func TestReplay(t *testing.T) {
 		want []string
 	}{
 		{
-			name:       "replays matching entries in the lookback window, oldest first",
+			name:       "replays matching entries stored before the handoff within the lookback, oldest first",
 			partitions: []PartitionArguments{withLookback("p", 15*time.Minute)},
 			entries: []loki.Entry{
 				testLogEntry("p", "a", now.Add(-20*time.Minute), "too old"),
 				testLogEntry("p", "a", now.Add(-10*time.Minute), "a1"),
 				testLogEntry("p", "b", now.Add(-5*time.Minute), "other app"),
 				testLogEntry("p", "a", now.Add(-time.Minute), "a2"),
-				testLogEntry("p", "a", now.Add(time.Minute), "after handoff"),
+				// Stored before the handoff, so it is replayed whatever its
+				// timestamp says.
+				testLogEntry("p", "a", now.Add(time.Minute), "future timestamp"),
 			},
 			selector: `{app="a"}`,
-			want:     []string{"p/a1", "p/a2"},
+			want:     []string{"p/a1", "p/a2", "p/future timestamp"},
 		},
 		{
 			name:       "applies line filters",
@@ -146,9 +147,8 @@ func TestReplayProgress(t *testing.T) {
 
 			c, out := newTestComponent(t, p)
 			c.replayMaxBytes.Store(tt.maxBytes)
-			answerFlushRequests(t, c)
 
-			_, err := c.store.apply(now, []ActivationArguments{testActivation(t, `{app="test"}`, now, now.Add(time.Hour))}, []PartitionArguments{cfg})
+			_, err := c.store.apply(now, []ActivationArguments{testActivation(t, `{app="test"}`, now, now.Add(time.Hour))}, []PartitionArguments{cfg}, nil)
 			require.NoError(t, err)
 			key := c.store.pending()[0]
 
@@ -171,23 +171,6 @@ func TestReplayProgress(t *testing.T) {
 			}
 		})
 	}
-}
-
-// answerFlushRequests stands in for the writer of a component that isn't
-// running.
-func answerFlushRequests(t *testing.T, c *Component) {
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go func() {
-		for {
-			select {
-			case done := <-c.flushRequests:
-				close(done)
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
 }
 
 // replayedFrom returns the partition/line of each replayed entry. It checks

@@ -6,6 +6,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/common/model"
+
 	"github.com/grafana/alloy/internal/component/common/loki"
 )
 
@@ -41,7 +43,8 @@ func (c *Component) runReceiver(ctx context.Context) {
 	}
 }
 
-// writerState is owned by the writer goroutine.
+// writerState is the state of the capture path. It is guarded by
+// Component.captureMu.
 type writerState struct {
 	pending map[*partition]*batch
 
@@ -63,49 +66,72 @@ func newWriterState() *writerState {
 }
 
 // runWriter batches queued entries per partition and appends them to disk.
-// It also evicts old data and answers flush requests from the replay.
+// It also evicts old data.
 func (c *Component) runWriter(ctx context.Context) {
-	ws := newWriterState()
-
 	flushTicker := time.NewTicker(flushInterval)
 	defer flushTicker.Stop()
 	evictTicker := time.NewTicker(evictInterval)
 	defer evictTicker.Stop()
 
+	locked := func(fn func(ws *writerState)) {
+		c.captureMu.Lock()
+		defer c.captureMu.Unlock()
+		fn(c.ws)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			// Write what is already queued, without waiting for more.
-			c.captureQueued(ws)
-			c.flushAll(ws)
+			locked(func(ws *writerState) {
+				for range len(c.queue) {
+					c.capture(ws, <-c.queue)
+				}
+				c.flushAll(ws)
+			})
 			return
 
 		case e := <-c.queue:
-			c.capture(ws, e)
+			locked(func(ws *writerState) { c.capture(ws, e) })
 
 		case <-flushTicker.C:
-			c.flushAll(ws)
+			locked(c.flushAll)
 
 		case <-evictTicker.C:
-			c.flushAll(ws)
-			c.evictAll(ws, time.Now())
-
-		case done := <-c.flushRequests:
-			c.captureQueued(ws)
-			c.flushAll(ws)
-			close(done)
+			locked(func(ws *writerState) {
+				c.flushAll(ws)
+				c.evictAll(ws, time.Now())
+			})
 		}
 	}
 }
 
-// captureQueued captures the entries that are in the queue right now.
-func (c *Component) captureQueued(ws *writerState) {
-	for range len(c.queue) {
-		c.capture(ws, <-c.queue)
+// liveEntry is an entry to forward because it matches a live activation.
+type liveEntry struct {
+	partition string
+	entry     loki.Entry
+}
+
+// runForwarder sends entries that match a live activation to forward_to. It
+// runs apart from the writer, so a slow receiver only fills the live queue.
+func (c *Component) runForwarder(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case le := <-c.live:
+			// NOTE: the only error we can get is context.Canceled.
+			if err := c.fanout.Send(ctx, le.entry); err != nil {
+				return
+			}
+			c.metrics.forwardedEntries.WithLabelValues(le.partition).Inc()
+			c.metrics.forwardedBytes.WithLabelValues(le.partition).Add(float64(le.entry.Size()))
+		}
 	}
 }
 
-// capture adds e to the pending batch of its partition.
+// capture adds e to the pending batch of its partition, or queues it for
+// forwarding if it matches a live activation. c.captureMu must be held.
 func (c *Component) capture(ws *writerState, e loki.Entry) {
 	v := c.view.Load()
 
@@ -118,13 +144,14 @@ func (c *Component) capture(ws *writerState, e loki.Entry) {
 
 	lbls := withoutLabel(e.Labels, v.label)
 
-	// The main pipeline forwards entries that match an active activation, so
-	// they don't need to be retained.
-	if len(v.exclusions) > 0 {
+	// Entries that match a live activation go to forward_to right away
+	// instead of waiting for a replay. They keep everything they were
+	// received with except the partition label, and get no replay marker.
+	if len(v.live) > 0 {
 		now := time.Now()
-		for _, ex := range v.exclusions {
-			if now.Before(ex.until) && ex.selector.Matches(lbls, e.Line) {
-				c.metrics.droppedEntries.WithLabelValues(name, reasonActive).Inc()
+		for _, act := range v.live {
+			if now.Before(act.until) && act.selector.Matches(lbls, e.Line) {
+				c.forward(name, lbls, e)
 				return
 			}
 		}
@@ -231,19 +258,13 @@ func effectiveRetention(cfg PartitionArguments, bytesPerSecond float64) time.Dur
 	return min(cfg.MaxAge, byBytes)
 }
 
-// flushWriter waits until the writer has written every entry queued before
-// the call.
-func (c *Component) flushWriter(ctx context.Context) error {
-	done := make(chan struct{})
+// forward queues e for the forwarder without blocking the writer.
+func (c *Component) forward(partition string, lbls model.LabelSet, e loki.Entry) {
+	fwd := e
+	fwd.Labels = lbls
 	select {
-	case c.flushRequests <- done:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	case c.live <- liveEntry{partition: partition, entry: fwd}:
+	default:
+		c.metrics.droppedEntries.WithLabelValues(partition, reasonLiveQueueFull).Inc()
 	}
 }

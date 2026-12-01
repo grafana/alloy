@@ -15,7 +15,7 @@ description: The loki.buffer component keeps a bounded on-disk copy of log entri
 {{< docs/shared lookup="stability/experimental.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 The `loki.buffer` component keeps a bounded on-disk copy of log entries that your pipeline doesn't otherwise send anywhere, such as logs you drop to reduce costs.
-When you add an `active` block, `loki.buffer` replays the recent entries that match the block's selector to the receivers in `forward_to`.
+When you add an `active` block, `loki.buffer` replays the recent entries that match the block's selector to the receivers in `forward_to`, and forwards new matching entries there until the activation ends.
 
 `loki.buffer` stores entries in partitions.
 Each partition is a ring buffer on disk with its own size limit, age limit, and replay lookback.
@@ -84,7 +84,8 @@ The `selector` argument supports the same syntax as the `selector` argument of t
 `loki.buffer` matches it against the labels of an entry without the partition label.
 
 An activation is identified by its `selector` and `from` arguments.
-When `loki.buffer` first applies a configuration with an activation whose `until` time is in the future, it records the current time as the handoff time and replays, from every partition, the entries that match the selector and have a timestamp between the partition's lookback before the handoff and the handoff.
+When `loki.buffer` first applies a configuration with an activation whose `until` time is in the future, it records the current time as the handoff time.
+It then replays, from every partition, the entries that it stored before the handoff, that match the selector, and whose timestamp is at most the partition's lookback before the handoff.
 `loki.buffer` replays entries oldest first, and adds the structured metadata `__adaptive_logs_replayed__` to each replayed entry, with the name of the partition as its value.
 
 `loki.buffer` replays an activation once.
@@ -92,8 +93,11 @@ Changing the `until` argument doesn't replay it again.
 If an activation is missing from an applied configuration, or its `until` time has passed, its replay ends.
 If the same activation is active again later, `loki.buffer` replays it again with a new handoff time.
 
-Until the `until` time, `loki.buffer` doesn't store entries that match the selector of an activation.
-Your pipeline is expected to send those entries to their destination directly while the activation is active.
+From the handoff until the `until` time, `loki.buffer` sends entries that match the selector of an activation to the receivers in `forward_to` instead of storing them.
+It removes the partition label from those entries and leaves them otherwise unchanged, without the `__adaptive_logs_replayed__` structured metadata.
+Each entry that matches an activation is either replayed or forwarded, never both.
+`loki.buffer` queues up to 1,000 entries to forward and drops new ones while the queue is full, so a slow receiver doesn't slow down storing other entries.
+Forwarded entries don't count towards `replay_max_bytes` or `replay_rate_limit`.
 
 `loki.buffer` replays activations one at a time.
 It doesn't send an entry again if an earlier replay already sent it.
@@ -148,18 +152,20 @@ The following Prometheus metrics are exposed:
 | `loki_buffer_bytes`                        | `gauge`   | Bytes a partition uses on disk.                                                             |
 | `loki_buffer_captured_bytes_total`         | `counter` | Bytes of log lines and structured metadata written to a partition.                          |
 | `loki_buffer_captured_entries_total`       | `counter` | Number of entries written to a partition.                                                   |
-| `loki_buffer_dropped_entries_total`        | `counter` | Number of entries that weren't stored, by `reason`.                                         |
+| `loki_buffer_dropped_entries_total`        | `counter` | Number of entries that were neither stored nor forwarded, by `reason`.                      |
 | `loki_buffer_effective_retention_seconds`  | `gauge`   | Estimated time a partition keeps entries.                                                   |
 | `loki_buffer_flushed_bytes_total`          | `counter` | Bytes of log lines and structured metadata replayed from a partition.                       |
 | `loki_buffer_flushed_entries_total`        | `counter` | Number of entries replayed from a partition.                                                |
+| `loki_buffer_forwarded_bytes_total`        | `counter` | Bytes of log lines and structured metadata forwarded because they match an activation.      |
+| `loki_buffer_forwarded_entries_total`      | `counter` | Number of entries forwarded because they match an activation.                               |
 | `loki_buffer_replay_skipped_entries_total` | `counter` | Number of matching entries not replayed because an earlier replay already sent them.        |
 
 The effective retention is the lower of `max_age` and `max_bytes` divided by the recent ingest rate of the partition.
 
 The `reason` label of `loki_buffer_dropped_entries_total` has one of the following values:
 
-- **`active_activation`:** The entry matches an active activation.
 - **`disk_full`:** The disk is full.
+- **`live_queue_full`:** The entry matches an activation and the queue of entries waiting to be forwarded is full.
 - **`queue_full`:** The queue of entries waiting to be written is full.
 - **`unknown_partition`:** The entry has no partition label, or its value doesn't name a configured partition.
 - **`write_error`:** Writing the entry to disk failed for another reason.
@@ -171,7 +177,7 @@ The `partition` label is empty for the `queue_full` and `unknown_partition` reas
 ## Example
 
 The following example receives logs over HTTP, sends everything except debug logs to Loki, and keeps the debug logs in a buffer.
-When you add the `active` block, `loki.buffer` sends the debug logs of the `checkout` job from the 15 minutes before the configuration was applied to Loki.
+When you add the `active` block, `loki.buffer` sends the debug logs of the `checkout` job from the 15 minutes before the configuration was applied to Loki, and keeps sending new ones until the `until` time.
 
 ```alloy
 loki.source.api "default" {
@@ -229,9 +235,6 @@ loki.write "default" {
   }
 }
 ```
-
-While the activation is active, `loki.buffer` doesn't store debug logs of the `checkout` job.
-To send them to Loki for that period, change the selector of the `stage.match` block in `loki.process.live` to `{level="debug", job!="checkout"}`.
 
 [stage.match]: ../loki.process/#stagematch
 <!-- START GENERATED COMPATIBLE COMPONENTS -->

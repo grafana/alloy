@@ -1,6 +1,7 @@
 package buffer
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -19,23 +20,28 @@ func TestCapture(t *testing.T) {
 	// after decoding.
 	now := time.Now().Round(0)
 	meta := push.LabelsAdapter{{Name: "trace_id", Value: "abc"}}
+	withMeta := func(e loki.Entry) loki.Entry {
+		e.StructuredMetadata = meta
+		return e
+	}
+	live := func(until time.Time) []liveActivation {
+		return []liveActivation{{selector: testSelector(t, `{app="a"}`), until: until}}
+	}
 
 	tests := []struct {
-		name        string
-		exclusions  []exclusion
-		entries     []loki.Entry
-		wantStored  []stream
-		wantDropped map[string]float64
+		name string
+		live []liveActivation
+		// liveQueueSize overrides the size of the live queue when set.
+		liveQueueSize int
+		entries       []loki.Entry
+		wantStored    []stream
+		// wantForwarded holds one stream per forwarded entry.
+		wantForwarded []stream
+		wantDropped   map[string]float64
 	}{
 		{
-			name: "retains entries without the partition label",
-			entries: []loki.Entry{
-				func() loki.Entry {
-					e := testLogEntry("p", "a", now, "line")
-					e.StructuredMetadata = meta
-					return e
-				}(),
-			},
+			name:    "stores entries without the partition label",
+			entries: []loki.Entry{withMeta(testLogEntry("p", "a", now, "line"))},
 			wantStored: []stream{{
 				labels:  model.LabelSet{"app": "a"},
 				entries: []push.Entry{{Timestamp: now, Line: "line", StructuredMetadata: meta}},
@@ -50,26 +56,44 @@ func TestCapture(t *testing.T) {
 			wantDropped: map[string]float64{reasonUnknownPartition: 2},
 		},
 		{
-			name:       "doesn't retain entries matching an active activation",
-			exclusions: []exclusion{{selector: testSelector(t, `{app="a"}`), until: now.Add(time.Hour)}},
+			name: "forwards entries matching a live activation instead of storing them",
+			live: live(now.Add(time.Hour)),
 			entries: []loki.Entry{
-				testLogEntry("p", "a", now, "excluded"),
-				testLogEntry("p", "b", now, "kept"),
+				withMeta(testLogEntry("p", "a", now, "forwarded")),
+				testLogEntry("p", "b", now, "stored"),
 			},
 			wantStored: []stream{{
 				labels:  model.LabelSet{"app": "b"},
-				entries: []push.Entry{{Timestamp: now, Line: "kept"}},
+				entries: []push.Entry{{Timestamp: now, Line: "stored"}},
 			}},
-			wantDropped: map[string]float64{reasonActive: 1},
+			// The structured metadata is as received, without a replay marker.
+			wantForwarded: []stream{{
+				labels:  model.LabelSet{"app": "a"},
+				entries: []push.Entry{{Timestamp: now, Line: "forwarded", StructuredMetadata: meta}},
+			}},
 		},
 		{
-			name:       "retains entries again after until",
-			exclusions: []exclusion{{selector: testSelector(t, `{app="a"}`), until: now.Add(-time.Second)}},
-			entries:    []loki.Entry{testLogEntry("p", "a", now, "kept")},
+			name:    "stores entries again after until",
+			live:    live(now.Add(-time.Second)),
+			entries: []loki.Entry{testLogEntry("p", "a", now, "stored")},
 			wantStored: []stream{{
 				labels:  model.LabelSet{"app": "a"},
-				entries: []push.Entry{{Timestamp: now, Line: "kept"}},
+				entries: []push.Entry{{Timestamp: now, Line: "stored"}},
 			}},
+		},
+		{
+			name:          "drops entries to forward when the live queue is full",
+			live:          live(now.Add(time.Hour)),
+			liveQueueSize: 1,
+			entries: []loki.Entry{
+				testLogEntry("p", "a", now, "first"),
+				testLogEntry("p", "a", now, "second"),
+			},
+			wantForwarded: []stream{{
+				labels:  model.LabelSet{"app": "a"},
+				entries: []push.Entry{{Timestamp: now, Line: "first"}},
+			}},
+			wantDropped: map[string]float64{reasonLiveQueueFull: 1},
 		},
 	}
 
@@ -77,15 +101,26 @@ func TestCapture(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := newTestPartition(t, testPartition("p"))
 			c, _ := newTestComponent(t, p)
-			c.view.Store(&view{label: DefaultPartitionLabel, partitions: map[string]*partition{"p": p}, exclusions: tt.exclusions})
-
-			ws := newWriterState()
-			for _, e := range tt.entries {
-				c.capture(ws, e)
+			c.view.Store(&view{label: DefaultPartitionLabel, partitions: map[string]*partition{"p": p}, live: tt.live})
+			if tt.liveQueueSize > 0 {
+				c.live = make(chan liveEntry, tt.liveQueueSize)
 			}
-			c.flushAll(ws)
+
+			for _, e := range tt.entries {
+				c.capture(c.ws, e)
+			}
+			c.flushAll(c.ws)
 
 			require.Equal(t, tt.wantStored, readAll(t, p))
+
+			var forwarded []stream
+			for len(c.live) > 0 {
+				le := <-c.live
+				require.Equal(t, "p", le.partition)
+				forwarded = append(forwarded, stream{labels: le.entry.Labels, entries: []push.Entry{le.entry.Entry}})
+			}
+			require.Equal(t, tt.wantForwarded, forwarded)
+
 			for reason, want := range tt.wantDropped {
 				partition := "p"
 				if reason == reasonUnknownPartition {
@@ -94,6 +129,35 @@ func TestCapture(t *testing.T) {
 				require.Equal(t, want, testutil.ToFloat64(c.metrics.droppedEntries.WithLabelValues(partition, reason)), reason)
 			}
 		})
+	}
+}
+
+func TestCaptureForwardingNeverBlocksWriter(t *testing.T) {
+	now := time.Now()
+	args := testArgs(testPartition("p"))
+	args.Activations = []ActivationArguments{testActivation(t, `{app="a"}`, now, now.Add(time.Hour))}
+	h := startHarness(t, t.TempDir(), args)
+	c := h.component(t)
+
+	// A paused receiver blocks the forwarder, so the live queue fills up.
+	h.out.Pause()
+	for i := range liveQueueSize + 100 {
+		h.send(t, testLogEntry("p", "a", now, fmt.Sprintf("live %d", i)))
+	}
+	h.send(t, testLogEntry("p", "b", now, "stored"))
+
+	// The writer still stores entries that don't match.
+	h.waitCaptured(t, "p", 1)
+	require.Positive(t, testutil.ToFloat64(c.metrics.droppedEntries.WithLabelValues("p", reasonLiveQueueFull)))
+
+	h.out.Resume()
+	require.Eventually(t, func() bool {
+		forwarded := testutil.ToFloat64(c.metrics.forwardedEntries.WithLabelValues("p"))
+		dropped := testutil.ToFloat64(c.metrics.droppedEntries.WithLabelValues("p", reasonLiveQueueFull))
+		return forwarded+dropped == liveQueueSize+100
+	}, waitTimeout, 10*time.Millisecond)
+	for _, e := range h.out.Entries() {
+		require.NotContains(t, e.Labels, model.LabelName(DefaultPartitionLabel))
 	}
 }
 

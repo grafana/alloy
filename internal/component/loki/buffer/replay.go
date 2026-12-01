@@ -88,12 +88,9 @@ func (c *Component) replay(ctx context.Context, key string) error {
 		}
 
 		if prog.Cut < 0 {
-			// Write pending entries and close the active segment, so every
-			// entry received before the handoff is in a closed segment.
-			if err := c.flushWriter(ctx); err != nil {
-				return err
-			}
-			cut, err := p.snapshot()
+			// Update couldn't close the active segment at the handoff. Close
+			// it now; the cut then also covers entries stored since.
+			cut, err := c.cutPartition(p)
 			if err != nil {
 				return err
 			}
@@ -122,8 +119,9 @@ func (c *Component) replay(ctx context.Context, key string) error {
 	return nil
 }
 
-// replayPartition sends the entries of one partition that are in the replay
-// window and match the selector, oldest segment first.
+// replayPartition sends the entries of one partition that were stored before
+// the cut, are at most the lookback older than the handoff, and match the
+// selector, oldest segment first.
 func (c *Component) replayPartition(
 	ctx context.Context,
 	r *replayState,
@@ -138,7 +136,7 @@ func (c *Component) replayPartition(
 	if err != nil {
 		return err
 	}
-	start, end := r.window(prog)
+	start := r.windowStart(prog)
 
 	for _, s := range segs {
 		if s.index >= prog.Cut {
@@ -158,7 +156,7 @@ func (c *Component) replayPartition(
 			}
 			for _, st := range streams {
 				for _, e := range st.entries {
-					if e.Timestamp.Before(start) || !e.Timestamp.Before(end) {
+					if e.Timestamp.Before(start) {
 						continue
 					}
 					if !r.selector.Matches(st.labels, e.Line) {
@@ -234,8 +232,7 @@ func replayedBefore(earlier []*replayState, partition string, seg, rec int, lbls
 		if !op.Done && (seg > op.Segment || (seg == op.Segment && rec >= op.Record)) {
 			continue
 		}
-		start, end := o.window(op)
-		if e.Timestamp.Before(start) || !e.Timestamp.Before(end) {
+		if e.Timestamp.Before(o.windowStart(op)) {
 			continue
 		}
 		if o.selector.Matches(lbls, e.Line) {
@@ -243,4 +240,13 @@ func replayedBefore(earlier []*replayState, partition string, seg, rec int, lbls
 		}
 	}
 	return false
+}
+
+// cutPartition writes pending entries and closes the active segment of p. It
+// returns the index of the first segment written after the cut.
+func (c *Component) cutPartition(p *partition) (int, error) {
+	c.captureMu.Lock()
+	defer c.captureMu.Unlock()
+	c.flushAll(c.ws)
+	return p.snapshot()
 }

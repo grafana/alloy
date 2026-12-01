@@ -82,7 +82,7 @@ func TestStateGenerations(t *testing.T) {
 				}
 
 				now := t0.Add(st.at)
-				added, err := s.apply(now, st.acts, partitions)
+				added, err := s.apply(now, st.acts, partitions, nil)
 				require.NoError(t, err)
 				require.Equal(t, st.wantAdded, added, "step %d", i)
 
@@ -108,7 +108,7 @@ func TestStateLoadKeepsProgress(t *testing.T) {
 	now := time.Now()
 
 	s := newStateStore(path)
-	_, err := s.apply(now, []ActivationArguments{testActivation(t, `{app="a"}`, now, now.Add(time.Hour))}, []PartitionArguments{{Name: "p", Lookback: time.Minute}})
+	_, err := s.apply(now, []ActivationArguments{testActivation(t, `{app="a"}`, now, now.Add(time.Hour))}, []PartitionArguments{{Name: "p", Lookback: time.Minute}}, nil)
 	require.NoError(t, err)
 
 	key := s.pending()[0]

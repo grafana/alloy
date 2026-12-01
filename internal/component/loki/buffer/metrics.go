@@ -6,11 +6,11 @@ import (
 	"github.com/grafana/alloy/internal/util"
 )
 
-// Reasons an entry was not retained.
+// Reasons an entry was neither stored nor forwarded.
 const (
 	reasonQueueFull        = "queue_full"
 	reasonUnknownPartition = "unknown_partition"
-	reasonActive           = "active_activation"
+	reasonLiveQueueFull    = "live_queue_full"
 	reasonDiskFull         = "disk_full"
 	reasonWriteError       = "write_error"
 )
@@ -21,6 +21,8 @@ type metrics struct {
 	droppedEntries     *prometheus.CounterVec
 	flushedEntries     *prometheus.CounterVec
 	flushedBytes       *prometheus.CounterVec
+	forwardedEntries   *prometheus.CounterVec
+	forwardedBytes     *prometheus.CounterVec
 	skippedEntries     *prometheus.CounterVec
 	bytes              *prometheus.GaugeVec
 	effectiveRetention *prometheus.GaugeVec
@@ -38,7 +40,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		}, []string{"partition"}),
 		droppedEntries: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_buffer_dropped_entries_total",
-			Help: "Number of entries that were not retained, by reason. The partition label is empty for queue_full and unknown_partition.",
+			Help: "Number of entries that were neither stored nor forwarded, by reason. The partition label is empty for queue_full and unknown_partition.",
 		}, []string{"partition", "reason"}),
 		flushedEntries: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_buffer_flushed_entries_total",
@@ -47,6 +49,14 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		flushedBytes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_buffer_flushed_bytes_total",
 			Help: "Estimated bytes of buffered entries replayed to forward_to.",
+		}, []string{"partition"}),
+		forwardedEntries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "loki_buffer_forwarded_entries_total",
+			Help: "Number of entries that match a live activation and were sent to forward_to instead of stored.",
+		}, []string{"partition"}),
+		forwardedBytes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "loki_buffer_forwarded_bytes_total",
+			Help: "Estimated bytes of entries that match a live activation and were sent to forward_to instead of stored.",
 		}, []string{"partition"}),
 		skippedEntries: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_buffer_replay_skipped_entries_total",
@@ -68,6 +78,8 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		m.droppedEntries = util.MustRegisterOrGet(reg, m.droppedEntries).(*prometheus.CounterVec)
 		m.flushedEntries = util.MustRegisterOrGet(reg, m.flushedEntries).(*prometheus.CounterVec)
 		m.flushedBytes = util.MustRegisterOrGet(reg, m.flushedBytes).(*prometheus.CounterVec)
+		m.forwardedEntries = util.MustRegisterOrGet(reg, m.forwardedEntries).(*prometheus.CounterVec)
+		m.forwardedBytes = util.MustRegisterOrGet(reg, m.forwardedBytes).(*prometheus.CounterVec)
 		m.skippedEntries = util.MustRegisterOrGet(reg, m.skippedEntries).(*prometheus.CounterVec)
 		m.bytes = util.MustRegisterOrGet(reg, m.bytes).(*prometheus.GaugeVec)
 		m.effectiveRetention = util.MustRegisterOrGet(reg, m.effectiveRetention).(*prometheus.GaugeVec)
@@ -84,6 +96,8 @@ func (m *metrics) deletePartition(name string) {
 	m.droppedEntries.DeletePartialMatch(labels)
 	m.flushedEntries.DeletePartialMatch(labels)
 	m.flushedBytes.DeletePartialMatch(labels)
+	m.forwardedEntries.DeletePartialMatch(labels)
+	m.forwardedBytes.DeletePartialMatch(labels)
 	m.skippedEntries.DeletePartialMatch(labels)
 	m.bytes.DeletePartialMatch(labels)
 	m.effectiveRetention.DeletePartialMatch(labels)

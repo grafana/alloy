@@ -43,6 +43,10 @@ const (
 	// before new entries are dropped.
 	defaultQueueSize = 10_000
 
+	// liveQueueSize is how many entries matching a live activation can wait
+	// to be forwarded before new ones are dropped.
+	liveQueueSize = 1_000
+
 	partitionsDir = "partitions"
 )
 
@@ -54,17 +58,24 @@ type Component struct {
 	metrics  *metrics
 	receiver loki.LogsReceiver
 	queue    chan loki.Entry
+	live     chan liveEntry
 	fanout   *loki.Fanout
 	store    *stateStore
 	limiter  *rate.Limiter
 
 	replayMaxBytes atomic.Int64
 	replaySignal   chan struct{}
-	flushRequests  chan chan struct{}
 
 	// view is what the capture path reads for every entry. Update replaces
 	// it as a whole.
 	view atomic.Pointer[view]
+
+	// captureMu serializes capturing entries with Update. Update swaps the
+	// view and closes the active segments for new replays while holding it,
+	// so every entry is either stored before a replay's cut or captured with
+	// the view that forwards it, never both.
+	captureMu sync.Mutex
+	ws        *writerState
 
 	// mu serializes Update and shutdown, and guards partitions.
 	mu         sync.Mutex
@@ -76,11 +87,12 @@ type Component struct {
 type view struct {
 	label      model.LabelName
 	partitions map[string]*partition
-	exclusions []exclusion
+	live       []liveActivation
 }
 
-// exclusion stops matching entries from being retained until until.
-type exclusion struct {
+// liveActivation forwards matching entries instead of storing them until
+// until.
+type liveActivation struct {
 	selector logql.Selector
 	until    time.Time
 }
@@ -103,16 +115,17 @@ func newComponent(o component.Options, args Arguments, queueSize int) (*Componen
 	}
 
 	c := &Component{
-		opts:          o,
-		metrics:       newMetrics(o.Registerer),
-		receiver:      loki.NewLogsReceiver(loki.WithComponentID(o.ID)),
-		queue:         make(chan loki.Entry, queueSize),
-		fanout:        loki.NewFanout(args.ForwardTo),
-		store:         store,
-		limiter:       rate.NewLimiter(rate.Limit(args.ReplayRateLimit), int(args.ReplayRateLimit)),
-		replaySignal:  make(chan struct{}, 1),
-		flushRequests: make(chan chan struct{}),
-		partitions:    map[string]*partition{},
+		opts:         o,
+		metrics:      newMetrics(o.Registerer),
+		receiver:     loki.NewLogsReceiver(loki.WithComponentID(o.ID)),
+		queue:        make(chan loki.Entry, queueSize),
+		live:         make(chan liveEntry, liveQueueSize),
+		fanout:       loki.NewFanout(args.ForwardTo),
+		store:        store,
+		limiter:      rate.NewLimiter(rate.Limit(args.ReplayRateLimit), int(args.ReplayRateLimit)),
+		replaySignal: make(chan struct{}, 1),
+		ws:           newWriterState(),
+		partitions:   map[string]*partition{},
 	}
 
 	if err := c.removeUnconfiguredPartitions(args); err != nil {
@@ -171,6 +184,7 @@ func (c *Component) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { c.runReceiver(ctx) })
 	wg.Go(func() { c.runWriter(ctx) })
+	wg.Go(func() { c.runForwarder(ctx) })
 	wg.Go(func() { c.runReplay(ctx) })
 	wg.Wait()
 	return nil
@@ -222,26 +236,41 @@ func (c *Component) Update(args component.Arguments) error {
 	}
 
 	now := time.Now()
-	added, err := c.store.apply(now, newArgs.Activations, newArgs.Partitions)
+	live := make([]liveActivation, 0, len(newArgs.Activations))
+	for _, act := range newArgs.Activations {
+		if now.Before(act.Until) {
+			live = append(live, liveActivation{selector: act.Selector, until: act.Until})
+		}
+	}
+
+	// Write pending entries, close the active segments for new replays and
+	// swap the view without capturing anything in between. A new replay
+	// then reads exactly the entries stored before the swap, and the new
+	// view forwards the matching entries captured after it.
+	c.captureMu.Lock()
+	c.flushAll(c.ws)
+	added, err := c.store.apply(now, newArgs.Activations, newArgs.Partitions, func(name string) int {
+		cut, err := partitions[name].snapshot()
+		if err != nil {
+			// The replay closes the active segment itself later.
+			c.opts.Logger.Warn("failed to close active segment for replay", "partition", name, "err", err)
+			return -1
+		}
+		return cut
+	})
+	c.partitions = partitions
+	c.view.Store(&view{
+		label:      model.LabelName(newArgs.PartitionLabel),
+		partitions: partitions,
+		live:       live,
+	})
+	c.captureMu.Unlock()
+
 	if err != nil {
 		// The generations are applied in memory. Failing to persist them only
 		// matters if Alloy restarts before the next successful write.
 		c.opts.Logger.Warn("failed to save activation state", "err", err)
 	}
-
-	exclusions := make([]exclusion, 0, len(newArgs.Activations))
-	for _, act := range newArgs.Activations {
-		if now.Before(act.Until) {
-			exclusions = append(exclusions, exclusion{selector: act.Selector, until: act.Until})
-		}
-	}
-
-	c.partitions = partitions
-	c.view.Store(&view{
-		label:      model.LabelName(newArgs.PartitionLabel),
-		partitions: partitions,
-		exclusions: exclusions,
-	})
 
 	// Removing a partition from the config deletes its data.
 	for _, p := range removed {
