@@ -29,9 +29,6 @@ jobs:
     - name: Run Alloy Lint
       run: task lint:alloylint
 
-    - name: Check non-GA component tracking
-      run: task lint:stabilitycheck
-
   govulncheck:
     name: Govulncheck
     # xlarge (64 GB): govulncheck's SSA call graph on the

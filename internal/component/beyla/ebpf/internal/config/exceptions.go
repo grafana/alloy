@@ -2,13 +2,18 @@ package config
 
 // Exceptions configures runtime exception capture for the selected services.
 type Exceptions struct {
-	Enabled *bool         `alloy:"enabled,attr,optional"`
-	Go      *GoExceptions `alloy:"go,block,optional"`
+	Enabled *bool             `alloy:"enabled,attr,optional"`
+	Go      *GoExceptions     `alloy:"go,block,optional"`
+	Python  *PythonExceptions `alloy:"python,block,optional"`
 }
 
 type GoExceptions struct {
 	Panics          *bool `alloy:"panics,attr,optional"`
 	FormattedErrors *bool `alloy:"formatted_errors,attr,optional"`
+}
+
+type PythonExceptions struct {
+	Enabled *bool `alloy:"enabled,attr,optional"`
 }
 
 func (e *Exceptions) Convert() map[string]any {
@@ -28,6 +33,9 @@ func (e *Exceptions) Convert() map[string]any {
 			g["formatted_errors"] = *e.Go.FormattedErrors
 		}
 		set(m, "go", g)
+	}
+	if e.Python != nil && e.Python.Enabled != nil {
+		m["python"] = map[string]any{"enabled": *e.Python.Enabled}
 	}
 	return m
 }

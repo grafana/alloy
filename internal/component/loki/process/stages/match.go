@@ -57,13 +57,7 @@ func newMatchStage(config MatchConfig, opts stageOpts) (entryProcessor, error) {
 		if config.DropReason != "" {
 			dropReason = config.DropReason
 		}
-
-		dropCount, err := getDropCountMetric(opts.registerer)
-		if err != nil {
-			return nil, err
-		}
-
-		return newMatchDropStage(config.Selector, dropCount.WithLabelValues(dropReason), opts.next), nil
+		return newMatchDropStage(config.Selector, opts.metrics.linesDropped.WithLabelValues(dropReason), opts.next), nil
 	default:
 		return newMatchKeepStage(opts.slogger, opts.registerer, opts.minStability, config.Stages, config.Selector, opts.next)
 	}
@@ -73,11 +67,11 @@ var (
 	_ entryProcessor = (*matchDropStage)(nil)
 )
 
-func newMatchDropStage(selector logql.Selector, dropCount prometheus.Counter, next nextFn) *matchDropStage {
+func newMatchDropStage(selector logql.Selector, linesDropped prometheus.Counter, next nextFn) *matchDropStage {
 	return &matchDropStage{
-		next:      next,
-		selector:  selector,
-		dropCount: dropCount,
+		next:         next,
+		selector:     selector,
+		linesDropped: linesDropped,
 	}
 }
 
@@ -85,7 +79,7 @@ type matchDropStage struct {
 	next     nextFn
 	selector logql.Selector
 
-	dropCount prometheus.Counter
+	linesDropped prometheus.Counter
 }
 
 // process implements stage.
@@ -93,7 +87,7 @@ func (m *matchDropStage) process(ctx context.Context, entries []Entry) error {
 	var dst int
 	for _, e := range entries {
 		if m.selector.Matches(e.Labels, e.Line) {
-			m.dropCount.Inc()
+			m.linesDropped.Inc()
 			continue
 		}
 		entries[dst] = e
@@ -231,22 +225,6 @@ func (m *matchKeepStage) collect(ctx context.Context, entries []Entry) error {
 }
 
 // stop implements stopper.
-func (m *matchKeepStage) stop() {
-	m.pipeline.stop()
-}
-
-func getDropCountMetric(registerer prometheus.Registerer) (*prometheus.CounterVec, error) {
-	dropCount := prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "loki_process_dropped_lines_total",
-		Help: "A count of all log lines dropped as a result of a pipeline stage",
-	}, []string{"reason"})
-	err := registerer.Register(dropCount)
-	if err != nil {
-		if existing, ok := err.(prometheus.AlreadyRegisteredError); ok {
-			dropCount = existing.ExistingCollector.(*prometheus.CounterVec)
-		} else {
-			return nil, err
-		}
-	}
-	return dropCount, nil
+func (m *matchKeepStage) stop(ctx context.Context) {
+	m.pipeline.stop(ctx)
 }
