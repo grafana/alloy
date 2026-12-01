@@ -58,8 +58,7 @@ discovery.relabel "logs_name_jobName" {
 }
 
 loki.source.file "logs_name_jobName" {
-	targets    = discovery.relabel.logs_name_jobName.output
-	forward_to = [loki.write.logs_name.receiver]
+	targets = discovery.relabel.logs_name_jobName.output
 
 	file_watch {
 		min_poll_frequency = "1s"
@@ -70,6 +69,7 @@ loki.source.file "logs_name_jobName" {
 		enabled = true
 	}
 	legacy_positions_file = "/path/name.yml"
+	forward_to            = [loki.write.logs_name.receiver]
 }
 
 loki.write "logs_name" {
@@ -110,8 +110,7 @@ discovery.relabel "logs_name2_jobName" {
 }
 
 loki.source.file "logs_name2_jobName" {
-	targets    = discovery.relabel.logs_name2_jobName.output
-	forward_to = [loki.write.logs_name2.receiver]
+	targets = discovery.relabel.logs_name2_jobName.output
 
 	file_watch {
 		min_poll_frequency = "1s"
@@ -122,6 +121,7 @@ loki.source.file "logs_name2_jobName" {
 		enabled = true
 	}
 	legacy_positions_file = "/path/name2.yml"
+	forward_to            = [loki.write.logs_name2.receiver]
 }
 
 loki.write "logs_name2" {

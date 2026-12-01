@@ -18,10 +18,10 @@ loki.source.file "fun" {
 		discovery.marathon.fun.targets,
 		discovery.marathon.fun_2.targets,
 	)
-	forward_to = []
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = []
 }

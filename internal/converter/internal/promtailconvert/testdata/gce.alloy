@@ -5,11 +5,11 @@ discovery.gce "fun" {
 }
 
 loki.source.file "fun" {
-	targets    = discovery.gce.fun.targets
-	forward_to = []
+	targets = discovery.gce.fun.targets
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = []
 }

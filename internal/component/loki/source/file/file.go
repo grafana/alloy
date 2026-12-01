@@ -46,15 +46,24 @@ const (
 // Arguments holds values which are used to configure the loki.source.file
 // component.
 type Arguments struct {
-	Targets              []discovery.Target   `alloy:"targets,attr"`
-	ForwardTo            []loki.LogsReceiver  `alloy:"forward_to,attr"`
-	Encoding             string               `alloy:"encoding,attr,optional"`
-	DecompressionConfig  DecompressionConfig  `alloy:"decompression,block,optional"`
-	FileWatch            FileWatch            `alloy:"file_watch,block,optional"`
-	FileMatch            FileMatch            `alloy:"file_match,block,optional"`
-	TailFromEnd          bool                 `alloy:"tail_from_end,attr,optional"`
-	LegacyPositionsFile  string               `alloy:"legacy_positions_file,attr,optional"`
-	OnPositionsFileError OnPositionsFileError `alloy:"on_positions_file_error,attr,optional"`
+	Config `alloy:",squash"`
+
+	// ForwardTo is where the component sends log entries. It connects Alloy
+	// components, so it isn't part of Config.
+	ForwardTo []loki.LogsReceiver `alloy:"forward_to,attr"`
+}
+
+// Config holds the settings of loki.source.file. The OTel Engine decodes the
+// same struct from Collector YAML.
+type Config struct {
+	Targets              []discovery.Target   `mapstructure:"targets"`
+	Encoding             string               `mapstructure:"encoding"`
+	DecompressionConfig  DecompressionConfig  `mapstructure:"decompression"`
+	FileWatch            FileWatch            `mapstructure:"file_watch"`
+	FileMatch            FileMatch            `mapstructure:"file_match"`
+	TailFromEnd          bool                 `mapstructure:"tail_from_end"`
+	LegacyPositionsFile  string               `mapstructure:"legacy_positions_file"`
+	OnPositionsFileError OnPositionsFileError `mapstructure:"on_positions_file_error"`
 }
 
 type OnPositionsFileError string
@@ -80,19 +89,27 @@ func (o *OnPositionsFileError) UnmarshalText(text []byte) error {
 	return nil
 }
 
-func (a *Arguments) SetToDefault() {
-	a.FileWatch.SetToDefault()
-	a.FileMatch.SetToDefault()
-	a.OnPositionsFileError = OnPositionsFileErrorRestartBeginning
+// SetToDefault implements syntax.Defaulter.
+func (c *Config) SetToDefault() {
+	c.FileWatch.SetToDefault()
+	c.FileMatch.SetToDefault()
+	c.OnPositionsFileError = OnPositionsFileErrorRestartBeginning
 }
 
-func (a *Arguments) Validate() error {
-	return a.FileMatch.Validate()
+// Validate implements syntax.Validator.
+func (c *Config) Validate() error {
+	var err error
+	if c.Targets == nil {
+		// An empty list, such as from a discovery component that found
+		// nothing, is valid. Only a missing setting is an error.
+		err = errors.New("targets must be set")
+	}
+	return errors.Join(err, c.FileMatch.Validate(), c.DecompressionConfig.Validate())
 }
 
 type FileWatch struct {
-	MinPollFrequency time.Duration `alloy:"min_poll_frequency,attr,optional"`
-	MaxPollFrequency time.Duration `alloy:"max_poll_frequency,attr,optional"`
+	MinPollFrequency time.Duration `mapstructure:"min_poll_frequency"`
+	MaxPollFrequency time.Duration `mapstructure:"max_poll_frequency"`
 }
 
 func (a *FileWatch) SetToDefault() {
@@ -103,9 +120,9 @@ func (a *FileWatch) SetToDefault() {
 }
 
 type FileMatch struct {
-	Enabled         bool          `alloy:"enabled,attr,optional"`
-	SyncPeriod      time.Duration `alloy:"sync_period,attr,optional"`
-	IgnoreOlderThan time.Duration `alloy:"ignore_older_than,attr,optional"`
+	Enabled         bool          `mapstructure:"enabled"`
+	SyncPeriod      time.Duration `mapstructure:"sync_period"`
+	IgnoreOlderThan time.Duration `mapstructure:"ignore_older_than"`
 }
 
 func (a *FileMatch) SetToDefault() {
@@ -123,9 +140,17 @@ func (a *FileMatch) Validate() error {
 }
 
 type DecompressionConfig struct {
-	Enabled      bool              `alloy:"enabled,attr"`
-	InitialDelay time.Duration     `alloy:"initial_delay,attr,optional"`
-	Format       CompressionFormat `alloy:"format,attr"`
+	Enabled      bool              `mapstructure:"enabled"`
+	InitialDelay time.Duration     `mapstructure:"initial_delay"`
+	Format       CompressionFormat `mapstructure:"format"`
+}
+
+// Validate checks that a format is set when decompression is enabled.
+func (d *DecompressionConfig) Validate() error {
+	if d.Enabled && d.Format == "" {
+		return errors.New("decompression.format must be set when decompression is enabled")
+	}
+	return nil
 }
 
 func (d DecompressionConfig) GetFormat() string {
