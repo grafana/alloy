@@ -1,0 +1,12 @@
+decompression.format is required when decompression is enabled.
+-- alloy --
+forward_to = []
+targets    = []
+decompression { enabled = true }
+-- otel --
+targets: []
+decompression: {enabled: true}
+-- output/error/alloy --
+decompression.format must be set when decompression is enabled
+-- output/error/otel --
+decompression.format must be set when decompression is enabled

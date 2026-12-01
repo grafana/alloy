@@ -1,0 +1,20 @@
+Endpoint names must be unique.
+-- alloy --
+endpoint {
+	name = "test"
+	url  = "http://localhost:3100/loki/api/v1/push"
+}
+endpoint {
+	name = "test"
+	url  = "http://localhost:3200/loki/api/v1/push"
+}
+-- otel --
+endpoint:
+  - name: test
+    url: http://localhost:3100/loki/api/v1/push
+  - name: test
+    url: http://localhost:3200/loki/api/v1/push
+-- output/error/alloy --
+duplicate endpoint name "test"
+-- output/error/otel --
+duplicate endpoint name "test"

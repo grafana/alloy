@@ -1,0 +1,6 @@
+No targets, and the defaults for everything else.
+-- alloy --
+forward_to = []
+targets    = []
+-- otel --
+targets: []

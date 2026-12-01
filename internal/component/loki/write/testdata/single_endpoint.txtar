@@ -1,0 +1,12 @@
+One endpoint, with the defaults for everything else.
+-- alloy --
+endpoint {
+	name           = "test-url"
+	url            = "http://0.0.0.0:11111/loki/api/v1/push"
+	remote_timeout = "100ms"
+}
+-- otel --
+endpoint:
+  - name: test-url
+    url: http://0.0.0.0:11111/loki/api/v1/push
+    remote_timeout: 100ms

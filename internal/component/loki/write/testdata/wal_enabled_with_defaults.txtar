@@ -1,0 +1,13 @@
+Enabling the WAL keeps its other defaults.
+-- alloy --
+endpoint {
+	url = "http://localhost:3100/loki/api/v1/push"
+}
+wal {
+	enabled = true
+}
+-- otel --
+endpoint:
+  - url: http://localhost:3100/loki/api/v1/push
+wal:
+  enabled: true

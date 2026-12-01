@@ -15,6 +15,7 @@
 package configtest
 
 import (
+	"fmt"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -91,6 +92,9 @@ type Kind[T any] struct {
 	// marshalOTel, if set, turns decodeOTel's result back into settings, for
 	// the check that every upstream setting is tested or [NotInAlloy].
 	marshalOTel func(cfg any) (map[string]any, error)
+	// checkOTelRequired is whether the otel side must require the same
+	// settings as the alloy side.
+	checkOTelRequired bool
 }
 
 // Option changes how [Run] works.
@@ -167,6 +171,7 @@ func Run[T any](t *testing.T, dir string, kind Kind[T], opts ...Option) {
 
 	// The otel side of each file, decoded by the OTel Engine.
 	otel := map[string]any{}
+	var validOTel []map[string]any
 	for _, f := range files {
 		if f.OTel == nil {
 			continue
@@ -181,6 +186,7 @@ func Run[T any](t *testing.T, dir string, kind Kind[T], opts ...Option) {
 			}
 			require.NoError(t, err)
 			otel[f.Name] = result
+			validOTel = append(validOTel, conf)
 			if expected, ok := o.expect[f.Name]; ok {
 				if diff := compare(expected, result, ignoreFor(f.Name)); diff != "" {
 					t.Errorf("the otel section of %s.txtar doesn't give its Expect value (-expect +otel):\n%s", f.Name, diff)
@@ -191,10 +197,16 @@ func Run[T any](t *testing.T, dir string, kind Kind[T], opts ...Option) {
 
 	// The alloy side, run by syntaxtest so that coverage and required
 	// settings are checked too.
-	var cases []syntaxtest.Case[T]
+	var (
+		cases      []syntaxtest.Case[T]
+		validAlloy []string
+	)
 	for _, f := range files {
 		if f.Alloy == nil {
 			continue
+		}
+		if f.AlloyError == "" {
+			validAlloy = append(validAlloy, *f.Alloy)
 		}
 		expected, hasExpect := o.expect[f.Name]
 		cases = append(cases, syntaxtest.Case[T]{
@@ -224,6 +236,9 @@ func Run[T any](t *testing.T, dir string, kind Kind[T], opts ...Option) {
 
 	if kind.marshalOTel != nil {
 		checkNotInAlloy(t, files, otel, kind.marshalOTel, o)
+	}
+	if kind.checkOTelRequired {
+		checkOTelRequired[T](t, validAlloy, validOTel, kind.decodeOTel)
 	}
 }
 
@@ -366,4 +381,59 @@ func underAny(path string, paths map[string]string) bool {
 		}
 	}
 	return false
+}
+
+// checkOTelRequired checks that removing a setting from a valid otel section
+// makes decoding fail because it's missing exactly when removing it from a
+// valid alloy section does, for the settings both sides have.
+func checkOTelRequired[T any](t *testing.T, alloy []string, otel []map[string]any, decode func(map[string]any) (any, error)) {
+	t.Helper()
+
+	alloyRequired, err := syntaxtest.RequiredSettings[T](alloy)
+	require.NoError(t, err)
+
+	otelRequired := map[string]bool{}
+	for _, conf := range otel {
+		removeEach(conf, "", func(path string) {
+			_, err := decode(conf)
+			name := path[strings.LastIndex(path, ".")+1:]
+			missing := err != nil && strings.Contains(err.Error(), fmt.Sprintf("missing required setting %q", name))
+			otelRequired[path] = otelRequired[path] || missing
+		})
+	}
+
+	var problems []string
+	for path, required := range otelRequired {
+		if alloyRequired, ok := alloyRequired[path]; ok && alloyRequired != required {
+			problems = append(problems, fmt.Sprintf("%s: required in Alloy syntax: %t, in the OTel Engine: %t", path, alloyRequired, required))
+		}
+	}
+	slices.Sort(problems)
+	if len(problems) > 0 {
+		t.Errorf("Alloy syntax and the OTel Engine require different settings:\n  %s", strings.Join(problems, "\n  "))
+	}
+}
+
+// removeEach removes each setting of m in turn, and calls try with its path
+// while it's removed. It recurses into blocks and lists of blocks, whose
+// elements share a path.
+func removeEach(m map[string]any, prefix string, try func(path string)) {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		v := m[k]
+		path := prefix + k
+		delete(m, k)
+		try(path)
+		m[k] = v
+
+		switch v := v.(type) {
+		case map[string]any:
+			removeEach(v, path+".", try)
+		case []any:
+			for _, elem := range v {
+				if em, ok := elem.(map[string]any); ok {
+					removeEach(em, path+".", try)
+				}
+			}
+		}
+	}
 }

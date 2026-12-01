@@ -1,0 +1,10 @@
+An empty wal block leaves the WAL disabled.
+-- alloy --
+endpoint {
+	url = "http://localhost:3100/loki/api/v1/push"
+}
+wal {}
+-- otel --
+endpoint:
+  - url: http://localhost:3100/loki/api/v1/push
+wal: {}

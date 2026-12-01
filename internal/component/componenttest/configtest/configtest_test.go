@@ -31,3 +31,26 @@ func TestUnsetUpstream(t *testing.T) {
 		unsetUpstream(set, upstream, map[string]string{"auth": "not supported"}),
 	)
 }
+
+func TestRemoveEach(t *testing.T) {
+	conf := map[string]any{
+		"name":     "a",
+		"endpoint": []any{map[string]any{"url": "u"}, map[string]any{"url": "v"}},
+		"wal":      map[string]any{"enabled": true},
+	}
+	want := map[string]any{
+		"name":     "a",
+		"endpoint": []any{map[string]any{"url": "u"}, map[string]any{"url": "v"}},
+		"wal":      map[string]any{"enabled": true},
+	}
+
+	var tried []string
+	removeEach(conf, "", func(path string) {
+		tried = append(tried, path)
+	})
+
+	// Each element of a list of blocks is tried under the same path.
+	require.Equal(t, []string{"endpoint", "endpoint.url", "endpoint.url", "name", "wal", "wal.enabled"}, tried)
+	// Every setting is put back.
+	require.Equal(t, want, conf)
+}

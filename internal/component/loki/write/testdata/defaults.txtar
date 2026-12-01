@@ -1,0 +1,8 @@
+Only the required settings, so everything else has its default.
+-- alloy --
+endpoint {
+	url = "http://localhost:3100/loki/api/v1/push"
+}
+-- otel --
+endpoint:
+  - url: http://localhost:3100/loki/api/v1/push

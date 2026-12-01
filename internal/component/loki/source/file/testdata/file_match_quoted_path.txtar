@@ -1,0 +1,16 @@
+A target label written as a quoted string.
+-- alloy --
+forward_to = []
+targets = [
+	{"__path__" = "/tmp/*.log"},
+]
+file_match {
+	enabled     = true
+	sync_period = "14s"
+}
+-- otel --
+targets:
+  - "__path__": /tmp/*.log
+file_match:
+  enabled: true
+  sync_period: 14s

@@ -1,0 +1,60 @@
+Every setting, in both syntaxes.
+-- alloy --
+endpoint {
+	name                = "a"
+	url                 = "http://loki:3100/loki/api/v1/push"
+	batch_wait          = "2s"
+	batch_size          = "2MiB"
+	remote_timeout      = "20s"
+	headers             = { "X-Scope-OrgID" = "t" }
+	min_backoff_period  = "1s"
+	max_backoff_period  = "1m"
+	max_backoff_retries = 3
+	tenant_id           = "tenant"
+	retry_on_http_429   = false
+	bearer_token        = "token"
+
+	queue_config {
+		capacity          = "20MiB"
+		min_shards        = 2
+		drain_timeout     = "30s"
+		block_on_overflow = false
+	}
+}
+external_labels = { "cluster" = "c" }
+max_streams     = 100
+
+wal {
+	enabled            = true
+	max_segment_age    = "10m"
+	min_read_frequency = "11ms"
+	max_read_frequency = "1s"
+	drain_timeout      = "5m"
+}
+-- otel --
+endpoint:
+  - name: a
+    url: http://loki:3100/loki/api/v1/push
+    batch_wait: 2s
+    batch_size: 2MiB
+    remote_timeout: 20s
+    headers: {X-Scope-OrgID: t}
+    min_backoff_period: 1s
+    max_backoff_period: 1m
+    max_backoff_retries: 3
+    tenant_id: tenant
+    retry_on_http_429: false
+    bearer_token: token
+    queue_config:
+      capacity: 20MiB
+      min_shards: 2
+      drain_timeout: 30s
+      block_on_overflow: false
+external_labels: {cluster: c}
+max_streams: 100
+wal:
+  enabled: true
+  max_segment_age: 10m
+  min_read_frequency: 11ms
+  max_read_frequency: 1s
+  drain_timeout: 5m

@@ -6,6 +6,7 @@ import (
 	otelcomponent "go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/confmap"
 
+	"github.com/grafana/alloy/internal/otelengine/native"
 )
 
 // Upstream is the kind of an Alloy component that wraps an OpenTelemetry
@@ -49,5 +50,25 @@ func Upstream[T any](factory otelcomponent.Factory) Kind[T] {
 			}
 			return conf.ToStringMap(), nil
 		},
+	}
+}
+
+// Native is the kind of an Alloy component that runs natively in the OTel
+// Engine, such as loki.write. The otel side is decoded the way the OTel
+// Engine decodes the component's YAML, and compared with the alloy side's
+// arguments without their wiring fields, such as forward_to.
+//
+// Removing a setting from an otel section must make decoding fail exactly
+// when removing it from an alloy section does, so both engines require the
+// same settings.
+func Native[T any](name string) Kind[T] {
+	return Kind[T]{
+		decodeOTel: func(conf map[string]any) (any, error) {
+			return native.DecodeConfig(name, conf)
+		},
+		fromAlloy: func(args T) (any, error) {
+			return native.ConfigOf(name, args)
+		},
+		checkOTelRequired: true,
 	}
 }
