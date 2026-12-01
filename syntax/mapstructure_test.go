@@ -149,6 +149,31 @@ func TestMapstructure_RequiredFields(t *testing.T) {
 	require.Equal(t, "endpoint = \"\"\n\ntls { }", string(out))
 }
 
+func TestBlockMap(t *testing.T) {
+	in := `
+		endpoint = "localhost:4317"
+		tls {
+			insecure = true
+		}
+		rules { match = "a" }
+		rules { match = "b" }
+	`
+
+	var actual syntax.BlockMap
+	require.NoError(t, syntax.Unmarshal([]byte(in), &actual))
+	require.Equal(t, syntax.BlockMap{
+		"endpoint": "localhost:4317",
+		"tls":      map[string]any{"insecure": true},
+		"rules": []any{
+			map[string]any{"match": "a"},
+			map[string]any{"match": "b"},
+		},
+	}, actual)
+
+	err := syntax.Unmarshal([]byte("tls = 1\ntls {}"), &actual)
+	require.ErrorContains(t, err, `"tls" is used as both an attribute and a block`)
+}
+
 // native mimics an Alloy-native component whose arguments carry only
 // `mapstructure` tags, with no `alloy` tags and no opt-in option.
 type native struct {
