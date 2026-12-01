@@ -210,7 +210,7 @@ func (m *multilineStage) start() {
 				// later tick, so a slow next can hold them past
 				// 1.5*MaxWaitTime.
 				threshold := time.Now().Add(-m.cfg.MaxWaitTime)
-				expired := flushStates(m.streams.FlushIf(func(s multilineState) bool {
+				expired, linesByStream := flushStates(m.streams.FlushIf(func(s multilineState) bool {
 					return !s.lastSeen.After(threshold)
 				}))
 				if len(expired) == 0 {
@@ -219,7 +219,9 @@ func (m *multilineStage) start() {
 
 				ctx, cancel := context.WithTimeout(context.Background(), multilineFlushTimeout)
 				if err := m.next(ctx, expired); err != nil {
-					m.logger.Error("failed to flush", "err", err)
+					// Nothing retries a ticker flush, so the blocks are lost.
+					m.linesDropped.Add(float64(len(expired)))
+					m.logger.Error("dropped expired multiline blocks that could not be flushed", "lines", len(expired), "streams", linesByStream, "err", err)
 				}
 				cancel()
 			}
@@ -232,14 +234,9 @@ func (m *multilineStage) stop(ctx context.Context) {
 	m.once.Do(func() { close(m.done) })
 	m.wg.Wait()
 
-	entries := flushStates(m.streams.FlushAll())
+	entries, linesByStream := flushStates(m.streams.FlushAll())
 	if len(entries) == 0 {
 		return
-	}
-
-	linesByStream := make(map[string]int)
-	for _, e := range entries {
-		linesByStream[e.Labels.String()]++
 	}
 
 	if err := m.next(ctx, entries); err != nil {
@@ -250,16 +247,25 @@ func (m *multilineStage) stop(ctx context.Context) {
 	}
 }
 
-// flushStates collapses every state that holds a block into an entry. States
-// without a block are left out.
-func flushStates(states []multilineState) []Entry {
-	var out []Entry
+// flushStates collapses every state that holds a block into an entry, and
+// counts the entries per stream. States without a block are left out.
+func flushStates(states []multilineState) ([]Entry, map[string]int) {
+	var (
+		entries       []Entry
+		linesByStream map[string]int
+	)
 	for i := range states {
-		if states[i].currentLines > 0 {
-			out = append(out, states[i].flush())
+		if states[i].currentLines == 0 {
+			continue
 		}
+		if linesByStream == nil {
+			linesByStream = make(map[string]int)
+		}
+		e := states[i].flush()
+		entries = append(entries, e)
+		linesByStream[e.Labels.String()]++
 	}
-	return out
+	return entries, linesByStream
 }
 
 // multilineState captures the internal state of a running multiline stage.
