@@ -56,6 +56,9 @@ You can use the following arguments with `prometheus.exporter.windows`:
 If you set this argument, the component disables any collectors not in the list.
 Refer to the [Collectors list](#collectors-list) for the default set.
 
+The component sets the `instance` label on its exported targets to the `HOSTNAME` environment variable.
+If `HOSTNAME` isn't set, the component uses the operating system hostname, or `unknown` if it can't determine one.
+
 {{< admonition type="caution" >}}
 To use any of the configuration blocks below, you must add the corresponding collector name to the `enabled_collectors` list.
 For example, to use the `dns` block, you must include `"dns"` in your `enabled_collectors` list.
