@@ -11,38 +11,51 @@ import (
 )
 
 func TestState(t *testing.T) {
-	t.Run("Update stores a value and passes it to the next Update", func(t *testing.T) {
+	t.Run("OpUpdate stores a value and passes it to the next Compute", func(t *testing.T) {
 		s := New[string](0)
 
-		s.Update(1, func(v string, ok bool) (string, bool) {
+		s.Compute(1, func(v string, ok bool) (string, ComputeOp) {
 			require.False(t, ok)
 			require.Equal(t, "", v)
-			return "a", true
+			return "a", OpUpdate
 		})
 		require.Equal(t, 1, int(s.size.Load()))
 
-		s.Update(1, func(v string, ok bool) (string, bool) {
+		s.Compute(1, func(v string, ok bool) (string, ComputeOp) {
 			require.True(t, ok)
 			require.Equal(t, "a", v)
-			return v + "b", true
+			return v + "b", OpUpdate
 		})
 		require.Equal(t, 1, int(s.size.Load()), "replacing a value must not grow the size")
 
 		require.Equal(t, []string{"ab"}, s.FlushAll())
 	})
 
-	t.Run("Update removes a value when fn does not keep it", func(t *testing.T) {
+	t.Run("OpDelete removes a value", func(t *testing.T) {
 		s := New[string](0)
 
-		s.Update(1, func(string, bool) (string, bool) { return "a", true })
-		s.Update(1, func(string, bool) (string, bool) { return "", false })
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "a", OpUpdate })
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "", OpDelete })
 		require.Equal(t, 0, int(s.size.Load()))
 
-		s.Update(1, func(v string, ok bool) (string, bool) {
+		s.Compute(1, func(v string, ok bool) (string, ComputeOp) {
 			require.False(t, ok)
-			return "", false
+			return "", OpDelete
 		})
 		require.Equal(t, 0, int(s.size.Load()), "removing a stream that is not held must not change the size")
+	})
+
+	t.Run("OpCancel leaves a stream as it is", func(t *testing.T) {
+		s := New[string](0)
+
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "", OpCancel })
+		require.Equal(t, 0, int(s.size.Load()), "cancelling on a stream that is not held must not store anything")
+
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "a", OpUpdate })
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "b", OpCancel })
+		require.Equal(t, 1, int(s.size.Load()))
+
+		require.Equal(t, []string{"a"}, s.FlushAll())
 	})
 
 	t.Run("streams keep independent state", func(t *testing.T) {
@@ -50,11 +63,11 @@ func TestState(t *testing.T) {
 
 		// 1 and 1+stripeCount share a stripe, 2 is in another one.
 		for _, fp := range []model.Fingerprint{1, 1 + stripeCount, 2} {
-			s.Update(fp, func(string, bool) (string, bool) { return fmt.Sprintf("fp-%d", fp), true })
+			s.Compute(fp, func(string, bool) (string, ComputeOp) { return fmt.Sprintf("fp-%d", fp), OpUpdate })
 		}
 		require.Equal(t, 3, int(s.size.Load()))
 
-		s.Update(1, func(string, bool) (string, bool) { return "", false })
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "", OpDelete })
 		require.Equal(t, 2, int(s.size.Load()))
 
 		require.ElementsMatch(t, []string{fmt.Sprintf("fp-%d", 1+stripeCount), "fp-2"}, s.FlushAll())
@@ -63,8 +76,8 @@ func TestState(t *testing.T) {
 	t.Run("FlushAll removes every stream", func(t *testing.T) {
 		s := New[string](0)
 
-		s.Update(1, func(string, bool) (string, bool) { return "one", true })
-		s.Update(2, func(string, bool) (string, bool) { return "two", true })
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "one", OpUpdate })
+		s.Compute(2, func(string, bool) (string, ComputeOp) { return "two", OpUpdate })
 
 		require.ElementsMatch(t, []string{"one", "two"}, s.FlushAll())
 		require.Equal(t, 0, int(s.size.Load()))
@@ -74,8 +87,8 @@ func TestState(t *testing.T) {
 	t.Run("FlushIfAtLeast below n keeps every stream", func(t *testing.T) {
 		s := New[string](0)
 
-		s.Update(1, func(string, bool) (string, bool) { return "one", true })
-		s.Update(2, func(string, bool) (string, bool) { return "two", true })
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "one", OpUpdate })
+		s.Compute(2, func(string, bool) (string, ComputeOp) { return "two", OpUpdate })
 
 		require.Nil(t, s.FlushIfAtLeast(3))
 		require.Equal(t, 2, int(s.size.Load()))
@@ -88,9 +101,9 @@ func TestState(t *testing.T) {
 		s := New[string](0)
 
 		// 1 and 1+stripeCount share a stripe, 2 is in another one.
-		s.Update(1, func(string, bool) (string, bool) { return "flush", true })
-		s.Update(1+stripeCount, func(string, bool) (string, bool) { return "keep", true })
-		s.Update(2, func(string, bool) (string, bool) { return "flush", true })
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "flush", OpUpdate })
+		s.Compute(1+stripeCount, func(string, bool) (string, ComputeOp) { return "keep", OpUpdate })
+		s.Compute(2, func(string, bool) (string, ComputeOp) { return "flush", OpUpdate })
 
 		require.ElementsMatch(t, []string{"flush", "flush"}, s.FlushIf(func(v string) bool { return v == "flush" }))
 		require.Equal(t, 1, int(s.size.Load()))
@@ -121,15 +134,15 @@ func TestStateConcurrent(t *testing.T) {
 				fp := model.Fingerprint(w)
 				for i := range iterations {
 					for p := range parts {
-						s.Update(fp, func(v string, _ bool) (string, bool) {
-							return v + fmt.Sprintf("w%d-i%d-p%d ", w, i, p), true
+						s.Compute(fp, func(v string, _ bool) (string, ComputeOp) {
+							return v + fmt.Sprintf("w%d-i%d-p%d ", w, i, p), OpUpdate
 						})
 					}
 
 					var got string
-					s.Update(fp, func(v string, _ bool) (string, bool) {
+					s.Compute(fp, func(v string, _ bool) (string, ComputeOp) {
 						got = v
-						return "", false
+						return "", OpDelete
 					})
 
 					mut.Lock()
@@ -180,8 +193,8 @@ func TestStateConcurrent(t *testing.T) {
 					mut.Unlock()
 
 					fp := model.Fingerprint(w*streamsPerWorker + st)
-					s.Update(fp, func(string, bool) (string, bool) {
-						return fmt.Sprintf("w%d-s%d", w, st), true
+					s.Compute(fp, func(string, bool) (string, ComputeOp) {
+						return fmt.Sprintf("w%d-s%d", w, st), OpUpdate
 					})
 				}
 			})

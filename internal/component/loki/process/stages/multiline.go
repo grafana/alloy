@@ -98,18 +98,15 @@ func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
 	var dst int
 
 	for _, e := range entries {
-		fp := e.Labels.FastFingerprint()
-		m.streams.Update(fp, func(state multilineState, hasState bool) (multilineState, bool) {
+		m.streams.Compute(e.Labels.FastFingerprint(), func(state multilineState, hasState bool) (multilineState, striped.ComputeOp) {
 			isFirstLine := m.cfg.Expression.MatchString(e.Line)
 
-			if !hasState {
+			if !hasState && !isFirstLine {
 				// Stream does not have any existing state and it's not identified
 				// as the first line of a multiline block so we forward as is.
-				if !isFirstLine {
-					entries[dst] = e
-					dst++
-					return multilineState{}, false
-				}
+				entries[dst] = e
+				dst++
+				return multilineState{}, striped.OpCancel
 			}
 
 			switch {
@@ -171,7 +168,7 @@ func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
 				dst++
 			}
 
-			return state, true
+			return state, striped.OpUpdate
 		})
 	}
 

@@ -116,27 +116,23 @@ func (c *criStage) process(ctx context.Context, entries []Entry) error {
 		}
 
 		setCRIProperties(&e, parsed)
-
-		fp := e.Labels.Fingerprint()
-		if parsed.Flag == crip.FlagPartial {
-			// it's a partial-line buffer it and move on.
-			c.partialLines.Update(fp, func(held Entry, _ bool) (Entry, bool) {
+		c.partialLines.Compute(e.Labels.Fingerprint(), func(held Entry, ok bool) (Entry, striped.ComputeOp) {
+			if parsed.Flag == crip.FlagPartial {
+				// it's a partial-line buffer it and move on.
 				e.Line = ensureTruncateIfRequired(held.Line, e.Line, c.cfg, c.linesTruncated)
-				return e, true
-			})
-			continue
-		}
+				return e, striped.OpUpdate
+			}
 
-		// If any old partial lines matches with this full-line stream, merge it,
-		// else just return the full line.
-		c.partialLines.Update(fp, func(held Entry, ok bool) (Entry, bool) {
+			// If any old partial lines matches with this full-line stream, merge it,
+			// else just return the full line.
 			if ok {
 				e.Line = ensureTruncateIfRequired(held.Line, e.Line, c.cfg, c.linesTruncated)
 			}
-			return Entry{}, false
+
+			entries[dst] = e
+			dst++
+			return Entry{}, striped.OpDelete
 		})
-		entries[dst] = e
-		dst++
 	}
 
 	out := entries[:dst]

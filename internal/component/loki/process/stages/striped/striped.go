@@ -46,26 +46,40 @@ func New[V any](expected int) *State[V] {
 	return s
 }
 
-// Update runs fn under the stream's lock. fn gets what the stream holds and
-// returns what it should hold afterwards. Returning false means it holds
-// nothing.
-func (s *State[V]) Update(fp model.Fingerprint, fn func(held V, ok bool) (V, bool)) {
+// ComputeOp tells Compute what to do with a stream after fn returns.
+type ComputeOp int
+
+const (
+	// OpCancel leaves the stream as it is. If it held nothing, nothing is
+	// stored.
+	OpCancel ComputeOp = iota
+	// OpUpdate stores the returned value.
+	OpUpdate
+	// OpDelete removes the stream.
+	OpDelete
+)
+
+// Compute runs fn under the stream's lock. fn gets what the stream holds and
+// whether it holds anything, and returns a value and what to do with it.
+func (s *State[V]) Compute(fp model.Fingerprint, fn func(held V, ok bool) (V, ComputeOp)) {
 	st := s.stripe(fp)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
-	prev, existed := st.data[fp]
-	next, keep := fn(prev, existed)
+	held, ok := st.data[fp]
+	next, op := fn(held, ok)
 
-	switch {
-	case keep:
+	switch op {
+	case OpUpdate:
 		st.data[fp] = next
-		if !existed {
+		if !ok {
 			s.size.Add(1)
 		}
-	case existed:
-		delete(st.data, fp)
-		s.size.Add(-1)
+	case OpDelete:
+		if ok {
+			delete(st.data, fp)
+			s.size.Add(-1)
+		}
 	}
 }
 
