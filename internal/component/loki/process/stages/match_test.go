@@ -582,7 +582,7 @@ func TestMatchStageOrder(t *testing.T) {
 		p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, cfgs, next)
 		require.NoError(t, err)
 		require.NoError(t, p.process(context.Background(), entries))
-		p.stop()
+		p.stop(t.Context())
 
 		got := make([]string, 0, len(collected))
 		for _, e := range collected {

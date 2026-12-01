@@ -18,6 +18,8 @@
 ##   test                  Run tests
 ##   lint                  Lint code
 ##   govulncheck           Run govulncheck across all Go modules
+##   stabilitycheck        Check non-GA component tracking in stability.yaml
+##   stabilitycheck-update Format stability.yaml and scaffold missing entries
 ##   integration-test      Run integration tests
 ##   integration-test-k8s            Run Kubernetes integration tests (CI mode)
 ##   integration-test-k8s-local-dev  Run Kubernetes integration tests via interactive menu
@@ -124,8 +126,8 @@ BEYLA_SCHEMA_DIR     := $(BEYLA_CONFIG_DIR)/gen
 BEYLA_ARTIFACTS_DIR  := $(BEYLA_SCHEMA_DIR)/beyla
 BEYLA_VERSION_FILE   := $(BEYLA_ARTIFACTS_DIR)/beyla_version.yaml
 BEYLA_VERSION        := $(shell awk '$$1=="version:"{print $$2}' $(BEYLA_VERSION_FILE) 2>/dev/null)
-BEYLA_BINARY_AMD64   := $(BEYLA_BINARY_DIR)/binaries/amd64/beyla
-BEYLA_BINARY_ARM64   := $(BEYLA_BINARY_DIR)/binaries/arm64/beyla
+BEYLA_BINARY_AMD64   := $(BEYLA_BINARY_DIR)/binaries/amd64/beyla.zst
+BEYLA_BINARY_ARM64   := $(BEYLA_BINARY_DIR)/binaries/arm64/beyla.zst
 BEYLA_BINARY_STAMP   := $(BEYLA_BINARY_DIR)/.beyla-binary-version
 BEYLA_SCHEMA         := $(BEYLA_ARTIFACTS_DIR)/schema.json
 
@@ -234,6 +236,19 @@ test:
 # applies the YAML ignore list (see .govulncheck.yaml and tools/govulncheck/).
 govulncheck:
 	go run -C tools ./cmd govulncheck --tags=$(GOVULNCHECK_TAGS)
+
+.PHONY: stabilitycheck
+# Fail when a non-GA component is not tracked, or its entry is stale, in
+# stability.yaml. Enumerates the component registry at runtime (see
+# internal/cmd/stabilitycheck/).
+stabilitycheck:
+	go run ./internal/cmd/stabilitycheck
+
+.PHONY: stabilitycheck-update
+# Format stability.yaml: add TODO entries for untracked non-GA components and
+# sort both sections. Pass EXPIRES=YYYY-MM-DD to set the expiry for new entries.
+stabilitycheck-update:
+	go run ./internal/cmd/stabilitycheck --update $(if $(EXPIRES),--expires=$(EXPIRES))
 
 test-packages:
 ifeq ($(USE_CONTAINER),1)

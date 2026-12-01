@@ -30,43 +30,95 @@ const SelectServerInfo = `SELECT ` + QueryMarker + `
 
 const SelectOriginalLogin = `SELECT ` + QueryMarker + ` ORIGINAL_LOGIN()`
 
-// selectQueryMetrics ranks the top-N queries by duration within the recent lookback
-// window, then sums their full retained Query Store history so the emitted
-// counters stay monotonic across interval rollover.
+// The query metrics statements rank the top-N queries by duration within the
+// recent lookback window, then sum their full retained Query Store history so
+// the emitted counters stay monotonic across interval rollover.
 //
 // Note: the final SELECT sums the full retained history per ranked hash
 // (no lookback filter on the aggregation), while the lookback window only
-// constrains the top-N ranking/eligibility in the eligible/ranked CTEs.
+// constrains the top-N ranking in the ranked CTE.
+// A hash is ranked only when one of the runtime_stats rows the statement reads
+// ran within the window, so on a secondary replica the window applies to the
+// connected replica's own executions. The window can't be checked against
+// sys.query_store_query.last_execution_time, which only reflects the primary's
+// executions.
 // In internal state, on a Query Store bucket rollover (when interval ends),
 // the cumulative totals keep growing → deltas stay non-negative → the
 // Prometheus counters remain monotonic. The only time totals decrease
 // is when Query Store is cleared, or when retention/cleanup drops an old
 // interval: in that case the state re-baselines rather than emitting a spike.
-const selectQueryMetrics = `
-WITH filtered_queries AS (
+//
+// Each statement comes in two forms: the ...ExcludingCloudDBInternal form also
+// skips the queries Azure SQL runs for its own services, such as backups and
+// DMV collection, which Query Store marks with is_clouddb_internal_query. It's
+// used wherever sys.query_store_query has that column.
+const (
+	selectQueryMetrics                             = allRuntimeStats + queryMetricsFilteredQueries + queryMetricsRanked
+	selectQueryMetricsExcludingCloudDBInternal     = allRuntimeStats + queryMetricsFilteredQueries + excludeCloudDBInternalQueries + queryMetricsRanked
+	selectRoleQueryMetrics                         = roleRuntimeStats + queryMetricsFilteredQueries + queryMetricsRanked
+	selectRoleQueryMetricsExcludingCloudDBInternal = roleRuntimeStats + queryMetricsFilteredQueries + excludeCloudDBInternalQueries + queryMetricsRanked
+)
+
+// allRuntimeStats reads every runtime_stats row. It's used on servers whose
+// Query Store has no replica_group_id column (SQL Server 2019 and earlier).
+const allRuntimeStats = `
+WITH runtime_stats AS (
+	SELECT rs.*
+	FROM sys.query_store_runtime_stats rs
+),
+`
+
+// roleRuntimeStats reads only the runtime_stats rows recorded by
+// the replica role @role_type. With Query Store for secondary replicas,
+// secondaries send their execution statistics to the primary's Query Store,
+// tagged with their role's replica_group_id, and the data is replicated back to
+// every replica; reading every row would attribute other replicas' workload to
+// the connected server. When sys.query_store_replicas is empty (the feature
+// isn't active), every row belongs to the primary, so the primary role reads
+// every row; a secondary role never falls back to reading every row, which
+// would attribute the primary's workload to the secondary.
+const roleRuntimeStats = `
+WITH runtime_stats AS (
+	SELECT rs.*
+	FROM sys.query_store_runtime_stats rs
+	WHERE (@role_type = 1 AND NOT EXISTS (SELECT 1 FROM sys.query_store_replicas))
+		OR rs.replica_group_id IN (
+			SELECT replica_group_id FROM sys.query_store_replicas WHERE role_type = @role_type
+		)
+),
+`
+
+// queryMetricsFilteredQueries opens the filtered_queries CTE. Each statement
+// can append further conditions to its WHERE clause before
+// queryMetricsRanked closes it.
+const queryMetricsFilteredQueries = `filtered_queries AS (
 	SELECT ` + QueryMarker + ` q.*
 	FROM sys.query_store_query q
 	JOIN sys.query_store_query_text qt ON qt.query_text_id = q.query_text_id
-	WHERE (@exclude_current_user = 0 OR CHARINDEX(@collector_marker, qt.query_sql_text) = 0)
-),
-eligible AS (
-	SELECT DISTINCT q.query_hash
-	FROM filtered_queries q
-	WHERE q.is_internal_query = 0
-		AND q.query_hash IS NOT NULL
-		AND q.last_execution_time >= DATEADD(SECOND, -CONVERT(int, @lookback_window), SYSUTCDATETIME())
+	WHERE (@exclude_current_user = 0 OR CHARINDEX(@collector_marker, qt.query_sql_text) = 0)`
+
+// excludeCloudDBInternalQueries is the filtered_queries condition that skips
+// the queries Azure SQL runs for its own services.
+const excludeCloudDBInternalQueries = `
+		AND q.is_clouddb_internal_query = 0`
+
+// queryMetricsRanked closes filtered_queries, then ranks and sums the
+// queries' runtime statistics from the runtime_stats CTE each statement
+// defines.
+const queryMetricsRanked = `
 ),
 ranked AS (
 	SELECT TOP (@limit) q.query_hash
 	FROM filtered_queries q
-	JOIN eligible e ON e.query_hash = q.query_hash
 	JOIN sys.query_store_plan p ON p.query_id = q.query_id
-	JOIN sys.query_store_runtime_stats rs ON rs.plan_id = p.plan_id
+	JOIN runtime_stats rs ON rs.plan_id = p.plan_id
 	JOIN sys.query_store_runtime_stats_interval i
 		ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
 	WHERE q.is_internal_query = 0
+		AND q.query_hash IS NOT NULL
 		AND i.end_time >= DATEADD(SECOND, -CONVERT(int, @lookback_window), SYSUTCDATETIME())
 	GROUP BY q.query_hash
+	HAVING MAX(rs.last_execution_time) >= DATEADD(SECOND, -CONVERT(int, @lookback_window), SYSUTCDATETIME())
 	ORDER BY SUM(CONVERT(float, rs.avg_duration) * CONVERT(float, rs.count_executions)) DESC,
 		q.query_hash ASC
 )
@@ -81,7 +133,7 @@ SELECT
 FROM filtered_queries q
 JOIN ranked r ON r.query_hash = q.query_hash
 JOIN sys.query_store_plan p ON p.query_id = q.query_id
-JOIN sys.query_store_runtime_stats rs ON rs.plan_id = p.plan_id
+JOIN runtime_stats rs ON rs.plan_id = p.plan_id
 WHERE q.is_internal_query = 0
 GROUP BY q.query_hash
 ORDER BY q.query_hash ASC`
@@ -226,14 +278,64 @@ LEFT JOIN current_waits AS w
 WHERE (@exclude_current_user = 0 OR r.statement_text IS NULL OR CHARINDEX(@collector_marker, r.statement_text) = 0)
 ORDER BY r.session_id, r.request_id, w.exec_context_id`
 
-// selectQueryStoreState reads the connected database's Query Store state
+// selectQueryStoreState reads the connected database's Query Store state, and
+// whether Query Store tags runtime statistics with the replica role that
+// recorded them: the replica_group_id column and sys.query_store_replicas exist
+// starting with SQL Server 2022 and in Azure SQL. It also reads whether
+// sys.query_store_query has the is_clouddb_internal_query column, which isn't
+// documented with a minimum version: a statement that references a missing
+// column fails to compile, so the column is only referenced where it exists.
+// The support flags are read on every collection because a listener can move
+// the connection pool to a server running a different version, for example
+// during a rolling upgrade.
 const selectQueryStoreState = `
 	SELECT ` + QueryMarker + `
 		DB_NAME(),
 		actual_state_desc,
 		query_capture_mode_desc,
-		readonly_reason
+		readonly_reason,
+		CASE WHEN OBJECT_ID(N'sys.query_store_replicas') IS NOT NULL
+			AND EXISTS (
+				SELECT 1
+				FROM sys.all_columns
+				WHERE object_id = OBJECT_ID(N'sys.query_store_runtime_stats')
+					AND name = N'replica_group_id'
+			)
+		THEN 1 ELSE 0 END,
+		CASE WHEN EXISTS (
+				SELECT 1
+				FROM sys.all_columns
+				WHERE object_id = OBJECT_ID(N'sys.query_store_query')
+					AND name = N'is_clouddb_internal_query'
+			)
+		THEN 1 ELSE 0 END
 	FROM sys.database_query_store_options`
+
+// selectDatabaseReplicaProperties returns the engine edition, whether the
+// connected database is writable (READ_WRITE) or a read-only replica
+// (READ_ONLY), and its Azure SQL Database service tier (Edition), such as
+// Hyperscale.
+const selectDatabaseReplicaProperties = `
+	SELECT ` + QueryMarker + `
+		CONVERT(int, SERVERPROPERTY('EngineEdition')),
+		CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Updateability')),
+		CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Edition'))`
+
+// selectHyperscaleReplicaRole returns the Hyperscale replica role of the
+// connected replica and, for a high-availability replica, the role of the
+// replica it belongs to. Azure SQL Database Hyperscale only.
+const selectHyperscaleReplicaRole = `
+	SELECT ` + QueryMarker + ` l.replica_role, p.replica_role
+	FROM sys.dm_hs_database_replicas(DB_ID()) l
+	LEFT JOIN sys.dm_hs_database_replicas(DB_ID()) p ON p.replica_id = l.parent_replica_id
+	WHERE l.is_local = 1`
+
+// selectGeoSecondaryLinks counts the active geo-replication links on which the
+// connected database is the secondary. Azure SQL Database only.
+const selectGeoSecondaryLinks = `
+	SELECT ` + QueryMarker + ` COUNT(*)
+	FROM sys.dm_geo_replication_link_status
+	WHERE role_desc = N'SECONDARY'`
 
 const selectMyPermissionsQuery = `SELECT ` + QueryMarker + ` permission_name FROM sys.fn_my_permissions(NULL, 'DATABASE')`
 

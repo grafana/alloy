@@ -431,7 +431,7 @@ func runPipelineTest(t *testing.T, cfgs []StageConfig, entries []Entry, expected
 		require.NoError(t, check.metrics(registry))
 	}
 
-	p.stop()
+	p.stop(t.Context())
 	collectedMut.Lock()
 	defer collectedMut.Unlock()
 	assertEntriesUnordered(t, expected, collected, check)
