@@ -233,17 +233,6 @@ The component includes network interface names that match the regular expression
 
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
-### `network`
-
-| Name      | Type     | Description                                          | Default  | Required |
-| --------- | -------- | ---------------------------------------------------- | -------- | -------- |
-| `exclude` | `string` | Regular expression of network interfaces to exclude. | `"^$"`   | no       |
-| `include` | `string` | Regular expression of network interfaces to include. | `"^.+$"` | no       |
-
-The component includes network interface names that match the regular expression specified by `include` and don't match the regular expression specified by `exclude`.
-
-The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
-
 ### `netframework`
 
 | Name           | Type           | Description                  | Default                                                                                                             | Required |
@@ -262,6 +251,17 @@ The collectors specified by `enabled_list` can include the following:
 - `clrsecurity`
 
 For example, you can set `enabled_list` to `["clrjit"]`.
+
+### `network`
+
+| Name      | Type     | Description                                          | Default  | Required |
+| --------- | -------- | ---------------------------------------------------- | -------- | -------- |
+| `exclude` | `string` | Regular expression of network interfaces to exclude. | `"^$"`   | no       |
+| `include` | `string` | Regular expression of network interfaces to include. | `"^.+$"` | no       |
+
+The component includes network interface names that match the regular expression specified by `include` and don't match the regular expression specified by `exclude`.
+
+The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
 ### `performancecounter`
 
