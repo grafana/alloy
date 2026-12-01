@@ -647,7 +647,8 @@ However, `^(?:e.*)$` would only match "email".
 ## Collectors list
 
 The following table lists the available collectors in `windows_exporter`.
-Some collectors only work on specific operating systems. If you enable a collector that the host OS doesn't support, it has no effect.
+Some collectors only work on specific operating systems.
+If the performance counters that a collector reads don't exist on the host, the component logs a warning and reports `windows_exporter_collector_success` as `0` for that collector.
 
 You can enable a subset of collectors to limit the amount of metrics that the `prometheus.exporter.windows` component exposes, or disable collectors that are expensive to run.
 
