@@ -96,9 +96,11 @@ type multilineStage struct {
 
 func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
 	var dst int
+	tx := m.streams.Begin()
+	defer tx.Commit()
 
 	for _, e := range entries {
-		m.streams.Compute(e.Labels.FastFingerprint(), func(state multilineState, hasState bool) (multilineState, striped.ComputeOp) {
+		tx.Compute(e.Labels.FastFingerprint(), func(state multilineState, hasState bool) (multilineState, striped.ComputeOp) {
 			isFirstLine := m.cfg.Expression.MatchString(e.Line)
 
 			if !hasState && !isFirstLine {
@@ -176,7 +178,11 @@ func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
 		return nil
 	}
 
-	return m.next(ctx, entries[:dst])
+	if err := m.next(ctx, entries[:dst]); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return nil
 }
 
 // start implements starter.
@@ -278,7 +284,9 @@ func (s *multilineState) flush() Entry {
 			}),
 	}
 
-	s.buf = s.buf[:0]
+	// Start a new buffer rather than reusing this one: an undo snapshot may still
+	// reference it, and the next block would overwrite its bytes.
+	s.buf = nil
 	s.currentLines = 0
 
 	return collapsed

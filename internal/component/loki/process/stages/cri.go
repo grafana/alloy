@@ -107,6 +107,9 @@ const (
 
 func (c *criStage) process(ctx context.Context, entries []Entry) error {
 	var dst int
+	tx := c.partialLines.Begin()
+	defer tx.Commit()
+
 	for _, e := range entries {
 		parsed, ok := crip.ParseCRI(e.Line)
 		if !ok {
@@ -116,7 +119,8 @@ func (c *criStage) process(ctx context.Context, entries []Entry) error {
 		}
 
 		setCRIProperties(&e, parsed)
-		c.partialLines.Compute(e.Labels.Fingerprint(), func(held Entry, ok bool) (Entry, striped.ComputeOp) {
+
+		tx.Compute(e.Labels.Fingerprint(), func(held Entry, ok bool) (Entry, striped.ComputeOp) {
 			if parsed.Flag == crip.FlagPartial {
 				// it's a partial-line buffer it and move on.
 				e.Line = ensureTruncateIfRequired(held.Line, e.Line, c.cfg, c.linesTruncated)
@@ -141,9 +145,10 @@ func (c *criStage) process(ctx context.Context, entries []Entry) error {
 	// includes streams this batch does not own, so their lines go out through
 	// our next call and a concurrent batch can reach next ahead of them. That
 	// can cause OOO for entries. We consider this an acceptable trade-off,
-	// since it is a safety mechanism and no logs are lost.
-	if flushed := c.partialLines.FlushIfAtLeast(c.cfg.MaxPartialLines); len(flushed) > 0 {
-		c.logger.Warn("partial lines upperbound exceeded, merging it to single line", "threshold", c.cfg.MaxPartialLines)
+	// since it is a safety mechanism.
+	flushed := c.partialLines.FlushIfAtLeast(c.cfg.MaxPartialLines)
+	if len(flushed) > 0 {
+		c.logger.Warn("max_partial_lines exceeded, flushing partial lines", "threshold", c.cfg.MaxPartialLines, "lines", len(flushed))
 		c.linesFlushed.Add(float64(len(flushed)))
 		out = append(out, flushed...)
 	}
@@ -152,7 +157,16 @@ func (c *criStage) process(ctx context.Context, entries []Entry) error {
 		return nil
 	}
 
-	return c.next(ctx, out)
+	if err := c.next(ctx, out); err != nil {
+		tx.Rollback()
+		// Rollback does not restore flushed lines and they are not part of the caller's batch, so nothing retries them.
+		if len(flushed) > 0 {
+			c.linesDropped.Add(float64(len(flushed)))
+			c.logger.Error("dropped flushed partial lines that could not be forwarded", "lines", len(flushed), "err", err)
+		}
+		return err
+	}
+	return nil
 }
 
 func (c *criStage) stop(ctx context.Context) {
