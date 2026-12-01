@@ -54,6 +54,7 @@ You can use the following arguments with `prometheus.exporter.windows`:
 
 `enabled_collectors` replaces the default set of enabled collectors.
 If you set this argument, the component disables any collectors not in the list.
+The component reports an error if `enabled_collectors` contains a name that isn't a valid collector.
 Refer to the [Collectors list](#collectors-list) for the default set.
 
 The component sets the `instance` label on its exported targets to the `HOSTNAME` environment variable.
