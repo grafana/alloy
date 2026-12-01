@@ -109,6 +109,54 @@ func ExampleUnmarshal_mapstructureRequired() {
 	// endpoint must be set
 }
 
+// A BlockMap holds only the settings that were written, in the shape the
+// Collector gets from YAML. Bridged components decode it with confmap, so
+// upstream code that checks which settings are set, such as an Unmarshal method
+// that calls conf.IsSet, sees what the user wrote.
+//
+// A struct can't do that. Leaving retry_on_failure.enabled out and setting it
+// to its default, true, give the same struct, but different BlockMaps. The
+// equivalent YAML would be:
+//
+//	endpoint: example.com:4317
+//	retry_on_failure: {}
+//
+// and:
+//
+//	endpoint: example.com:4317
+//	retry_on_failure:
+//	  enabled: true
+func ExampleBlockMap() {
+	configs := []string{
+		`
+		endpoint = "example.com:4317"
+		retry_on_failure { }
+		`,
+		`
+		endpoint = "example.com:4317"
+		retry_on_failure {
+			enabled = true
+		}
+		`,
+	}
+
+	for _, config := range configs {
+		var cfg exampleExporter
+		if err := syntax.Unmarshal([]byte(config), &cfg); err != nil {
+			panic(err)
+		}
+		var written syntax.BlockMap
+		if err := syntax.Unmarshal([]byte(config), &written); err != nil {
+			panic(err)
+		}
+		fmt.Println("struct enabled:", cfg.Retry.Enabled, "| BlockMap:", written)
+	}
+
+	// Output:
+	// struct enabled: true | BlockMap: map[endpoint:example.com:4317 retry_on_failure:map[]]
+	// struct enabled: true | BlockMap: map[endpoint:example.com:4317 retry_on_failure:map[enabled:true]]
+}
+
 // Marshal works in the other direction. This is how a component exports
 // values, and how the converters print configuration.
 func ExampleMarshal_mapstructure() {

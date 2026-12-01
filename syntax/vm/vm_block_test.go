@@ -741,6 +741,81 @@ func TestVM_Block_UnmarshalToMap(t *testing.T) {
 	}
 }
 
+// BlockMap is the only map type that accepts nested blocks. Every other target
+// rejects them, as it did before BlockMap existed.
+func TestVM_Block_NestedBlocksInMaps(t *testing.T) {
+	const nested = `
+		endpoint = "localhost:4317"
+		tls {
+			insecure = true
+		}
+		rules { match = "a" }
+		rules { match = "b" }
+	`
+	type namedMap map[string]any
+
+	tt := []struct {
+		name        string
+		input       string
+		into        any
+		expect      any
+		expectError string
+	}{
+		{
+			name:  "BlockMap",
+			input: nested,
+			into:  &vm.BlockMap{},
+			expect: &vm.BlockMap{
+				"endpoint": "localhost:4317",
+				"tls":      map[string]any{"insecure": true},
+				"rules": []any{
+					map[string]any{"match": "a"},
+					map[string]any{"match": "b"},
+				},
+			},
+		},
+		{
+			name:        "BlockMap rejects a name used as an attribute and a block",
+			input:       "tls = 1\ntls {}",
+			into:        &vm.BlockMap{},
+			expectError: `"tls" is used as both an attribute and a block`,
+		},
+		{
+			name:        "map[string]any",
+			input:       nested,
+			into:        &map[string]any{},
+			expectError: "nested blocks not supported here",
+		},
+		{
+			name:        "named map type",
+			input:       nested,
+			into:        &namedMap{},
+			expectError: "nested blocks not supported here",
+		},
+		{
+			name:        "any",
+			input:       nested,
+			into:        new(any),
+			expectError: "nested blocks not supported here",
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseFile(t.Name(), []byte(tc.input))
+			require.NoError(t, err)
+
+			err = vm.New(file).Evaluate(nil, tc.into)
+			if tc.expectError == "" {
+				require.NoError(t, err)
+				require.Equal(t, tc.expect, tc.into)
+			} else {
+				require.ErrorContains(t, err, tc.expectError)
+			}
+		})
+	}
+}
+
 func TestVM_Block_UnmarshalToAny(t *testing.T) {
 	type OuterBlock struct {
 		Settings any `alloy:"some.settings,block"`
