@@ -427,7 +427,7 @@ For example, you can set `enabled_list` to `["metrics"]`.
 | `text_file_directory` | `string`       | Deprecated. The directory containing files to ingest. |             | no       |
 
 By default, `directories` contains the `textfile_inputs` directory in the {{< param "PRODUCT_NAME" >}} installation directory.
-For example, if you install {{< param "PRODUCT_NAME" >}} in `C:\Program Files\GrafanaLabs\Alloy\`, the default is `["C:\Program Files\GrafanaLabs\Alloy\textfile_inputs"]`.
+For example, if you install {{< param "PRODUCT_NAME" >}} in `C:\Program Files\GrafanaLabs\Alloy\`, the default directory is `C:\Program Files\GrafanaLabs\Alloy\textfile_inputs`.
 
 The deprecated `text_file_directory` attribute accepts a comma-separated string of directories.
 If you set both `text_file_directory` and `directories`, the component combines them into a single list.
@@ -451,7 +451,7 @@ The `.prom` files must end with an empty line feed for the component to recogniz
 This block is deprecated. Use the `textfile` block instead.
 
 By default, `directories` contains the `textfile_inputs` directory in the {{< param "PRODUCT_NAME" >}} installation directory.
-For example, if you install {{< param "PRODUCT_NAME" >}} in `C:\Program Files\GrafanaLabs\Alloy\`, the default is `["C:\Program Files\GrafanaLabs\Alloy\textfile_inputs"]`.
+For example, if you install {{< param "PRODUCT_NAME" >}} in `C:\Program Files\GrafanaLabs\Alloy\`, the default directory is `C:\Program Files\GrafanaLabs\Alloy\textfile_inputs`.
 
 The deprecated `text_file_directory` attribute accepts a comma-separated string of directories.
 If you set both `text_file_directory` and `directories`, the component combines them into a single list.
