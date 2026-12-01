@@ -143,7 +143,7 @@ func GetMapstructure(ty reflect.Type) []Field {
 		fields = appendUnique(fields, usedNames, ty, f)
 	}
 
-	return fields
+	return applyAlloyNames(ty, fields)
 }
 
 // mapstructureBlockType reports whether a field of type ty should be treated
