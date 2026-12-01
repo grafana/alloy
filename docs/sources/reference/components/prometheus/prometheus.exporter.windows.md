@@ -78,6 +78,7 @@ Each block only takes effect if you include its corresponding collector in `enab
 | [`iis`][iis]                               | Configures the `iis` collector.                                                    | no       |
 | [`logical_disk`][logical_disk]             | Configures the `logical_disk` collector.                                           | no       |
 | [`mscluster`][mscluster]                   | Configures the `mscluster` collector.                                              | no       |
+| [`msmq`][msmq]                             | Deprecated. Add `"msmq"` to [`enabled_collectors`][] instead.                      | no       |
 | [`mssql`][mssql]                           | Configures the `mssql` collector.                                                  | no       |
 | [`net`][net]                               | Configures the `net` collector.                                                    | no       |
 | [`netframework`][netframework]             | Configures the `netframework` collector.                                           | no       |
@@ -104,6 +105,7 @@ Each block only takes effect if you include its corresponding collector in `enab
 [iis]: #iis
 [logical_disk]: #logical_disk
 [mscluster]: #mscluster
+[msmq]: #msmq
 [mssql]: #mssql
 [net]: #net
 [netframework]: #netframework
@@ -125,11 +127,6 @@ Each block only takes effect if you include its corresponding collector in `enab
 [`enabled_collectors`]: #arguments
 
 {{< /docs/alloy-config >}}
-
-{{< admonition type="note" >}}
-The `msmq` block is deprecated as of {{< param "PRODUCT_NAME" >}} v1.9.0.
-You can still include this block in your configuration files, but it has no effect.
-{{< /admonition >}}
 
 ### `dfsr`
 
@@ -226,6 +223,26 @@ The collectors specified by `enabled_list` can include the following:
 - `resourcegroup`
 
 For example, you can set `enabled_list` to `["cluster"]`.
+
+### `msmq`
+
+<!-- vale Grafana.GooglePassive = NO -->
+<!-- vale Grafana.GoogleWill = NO -->
+<!-- vale Grafana.Timeless = NO -->
+
+{{< admonition type="caution" >}}
+Starting with {{< param "PRODUCT_NAME" >}} v1.9, the `msmq` block and its `where_clause` argument are deprecated.
+They will be removed in a future release.
+You can still include this block and its argument in your configuration files, but they have no effect.
+{{< /admonition >}}
+
+<!-- vale Grafana.GooglePassive = YES -->
+<!-- vale Grafana.GoogleWill = YES -->
+<!-- vale Grafana.Timeless = YES -->
+
+To collect MSMQ metrics, include `"msmq"` in [`enabled_collectors`][enabled_collectors].
+
+[enabled_collectors]: #arguments
 
 ### `mssql`
 
@@ -435,10 +452,19 @@ The component includes services that match the regular expression specified by `
 
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
-{{< admonition type="note" >}}
-The `use_api`, `where_clause`, and `enable_v2_collector` attributes are deprecated as of {{< param "PRODUCT_NAME" >}} v1.9.0.
+<!-- vale Grafana.GooglePassive = NO -->
+<!-- vale Grafana.GoogleWill = NO -->
+<!-- vale Grafana.Timeless = NO -->
+
+{{< admonition type="caution" >}}
+Starting with {{< param "PRODUCT_NAME" >}} v1.9, the `use_api`, `where_clause`, and `enable_v2_collector` attributes are deprecated.
+They will be removed in a future release.
 You can still include these attributes in your configuration files, but they have no effect.
 {{< /admonition >}}
+
+<!-- vale Grafana.GooglePassive = YES -->
+<!-- vale Grafana.GoogleWill = YES -->
+<!-- vale Grafana.Timeless = YES -->
 
 ### `smb`
 
