@@ -41,15 +41,45 @@ otelcol.exporter.loki "<LABEL>" {
 
 ## Arguments
 
-You can use the following argument with `otelcol.exporter.loki`:
+You can use the following arguments with `otelcol.exporter.loki`:
 
-| Name         | Type             | Description                           | Default | Required |
-| ------------ | ---------------- | ------------------------------------- | ------- | -------- |
-| `forward_to` | `list(receiver)` | Where to forward converted Loki logs. |         | yes      |
+| Name                  | Type             | Description                                                                          | Default | Required |
+| --------------------- | ---------------- | ------------------------------------------------------------------------------------ | ------- | -------- |
+| `forward_to`          | `list(receiver)` | Where to forward converted Loki logs.                                                |         | yes      |
+| `structured_metadata` | `bool`           | Send attributes that aren't labels as structured metadata, and the log body as the line. | `false` | no       |
+
+By default, the log body and the attributes that aren't labels are encoded into the line, as JSON unless a `loki.format` hint attribute sets `logfmt` or `raw`.
+When `structured_metadata` is `true`, those resource and log attributes become structured metadata, and the line is the log body.
+A `loki.format` hint attribute still encodes the line.
 
 ## Blocks
 
-The `otelcol.exporter.loki` component doesn't support any blocks. You can configure this component with arguments.
+You can use the following block with `otelcol.exporter.loki`:
+
+{{< docs/alloy-config >}}
+
+| Block                                              | Description                         | Required |
+| -------------------------------------------------- | ----------------------------------- | -------- |
+| [`default_labels_enabled`][default_labels_enabled] | Turns each default label on or off. | no       |
+
+[default_labels_enabled]: #default_labels_enabled
+
+{{< /docs/alloy-config >}}
+
+### `default_labels_enabled`
+
+The `default_labels_enabled` block turns off the labels that `otelcol.exporter.loki` adds to every entry.
+
+| Name       | Type   | Description                                                                   | Default | Required |
+| ---------- | ------ | ----------------------------------------------------------------------------- | ------- | -------- |
+| `exporter` | `bool` | Add the `exporter="OTLP"` label.                                              | `true`  | no       |
+| `instance` | `bool` | Add an `instance` label from the `service.instance.id` resource attribute.    | `true`  | no       |
+| `job`      | `bool` | Add a `job` label from the `service.namespace` and `service.name` resource attributes. | `true`  | no       |
+| `level`    | `bool` | Add a `level` label from the log severity.                                    | `true`  | no       |
+
+To send logs from `otelcol.receiver.loki` back to Loki unchanged, refer to [Process Loki logs with OpenTelemetry components][round-trip].
+
+[round-trip]: ../otelcol.receiver.loki/#process-loki-logs-with-opentelemetry-components
 
 ## Exported fields
 

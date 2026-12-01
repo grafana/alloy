@@ -32,7 +32,22 @@ otelcol.receiver.loki "<LABEL>" {
 
 ## Arguments
 
-The `otelcol.receiver.loki` component doesn't support any arguments. You can configure this component with blocks.
+You can use the following arguments with `otelcol.receiver.loki`:
+
+| Name                            | Type   | Description                                                                      | Default | Required |
+| ------------------------------- | ------ | -------------------------------------------------------------------------------- | ------- | -------- |
+| `labels_as_resource_attributes` | `bool` | Store each stream's labels as resource attributes instead of log attributes.     | `false` | no       |
+| `log_file_attributes`           | `bool` | Add `log.file.path` and `log.file.name` attributes to entries with a `filename` label. | `true`  | no       |
+
+Each entry's line becomes the log body, and its structured metadata becomes log attributes.
+
+By default, labels become log attributes, listed in the `loki.attribute.labels` hint attribute.
+When `labels_as_resource_attributes` is `true`, each stream becomes its own resource, and its labels become resource attributes, listed in the `loki.resource.labels` hint attribute.
+Either way, `otelcol.exporter.loki` turns the hinted attributes back into labels.
+
+To send Loki logs through OpenTelemetry processors and back to Loki unchanged, refer to [Process Loki logs with OpenTelemetry components][round-trip].
+
+[round-trip]: #process-loki-logs-with-opentelemetry-components
 
 ## Blocks
 
@@ -131,6 +146,59 @@ otelcol.exporter.otlphttp "default" {
   }
 }
 ```
+
+### Process Loki logs with OpenTelemetry components
+
+This example sends logs from `loki.source.file` through `otelcol.processor.transform` and back to `loki.write`.
+The labels, lines, timestamps, and structured metadata that reach Loki are the same as without the processor, apart from the processor's change: the `team` attribute it adds becomes structured metadata.
+
+```alloy
+loki.source.file "default" {
+  targets    = [{__path__ = "/var/log/app.log", job = "app"}]
+  forward_to = [otelcol.receiver.loki.default.receiver]
+}
+
+otelcol.receiver.loki "default" {
+  labels_as_resource_attributes = true
+  log_file_attributes           = false
+
+  output {
+    logs = [otelcol.processor.transform.default.input]
+  }
+}
+
+otelcol.processor.transform "default" {
+  log_statements {
+    context    = "log"
+    statements = [`set(log.attributes["team"], "payments")`]
+  }
+
+  output {
+    logs = [otelcol.exporter.loki.default.input]
+  }
+}
+
+otelcol.exporter.loki "default" {
+  structured_metadata = true
+
+  default_labels_enabled {
+    exporter = false
+    job      = false
+    instance = false
+    level    = false
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+```
+
+Label names with consecutive underscores, such as `a__b`, are shortened to `a_b` on the way back.
 
 <!-- START GENERATED COMPATIBLE COMPONENTS -->
 
