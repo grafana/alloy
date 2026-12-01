@@ -144,11 +144,19 @@ You can still include this block in your configuration files, but it has no effe
 
 ### `dfsr`
 
+The `dfsr` block configures the `dfsr` collector.
+
+You can use the following arguments with the `dfsr` block:
+
 | Name              | Type           | Description                              | Default                            | Required |
 | ----------------- | -------------- | ---------------------------------------- | ---------------------------------- | -------- |
 | `sources_enabled` | `list(string)` | A list of DFSR `Perflib` sources to use. | `["connection","folder","volume"]` | no       |
 
 ### `dns`
+
+The `dns` block configures the `dns` collector.
+
+You can use the following arguments with the `dns` block:
 
 | Name           | Type           | Description                  | Default                    | Required |
 | -------------- | -------------- | ---------------------------- | -------------------------- | -------- |
@@ -156,17 +164,29 @@ You can still include this block in your configuration files, but it has no effe
 
 ### `exchange`
 
+The `exchange` block configures the `exchange` collector.
+
+You can use the following arguments with the `exchange` block:
+
 | Name           | Type           | Description                  | Default                                                                                                                                                                                     | Required |
 | -------------- | -------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
 | `enabled_list` | `list(string)` | A list of collectors to use. | `["ADAccessProcesses", "TransportQueues", "HttpProxy", "ActiveSync", "AvailabilityService", "OutlookWebAccess", "Autodiscover", "WorkloadManagement", "RpcClientAccess", "MapiHttpEmsmdb"]` | no       |
 
 ### `filetime`
 
+The `filetime` block configures the `filetime` collector.
+
+You can use the following arguments with the `filetime` block:
+
 | Name            | Type           | Description                                          | Default | Required |
 | --------------- | -------------- | ---------------------------------------------------- | ------- | -------- |
 | `file_patterns` | `list(string)` | A list of glob patterns that match files to monitor. | `[]`    | no       |
 
 ### `iis`
+
+The `iis` block configures the `iis` collector.
+
+You can use the following arguments with the `iis` block:
 
 | Name           | Type     | Description                                      | Default  | Required |
 | -------------- | -------- | ------------------------------------------------ | -------- | -------- |
@@ -178,6 +198,10 @@ You can still include this block in your configuration files, but it has no effe
 The component [wraps][wrap-regex] user-supplied `app_exclude`, `app_include`, `site_exclude`, and `site_include` strings in a regular expression.
 
 ### `logical_disk`
+
+The `logical_disk` block configures the `logical_disk` collector.
+
+You can use the following arguments with the `logical_disk` block:
 
 | Name           | Type           | Description                               | Default       | Required |
 | -------------- | -------------- | ----------------------------------------- | ------------- | -------- |
@@ -196,6 +220,10 @@ The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings 
 
 ### `mscluster`
 
+The `mscluster` block configures the `mscluster` collector.
+
+You can use the following arguments with the `mscluster` block:
+
 | Name           | Type           | Description                  | Default                                                   | Required |
 | -------------- | -------------- | ---------------------------- | --------------------------------------------------------- | -------- |
 | `enabled_list` | `list(string)` | A list of collectors to use. | `["cluster","network","node","resource","resourcegroup"]` | no       |
@@ -212,11 +240,19 @@ For example, you can set `enabled_list` to `["cluster"]`.
 
 ### `mssql`
 
+The `mssql` block configures the `mssql` collector.
+
+You can use the following arguments with the `mssql` block:
+
 | Name              | Type           | Description                         | Default                                                                                                                                                              | Required |
 | ----------------- | -------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
 | `enabled_classes` | `list(string)` | A list of MSSQL WMI classes to use. | `["accessmethods", "availreplica", "bufman", "databases", "dbreplica", "genstats", "info", "locks", "memmgr", "sqlerrors", "sqlstats", "transactions", "waitstats"]` | no       |
 
 ### `net`
+
+The `net` block configures the `net` collector.
+
+You can use the following arguments with the `net` block:
 
 | Name           | Type           | Description                                          | Default                   | Required |
 | -------------- | -------------- | ---------------------------------------------------- | ------------------------- | -------- |
@@ -234,6 +270,10 @@ The component includes network interface names that match the regular expression
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
 ### `netframework`
+
+The `netframework` block configures the `netframework` collector.
+
+You can use the following arguments with the `netframework` block:
 
 | Name           | Type           | Description                  | Default                                                                                                             | Required |
 | -------------- | -------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------- | -------- |
@@ -254,6 +294,8 @@ For example, you can set `enabled_list` to `["clrjit"]`.
 
 ### `network`
 
+You can use the following arguments with the `network` block:
+
 | Name      | Type     | Description                                          | Default  | Required |
 | --------- | -------- | ---------------------------------------------------- | -------- | -------- |
 | `exclude` | `string` | Regular expression of network interfaces to exclude. | `"^$"`   | no       |
@@ -264,6 +306,10 @@ The component includes network interface names that match the regular expression
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
 ### `performancecounter`
+
+The `performancecounter` block configures the `performancecounter` collector.
+
+You can use the following arguments with the `performancecounter` block:
 
 | Name      | Type     | Description                                       | Default | Required |
 | --------- | -------- | ------------------------------------------------- | ------- | -------- |
@@ -316,6 +362,10 @@ The `performance_counters.yaml` file should be a YAML file that represents an ar
 
 ### `physical_disk`
 
+The `physical_disk` block configures the `physical_disk` collector.
+
+You can use the following arguments with the `physical_disk` block:
+
 | Name      | Type     | Description                                     | Default  | Required |
 | --------- | -------- | ----------------------------------------------- | -------- | -------- |
 | `exclude` | `string` | Regular expression of physical disk to exclude. | `"^$"`   | no       |
@@ -324,6 +374,10 @@ The `performance_counters.yaml` file should be a YAML file that represents an ar
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
 ### `printer`
+
+The `printer` block configures the `printer` collector.
+
+You can use the following arguments with the `printer` block:
 
 | Name      | Type     | Description                               | Default  | Required |
 | --------- | -------- | ----------------------------------------- | -------- | -------- |
@@ -335,6 +389,10 @@ The component includes printers that match the regular expression specified by `
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
 ### `process`
+
+The `process` block configures the `process` collector.
+
+You can use the following arguments with the `process` block:
 
 | Name                        | Type     | Description                                 | Default  | Required |
 | --------------------------- | -------- | ------------------------------------------- | -------- | -------- |
@@ -360,6 +418,10 @@ The upstream collector warns that `enable_iis_worker_process` may leak memory. U
 
 ### `scheduled_task`
 
+The `scheduled_task` block configures the `scheduled_task` collector.
+
+You can use the following arguments with the `scheduled_task` block:
+
 | Name      | Type     | Description                             | Default  | Required |
 | --------- | -------- | --------------------------------------- | -------- | -------- |
 | `exclude` | `string` | Regular expression of tasks to exclude. | `"^$"`   | no       |
@@ -370,6 +432,10 @@ The component includes tasks that match the regular expression specified by `inc
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
 ### `service`
+
+The `service` block configures the `service` collector.
+
+You can use the following arguments with the `service` block:
 
 | Name      | Type     | Description                                | Default  | Required |
 | --------- | -------- | ------------------------------------------ | -------- | -------- |
@@ -403,6 +469,10 @@ To collect SMB Client metrics, include `"smbclient"` in [`enabled_collectors`](#
 
 ### `smtp`
 
+The `smtp` block configures the `smtp` collector.
+
+You can use the following arguments with the `smtp` block:
+
 | Name      | Type     | Description                                       | Default  | Required |
 | --------- | -------- | ------------------------------------------------- | -------- | -------- |
 | `exclude` | `string` | Regular expression of virtual servers to ignore.  | `"^$"`   | no       |
@@ -413,6 +483,10 @@ The component includes server names that match the regular expression specified 
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
 ### `tcp`
+
+The `tcp` block configures the `tcp` collector.
+
+You can use the following arguments with the `tcp` block:
 
 | Name           | Type           | Description                  | Default                           | Required |
 | -------------- | -------------- | ---------------------------- | --------------------------------- | -------- |
@@ -426,6 +500,10 @@ The collectors specified by `enabled_list` can include the following:
 For example, you can set `enabled_list` to `["metrics"]`.
 
 ### `textfile`
+
+The `textfile` block configures the `textfile` collector.
+
+You can use the following arguments with the `textfile` block:
 
 | Name                  | Type           | Description                                           | Default     | Required |
 | --------------------- | -------------- | ----------------------------------------------------- | ----------- | -------- |
@@ -475,6 +553,8 @@ The `.prom` files must end with an empty line feed for the component to recogniz
 The time collector exposes the Windows Time Service and other time related metrics.
 If the Windows Time Service is stopped after collection has started, collector metric values reset to 0.
 
+You can use the following arguments with the `time` block:
+
 | Name           | Type           | Description                  | Default                                       | Required |
 | -------------- | -------------- | ---------------------------- | --------------------------------------------- | -------- |
 | `enabled_list` | `list(string)` | A list of collectors to use. | `["system_time","clock_source","ntp"]`        | no       |
@@ -490,6 +570,10 @@ The `ntp` sub-collector reads the Windows Time Service performance counters, whi
 [win2016-time-svc-improv]: https://docs.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-server-2016-improvements
 
 ### `update`
+
+The `update` block configures the `update` collector.
+
+You can use the following arguments with the `update` block:
 
 | Name              | Type       | Description                                          | Default | Required |
 | ----------------- | ---------- | ---------------------------------------------------- | ------- | -------- |
