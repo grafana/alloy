@@ -473,7 +473,7 @@ This block and its `enabled_list` argument are deprecated.
 
 You can still include this block and its argument in your configuration files, but they have no effect.
 
-To collect SMB Server metrics, include `"smb"` in [`enabled_collectors`](#arguments).
+To collect SMB Server metrics, include `"smb"` in [`enabled_collectors`][enabled_collectors].
 
 ### `smb_client`
 
@@ -481,7 +481,7 @@ This block and its `enabled_list` argument are deprecated.
 
 You can still include this block and its argument in your configuration files, but they have no effect.
 
-To collect SMB Client metrics, include `"smbclient"` in [`enabled_collectors`](#arguments).
+To collect SMB Client metrics, include `"smbclient"` in [`enabled_collectors`][enabled_collectors].
 
 ### `smtp`
 
