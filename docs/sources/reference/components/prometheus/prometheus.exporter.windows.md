@@ -118,7 +118,7 @@ Each block only takes effect if you include its corresponding collector in `enab
 [smb]: #smb
 [smtp]: #smtp
 [textfile]: #textfile
-[text_file]: #text_file-deprecated-use-textfile-instead
+[text_file]: #text_file
 [tcp]: #tcp
 [time]: #time
 [update]: #update
@@ -519,14 +519,26 @@ The component only reads files with the `.prom` extension inside the specified d
 The `.prom` files must end with an empty line feed for the component to recognize and read them.
 {{< /admonition >}}
 
-### `text_file` (Deprecated: use `textfile` instead)
+### `text_file`
+
+<!-- vale Grafana.GooglePassive = NO -->
+<!-- vale Grafana.GoogleWill = NO -->
+<!-- vale Grafana.Timeless = NO -->
+
+{{< admonition type="caution" >}}
+Starting with {{< param "PRODUCT_NAME" >}} v1.11, the `text_file` block is deprecated.
+It will be removed in a future release.
+Use the `textfile` block instead.
+{{< /admonition >}}
+
+<!-- vale Grafana.GooglePassive = YES -->
+<!-- vale Grafana.GoogleWill = YES -->
+<!-- vale Grafana.Timeless = YES -->
 
 | Name                  | Type           | Description                                                                                            | Default     | Required |
 | --------------------- | -------------- | ------------------------------------------------------------------------------------------------------ | ----------- | -------- |
 | `directories`         | `list(string)` | The list of directories containing files to ingest.                                                    | _see below_ | no       |
 | `text_file_directory` | `string`       | Deprecated. Use `directories` instead. Comma-separated list of directories containing files to ingest. |             | no       |
-
-This block is deprecated. Use the `textfile` block instead.
 
 By default, `directories` contains the `textfile_inputs` directory in the {{< param "PRODUCT_NAME" >}} installation directory.
 For example, if you install {{< param "PRODUCT_NAME" >}} in `C:\Program Files\GrafanaLabs\Alloy\`, the default directory is `C:\Program Files\GrafanaLabs\Alloy\textfile_inputs`.
