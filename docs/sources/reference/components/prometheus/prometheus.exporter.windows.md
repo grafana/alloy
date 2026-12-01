@@ -69,33 +69,33 @@ Each block only takes effect if you include its corresponding collector in `enab
 
 {{< docs/alloy-config >}}
 
-| Block                                      | Description                                                              | Required |
-| ------------------------------------------ | ------------------------------------------------------------------------ | -------- |
-| [`dfsr`][dfsr]                             | Configures the `dfsr` collector.                                         | no       |
-| [`dns`][dns]                               | Configures the `dns` collector.                                          | no       |
-| [`exchange`][exchange]                     | Configures the `exchange` collector.                                     | no       |
-| [`filetime`][filetime]                     | Configures the `filetime` collector.                                     | no       |
-| [`iis`][iis]                               | Configures the `iis` collector.                                          | no       |
-| [`logical_disk`][logical_disk]             | Configures the `logical_disk` collector.                                 | no       |
-| [`mscluster`][mscluster]                   | Configures the `mscluster` collector.                                    | no       |
-| [`mssql`][mssql]                           | Configures the `mssql` collector.                                        | no       |
-| [`net`][net]                               | Configures the `net` collector.                                          | no       |
-| [`netframework`][netframework]             | Configures the `netframework` collector.                                 | no       |
-| [`network`][network]                       | Configures the `network` collector.                                      | no       |
-| [`performancecounter`][performancecounter] | Configures the `performancecounter` collector.                           | no       |
-| [`physical_disk`][physical_disk]           | Configures the `physical_disk` collector.                                | no       |
-| [`printer`][printer]                       | Configures the `printer` collector.                                      | no       |
-| [`process`][process]                       | Configures the `process` collector.                                      | no       |
-| [`scheduled_task`][scheduled_task]         | Configures the `scheduled_task` collector.                               | no       |
-| [`service`][service]                       | Configures the `service` collector.                                      | no       |
-| [`smb`][smb]                               | Deprecated. Add `"smb"` to [`enabled_collectors`][] instead.             | no       |
-| [`smb_client`][smb_client]                 | Deprecated. Add `"smbclient"` to [`enabled_collectors`][] instead.       | no       |
-| [`smtp`][smtp]                             | Configures the `smtp` collector.                                         | no       |
-| [`tcp`][tcp]                               | Configures the `tcp` collector.                                          | no       |
-| [`textfile`][textfile]                     | Configures the `textfile` collector.                                     | no       |
-| [`text_file`][text_file]                   | Deprecated: use `textfile` instead. Configures the `textfile` collector. | no       |
-| [`time`][time]                             | Configures the `time` collector.                                         | no       |
-| [`update`][update]                         | Configures the `update` collector.                                       | no       |
+| Block                                      | Description                                                                        | Required |
+| ------------------------------------------ | ---------------------------------------------------------------------------------- | -------- |
+| [`dfsr`][dfsr]                             | Configures the `dfsr` collector.                                                   | no       |
+| [`dns`][dns]                               | Configures the `dns` collector.                                                    | no       |
+| [`exchange`][exchange]                     | Configures the `exchange` collector.                                               | no       |
+| [`filetime`][filetime]                     | Configures the `filetime` collector.                                               | no       |
+| [`iis`][iis]                               | Configures the `iis` collector.                                                    | no       |
+| [`logical_disk`][logical_disk]             | Configures the `logical_disk` collector.                                           | no       |
+| [`mscluster`][mscluster]                   | Configures the `mscluster` collector.                                              | no       |
+| [`mssql`][mssql]                           | Configures the `mssql` collector.                                                  | no       |
+| [`net`][net]                               | Configures the `net` collector.                                                    | no       |
+| [`netframework`][netframework]             | Configures the `netframework` collector.                                           | no       |
+| [`network`][network]                       | Configures the `network` collector.                                                | no       |
+| [`performancecounter`][performancecounter] | Configures the `performancecounter` collector.                                     | no       |
+| [`physical_disk`][physical_disk]           | Configures the `physical_disk` collector.                                          | no       |
+| [`printer`][printer]                       | Configures the `printer` collector.                                                | no       |
+| [`process`][process]                       | Configures the `process` collector.                                                | no       |
+| [`scheduled_task`][scheduled_task]         | Configures the `scheduled_task` collector.                                         | no       |
+| [`service`][service]                       | Configures the `service` collector.                                                | no       |
+| [`smb`][smb]                               | Deprecated. Add `"smb"` to [`enabled_collectors`][] instead.                       | no       |
+| [`smb_client`][smb_client]                 | Deprecated. Add `"smbclient"` to [`enabled_collectors`][] instead.                 | no       |
+| [`smtp`][smtp]                             | Configures the `smtp` collector.                                                   | no       |
+| [`tcp`][tcp]                               | Configures the `tcp` collector.                                                    | no       |
+| [`textfile`][textfile]                     | Configures the `textfile` collector.                                               | no       |
+| [`text_file`][text_file]                   | Deprecated. Use the `textfile` block instead. Configures the `textfile` collector. | no       |
+| [`time`][time]                             | Configures the `time` collector.                                                   | no       |
+| [`update`][update]                         | Configures the `update` collector.                                                 | no       |
 
 [dfsr]: #dfsr
 [dns]: #dns
@@ -499,10 +499,10 @@ The `textfile` block configures the `textfile` collector.
 
 You can use the following arguments with the `textfile` block:
 
-| Name                  | Type           | Description                                           | Default     | Required |
-| --------------------- | -------------- | ----------------------------------------------------- | ----------- | -------- |
-| `directories`         | `list(string)` | The list of directories containing files to ingest.   | _see below_ | no       |
-| `text_file_directory` | `string`       | Deprecated. The directory containing files to ingest. |             | no       |
+| Name                  | Type           | Description                                                                                            | Default     | Required |
+| --------------------- | -------------- | ------------------------------------------------------------------------------------------------------ | ----------- | -------- |
+| `directories`         | `list(string)` | The list of directories containing files to ingest.                                                    | _see below_ | no       |
+| `text_file_directory` | `string`       | Deprecated. Use `directories` instead. Comma-separated list of directories containing files to ingest. |             | no       |
 
 By default, `directories` contains the `textfile_inputs` directory in the {{< param "PRODUCT_NAME" >}} installation directory.
 For example, if you install {{< param "PRODUCT_NAME" >}} in `C:\Program Files\GrafanaLabs\Alloy\`, the default directory is `C:\Program Files\GrafanaLabs\Alloy\textfile_inputs`.
@@ -521,10 +521,10 @@ The `.prom` files must end with an empty line feed for the component to recogniz
 
 ### `text_file` (Deprecated: use `textfile` instead)
 
-| Name                  | Type           | Description                                           | Default     | Required |
-| --------------------- | -------------- | ----------------------------------------------------- | ----------- | -------- |
-| `directories`         | `list(string)` | The list of directories containing files to ingest.   | _see below_ | no       |
-| `text_file_directory` | `string`       | Deprecated. The directory containing files to ingest. |             | no       |
+| Name                  | Type           | Description                                                                                            | Default     | Required |
+| --------------------- | -------------- | ------------------------------------------------------------------------------------------------------ | ----------- | -------- |
+| `directories`         | `list(string)` | The list of directories containing files to ingest.                                                    | _see below_ | no       |
+| `text_file_directory` | `string`       | Deprecated. Use `directories` instead. Comma-separated list of directories containing files to ingest. |             | no       |
 
 This block is deprecated. Use the `textfile` block instead.
 
