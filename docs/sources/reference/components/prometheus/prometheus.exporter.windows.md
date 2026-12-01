@@ -75,33 +75,33 @@ Each block only takes effect if you include its corresponding collector in `enab
 
 {{< docs/alloy-config >}}
 
-| Name                                       | Description                                                               | Required |
-| ------------------------------------------ | ------------------------------------------------------------------------- | -------- |
-| [`dfsr`][dfsr]                             | Configures the `dfsr` collector.                                          | no       |
-| [`dns`][dns]                               | Configures the `dns` collector.                                           | no       |
-| [`exchange`][exchange]                     | Configures the `exchange` collector.                                      | no       |
-| [`filetime`][filetime]                     | Configures the `filetime` collector.                                      | no       |
-| [`iis`][iis]                               | Configures the `iis` collector.                                           | no       |
-| [`logical_disk`][logical_disk]             | Configures the `logical_disk` collector.                                  | no       |
-| [`mscluster`][mscluster]                   | Configures the `mscluster` collector.                                     | no       |
-| [`mssql`][mssql]                           | Configures the `mssql` collector.                                         | no       |
-| [`netframework`][netframework]             | Configures the `netframework` collector.                                  | no       |
-| [`net`][net]                               | Configures the `net` collector.                                           | no       |
-| [`network`][network]                       | Configures the `network` collector.                                       | no       |
-| [`performancecounter`][performancecounter] | Configures the `performancecounter` collector.                            | no       |
-| [`physical_disk`][physical_disk]           | Configures the `physical_disk` collector.                                 | no       |
-| [`printer`][printer]                       | Configures the `printer` collector.                                       | no       |
-| [`process`][process]                       | Configures the `process` collector.                                       | no       |
-| [`scheduled_task`][scheduled_task]         | Configures the `scheduled_task` collector.                                | no       |
-| [`service`][service]                       | Configures the `service` collector.                                       | no       |
-| [`smb`][smb]                               | Deprecated. Add `"smb"` to [`enabled_collectors`][] instead.              | no       |
-| [`smb_client`][smb_client]                 | Deprecated. Add `"smbclient"` to [`enabled_collectors`][] instead.        | no       |
-| [`smtp`][smtp]                             | Configures the `smtp` collector.                                          | no       |
-| [`tcp`][tcp]                               | Configures the `tcp` collector.                                           | no       |
-| [`textfile`][textfile]                     | Configures the `textfile` collector.                                      | no       |
-| [`text_file`][text_file]                   | (Deprecated: use `textfile` instead) Configures the `textfile` collector. | no       |
-| [`time`][time]                             | Configures the `time` collector.                                          | no       |
-| [`update`][update]                         | Configures the `update` collector.                                        | no       |
+| Block                                      | Description                                                              | Required |
+| ------------------------------------------ | ------------------------------------------------------------------------ | -------- |
+| [`dfsr`][dfsr]                             | Configures the `dfsr` collector.                                         | no       |
+| [`dns`][dns]                               | Configures the `dns` collector.                                          | no       |
+| [`exchange`][exchange]                     | Configures the `exchange` collector.                                     | no       |
+| [`filetime`][filetime]                     | Configures the `filetime` collector.                                     | no       |
+| [`iis`][iis]                               | Configures the `iis` collector.                                          | no       |
+| [`logical_disk`][logical_disk]             | Configures the `logical_disk` collector.                                 | no       |
+| [`mscluster`][mscluster]                   | Configures the `mscluster` collector.                                    | no       |
+| [`mssql`][mssql]                           | Configures the `mssql` collector.                                        | no       |
+| [`net`][net]                               | Configures the `net` collector.                                          | no       |
+| [`netframework`][netframework]             | Configures the `netframework` collector.                                 | no       |
+| [`network`][network]                       | Configures the `network` collector.                                      | no       |
+| [`performancecounter`][performancecounter] | Configures the `performancecounter` collector.                           | no       |
+| [`physical_disk`][physical_disk]           | Configures the `physical_disk` collector.                                | no       |
+| [`printer`][printer]                       | Configures the `printer` collector.                                      | no       |
+| [`process`][process]                       | Configures the `process` collector.                                      | no       |
+| [`scheduled_task`][scheduled_task]         | Configures the `scheduled_task` collector.                               | no       |
+| [`service`][service]                       | Configures the `service` collector.                                      | no       |
+| [`smb`][smb]                               | Deprecated. Add `"smb"` to [`enabled_collectors`][] instead.             | no       |
+| [`smb_client`][smb_client]                 | Deprecated. Add `"smbclient"` to [`enabled_collectors`][] instead.       | no       |
+| [`smtp`][smtp]                             | Configures the `smtp` collector.                                         | no       |
+| [`tcp`][tcp]                               | Configures the `tcp` collector.                                          | no       |
+| [`textfile`][textfile]                     | Configures the `textfile` collector.                                     | no       |
+| [`text_file`][text_file]                   | Deprecated: use `textfile` instead. Configures the `textfile` collector. | no       |
+| [`time`][time]                             | Configures the `time` collector.                                         | no       |
+| [`update`][update]                         | Configures the `update` collector.                                       | no       |
 
 [dfsr]: #dfsr
 [dns]: #dns
