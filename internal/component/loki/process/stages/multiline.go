@@ -106,7 +106,7 @@ func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
 				// as the first line of a multiline block so we forward as is.
 				entries[dst] = e
 				dst++
-				return multilineState{}, striped.OpCancel
+				return multilineState{}, striped.OpNone
 			}
 
 			switch {

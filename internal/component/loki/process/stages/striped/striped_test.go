@@ -45,14 +45,14 @@ func TestState(t *testing.T) {
 		require.Equal(t, 0, int(s.size.Load()), "removing a stream that is not held must not change the size")
 	})
 
-	t.Run("OpCancel leaves a stream as it is", func(t *testing.T) {
+	t.Run("OpNone leaves a stream as it is", func(t *testing.T) {
 		s := New[string](0)
 
-		s.Compute(1, func(string, bool) (string, ComputeOp) { return "", OpCancel })
-		require.Equal(t, 0, int(s.size.Load()), "cancelling on a stream that is not held must not store anything")
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "", OpNone })
+		require.Equal(t, 0, int(s.size.Load()), "OpNone on a stream that is not held must not store anything")
 
 		s.Compute(1, func(string, bool) (string, ComputeOp) { return "a", OpUpdate })
-		s.Compute(1, func(string, bool) (string, ComputeOp) { return "b", OpCancel })
+		s.Compute(1, func(string, bool) (string, ComputeOp) { return "b", OpNone })
 		require.Equal(t, 1, int(s.size.Load()))
 
 		require.Equal(t, []string{"a"}, s.FlushAll())

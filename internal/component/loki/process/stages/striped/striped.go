@@ -1,5 +1,8 @@
-// Package striped provides per-stream state sharded into independently locked
-// stripes.
+// Package striped provides per-stream state for stateful stages, such as cri
+// and multiline, sharded into independently locked stripes. A stream is a set
+// of log labels, identified by its fingerprint.
+// Stateful stages are hard to get right with concurrent and retried calls,
+// so prefer stateless stages where possible.
 package striped
 
 import (
@@ -50,9 +53,8 @@ func New[V any](expected int) *State[V] {
 type ComputeOp int
 
 const (
-	// OpCancel leaves the stream as it is. If it held nothing, nothing is
-	// stored.
-	OpCancel ComputeOp = iota
+	// OpNone leaves the stream as it is. If it held nothing, nothing is stored.
+	OpNone ComputeOp = iota
 	// OpUpdate stores the returned value.
 	OpUpdate
 	// OpDelete removes the stream.
