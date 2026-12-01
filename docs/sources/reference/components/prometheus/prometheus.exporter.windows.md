@@ -52,7 +52,7 @@ You can use the following arguments with `prometheus.exporter.windows`:
 | -------------------- | -------------- | ----------------------------- | ------------------------------------------------------ | -------- |
 | `enabled_collectors` | `list(string)` | List of collectors to enable. | `["cpu","logical_disk","net","os","service","system"]` | no       |
 
-`enabled_collectors` defines a hand-picked list of collectors to enable by default.
+`enabled_collectors` replaces the default set of enabled collectors.
 If you set this argument, the component disables any collectors not in the list.
 Refer to the [Collectors list](#collectors-list) for the default set.
 
