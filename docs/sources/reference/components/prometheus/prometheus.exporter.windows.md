@@ -7,6 +7,7 @@ labels:
   stage: general-availability
   products:
     - oss
+review_date: 2026-12-01
 title: prometheus.exporter.windows
 ---
 
