@@ -219,20 +219,20 @@ func TestQueryMetrics_ReadsConnectedReplicaRole(t *testing.T) {
 			args:  queryMetricsArgs(),
 		},
 		{
-			name: "azure geo-secondary reads geo-secondary rows only",
+			name: "general purpose geo-secondary reads geo-secondary rows only",
 			expectPreflight: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreStateWithReplicaRoles(mock, "READ_CAPTURE_SECONDARY", true)
-				mockReplicaProperties(mock, azureSQLDatabaseEngineEdition, "READ_ONLY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "GeneralPurpose", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 1)
 			},
 			query: selectRoleQueryMetrics,
 			args:  queryMetricsArgs(sql.Named("role_type", 3)),
 		},
 		{
-			name: "azure high-availability read replica reads secondary rows only",
+			name: "business critical high-availability read replica reads secondary rows only",
 			expectPreflight: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreStateWithReplicaRoles(mock, "READ_CAPTURE_SECONDARY", true)
-				mockReplicaProperties(mock, azureSQLDatabaseEngineEdition, "READ_ONLY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "BusinessCritical", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 0)
 			},
 			query: selectRoleQueryMetrics,

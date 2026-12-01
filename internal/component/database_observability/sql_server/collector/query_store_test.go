@@ -56,24 +56,47 @@ func TestCheckQueryStoreState(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name: "azure geo-secondary is read as the geo-secondary role",
+			name: "general purpose geo-secondary is read as the geo-secondary role",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
-				mockReplicaProperties(mock, azureSQLDatabaseEngineEdition, "READ_ONLY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "GeneralPurpose", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 1)
 			},
 			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModeSecondary, roleType: replicaRoleGeoSecondary},
 			wantOK: true,
 		},
 		{
-			name: "azure read replica without a geo link is read as the secondary role",
+			name: "general purpose read-only database without a geo link is skipped",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
-				mockReplicaProperties(mock, azureSQLDatabaseEngineEdition, "READ_ONLY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "GeneralPurpose", "READ_ONLY")
+				mockGeoSecondaryLinks(mock, 0)
+			},
+		},
+		{
+			name: "business critical read replica without a geo link is read as the secondary role",
+			expect: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "BusinessCritical", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 0)
 			},
 			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModeSecondary, roleType: replicaRoleSecondary},
 			wantOK: true,
+		},
+		{
+			name: "premium geo-secondary is skipped",
+			expect: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Premium", "READ_ONLY")
+				mockGeoSecondaryLinks(mock, 1)
+			},
+		},
+		{
+			name: "read-only database on an unknown tier is skipped",
+			expect: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "DataWarehouse", "READ_ONLY")
+			},
 		},
 		{
 			name: "hyperscale high-availability replica of the primary is read as the secondary role",
@@ -94,6 +117,14 @@ func TestCheckQueryStoreState(t *testing.T) {
 			},
 			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModeSecondary, roleType: replicaRoleGeoSecondary},
 			wantOK: true,
+		},
+		{
+			name: "hyperscale high-availability replica of a geo-secondary is skipped",
+			expect: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Hyperscale", "READ_ONLY")
+				mockHyperscaleReplicaRole(mock, 1, 2)
+			},
 		},
 		{
 			name: "hyperscale named replica is skipped",
