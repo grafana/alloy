@@ -26,6 +26,8 @@ For more information on available collectors, refer to the [Collectors list][col
 
 {{< admonition type="tip" >}}
 If a collector is available in the upstream [`windows_exporter`][windows_exporter] repository but isn't available in {{< param "PRODUCT_NAME" >}}, open a GitHub issue to request it.
+
+[windows_exporter]: https://github.com/prometheus-community/windows_exporter/tree/{{< param "PROM_WIN_EXP_VERSION" >}}
 {{< /admonition >}}
 
 {{< admonition type="note" >}}
