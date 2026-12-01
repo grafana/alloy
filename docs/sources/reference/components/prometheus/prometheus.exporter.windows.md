@@ -22,7 +22,7 @@ The available collectors depend on the [`windows_exporter`][windows_exporter] ve
 1. Refer to the {{< param "PRODUCT_NAME" >}} release notes for component upgrades.
 1. Upgrade {{< param "PRODUCT_NAME" >}} to a version that includes the collector.
 
-For more information on available collectors, refer to the [Collectors list](#collectors-list).
+For more information on available collectors, refer to the [Collectors list][collectors-list].
 
 {{< admonition type="tip" >}}
 If a collector is available in the upstream [`windows_exporter`][windows_exporter] repository but isn't available in {{< param "PRODUCT_NAME" >}}, open a GitHub issue to request it.
@@ -34,6 +34,7 @@ Use the `include` and `exclude` arguments instead.
 {{< /admonition >}}
 
 [windows_exporter]: https://github.com/prometheus-community/windows_exporter/tree/{{< param "PROM_WIN_EXP_VERSION" >}}
+[collectors-list]: #collectors-list
 
 {{< docs/shared lookup="reference/components/exporter-clustering-warning.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
@@ -57,7 +58,7 @@ You can use the following arguments with `prometheus.exporter.windows`:
 `enabled_collectors` replaces the default set of enabled collectors.
 If you set this argument, the component disables any collectors not in the list.
 The component reports an error if `enabled_collectors` contains a name that isn't a valid collector.
-Refer to the [Collectors list](#collectors-list) for the default set.
+Refer to the [Collectors list][collectors-list] for the default set.
 
 The component sets the `instance` label on its exported targets to the `HOSTNAME` environment variable.
 If `HOSTNAME` isn't set, the component uses the operating system hostname, or `unknown` if it can't determine one.
