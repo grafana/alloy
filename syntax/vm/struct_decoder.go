@@ -44,6 +44,23 @@ func (st *structDecoder) Decode(stmts ast.Body, rv reflect.Value) error {
 		EnumIndex: make(map[*ast.BlockStmt]int),
 	}
 
+	// spelling records which name each field was set with, so a body can't set
+	// a field under both of its names (see syntax.RegisterAlloyName).
+	spelling := make(map[string]string)
+	checkAlias := func(stmt ast.Stmt, name string) error {
+		primary := st.primaryName(name)
+		if prev, ok := spelling[primary]; ok && prev != name {
+			return diag.Diagnostics{{
+				Severity: diag.SeverityLevelError,
+				StartPos: ast.StartPos(stmt).Position(),
+				EndPos:   ast.EndPos(stmt).Position(),
+				Message:  fmt.Sprintf("%q and %q are two names for the same setting; use only one", prev, name),
+			}}
+		}
+		spelling[primary] = name
+		return nil
+	}
+
 	// Iterate over the set of blocks to populate block count and block index.
 	// Block index is its index in the set of blocks with the *same name*.
 	//
@@ -52,8 +69,17 @@ func (st *structDecoder) Decode(stmts ast.Body, rv reflect.Value) error {
 	// enum*.
 	for _, stmt := range stmts {
 		switch stmt := stmt.(type) {
+		case *ast.AttributeStmt:
+			if err := checkAlias(stmt, stmt.Name.Name); err != nil {
+				return err
+			}
+
 		case *ast.BlockStmt:
-			fullName := strings.Join(stmt.Name, ".")
+			name := strings.Join(stmt.Name, ".")
+			if err := checkAlias(stmt, name); err != nil {
+				return err
+			}
+			fullName := st.primaryName(name)
 
 			if enumTf, isEnum := st.TagInfo.EnumLookup[fullName]; isEnum {
 				enumName := strings.Join(enumTf.EnumField.Name, ".")
@@ -141,8 +167,17 @@ type decodeOptions struct {
 	EnumIndex map[*ast.BlockStmt]int // Index of a block within a set of enum blocks of the same enum.
 }
 
+// primaryName returns the primary name of the field called name, which may be
+// an alias.
+func (st *structDecoder) primaryName(name string) string {
+	if tf, ok := st.TagInfo.TagLookup[name]; ok {
+		return strings.Join(tf.Name, ".")
+	}
+	return name
+}
+
 func (st *structDecoder) decodeAttr(attr *ast.AttributeStmt, rv reflect.Value, state *decodeOptions) error {
-	fullName := attr.Name.Name
+	fullName := st.primaryName(attr.Name.Name)
 	if _, seen := state.SeenAttrs[fullName]; seen {
 		return diag.Diagnostics{{
 			Severity: diag.SeverityLevelError,
@@ -195,7 +230,7 @@ func (st *structDecoder) decodeAttr(attr *ast.AttributeStmt, rv reflect.Value, s
 }
 
 func (st *structDecoder) decodeBlock(block *ast.BlockStmt, rv reflect.Value, state *decodeOptions) error {
-	fullName := block.GetBlockName()
+	fullName := st.primaryName(block.GetBlockName())
 
 	if _, isEnum := state.EnumBlocks[fullName]; isEnum {
 		return st.decodeEnumBlock(fullName, block, rv, state)

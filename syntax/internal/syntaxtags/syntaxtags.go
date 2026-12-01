@@ -57,6 +57,10 @@ type Field struct {
 	Name  []string // Name of tagged field.
 	Index []int    // Index into field. Use [reflectutil.GetOrAlloc] to retrieve a Value.
 	Flags Flags    // Flags assigned to field.
+
+	// Aliases are other names the field is decoded from. Encoding always uses
+	// Name. See [RegisterAlloyName].
+	Aliases [][]string
 }
 
 // Equals returns true if two fields are equal.
@@ -155,7 +159,7 @@ func Get(ty reflect.Type) []Field {
 	if isMapstructureType(ty) || usesOnlyMapstructureTags(ty) {
 		return GetMapstructure(ty)
 	}
-	return getAlloyTags(ty)
+	return applyAlloyNames(ty, getAlloyTags(ty))
 }
 
 // getAlloyTags returns the fields of ty described by its `alloy` tags.

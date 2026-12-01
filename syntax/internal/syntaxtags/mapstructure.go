@@ -144,7 +144,7 @@ func GetMapstructure(ty reflect.Type) []Field {
 		fields = appendUnique(fields, usedNames, ty, f)
 	}
 
-	return applyRequired(ty, fields)
+	return applyAlloyNames(ty, applyRequired(ty, fields))
 }
 
 // RequiredFielder is implemented by mapstructure structs with required
