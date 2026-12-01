@@ -629,7 +629,7 @@ Refer to the linked documentation on each collector for more information on repo
 
 {{< admonition type="caution" >}}
 Certain collectors cause {{< param "PRODUCT_NAME" >}} to crash if you use them without the required infrastructure.
-These include but aren't limited to `mscluster`, `VMware`, `nps`, `dns`, `msmq`, `ad`, `hyperv`, and `scheduled_task`.
+These include but aren't limited to `mscluster`, `vmware`, `nps`, `dns`, `msmq`, `ad`, `hyperv`, and `scheduled_task`.
 
 The `cs` and `logon` collectors are deprecated and removed from the exporter.
 You can still configure these collectors, but they have no effect.
