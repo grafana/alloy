@@ -18,10 +18,10 @@ import (
 
 // Arguments holds values which are used to configure the loki.write component.
 type Arguments struct {
-	Endpoints      []EndpointArguments `alloy:"endpoint,block,optional"`
-	ExternalLabels map[string]string   `alloy:"external_labels,attr,optional"`
-	MaxStreams     int                 `alloy:"max_streams,attr,optional"`
-	WAL            WalArguments        `alloy:"wal,block,optional"`
+	Endpoints      []EndpointArguments `mapstructure:"endpoint"`
+	ExternalLabels map[string]string   `mapstructure:"external_labels"`
+	MaxStreams     int                 `mapstructure:"max_streams"`
+	WAL            WalArguments        `mapstructure:"wal"`
 }
 
 func (a *Arguments) Validate() error {
@@ -46,11 +46,11 @@ func (a *Arguments) Validate() error {
 // WalArguments holds the settings for configuring the Write-Ahead Log (WAL) used
 // by the underlying remote write client.
 type WalArguments struct {
-	Enabled          bool          `alloy:"enabled,attr,optional"`
-	MaxSegmentAge    time.Duration `alloy:"max_segment_age,attr,optional"`
-	MinReadFrequency time.Duration `alloy:"min_read_frequency,attr,optional"`
-	MaxReadFrequency time.Duration `alloy:"max_read_frequency,attr,optional"`
-	DrainTimeout     time.Duration `alloy:"drain_timeout,attr,optional"`
+	Enabled          bool          `mapstructure:"enabled"`
+	MaxSegmentAge    time.Duration `mapstructure:"max_segment_age"`
+	MinReadFrequency time.Duration `mapstructure:"min_read_frequency"`
+	MaxReadFrequency time.Duration `mapstructure:"max_read_frequency"`
+	DrainTimeout     time.Duration `mapstructure:"drain_timeout"`
 }
 
 func (wa *WalArguments) Validate() error {
@@ -74,19 +74,19 @@ func (wa *WalArguments) SetToDefault() {
 
 // EndpointArguments describes an individual location to send logs to.
 type EndpointArguments struct {
-	Name              string                   `alloy:"name,attr,optional"`
-	URL               string                   `alloy:"url,attr"`
-	BatchWait         time.Duration            `alloy:"batch_wait,attr,optional"`
-	BatchSize         units.Base2Bytes         `alloy:"batch_size,attr,optional"`
-	RemoteTimeout     time.Duration            `alloy:"remote_timeout,attr,optional"`
-	Headers           map[string]string        `alloy:"headers,attr,optional"`
-	MinBackoff        time.Duration            `alloy:"min_backoff_period,attr,optional"`  // start backoff at this level
-	MaxBackoff        time.Duration            `alloy:"max_backoff_period,attr,optional"`  // increase exponentially to this level
-	MaxBackoffRetries int                      `alloy:"max_backoff_retries,attr,optional"` // give up after this many; zero means infinite retries
-	TenantID          string                   `alloy:"tenant_id,attr,optional"`
-	RetryOnHTTP429    bool                     `alloy:"retry_on_http_429,attr,optional"`
-	HTTPClientConfig  *config.HTTPClientConfig `alloy:",squash"`
-	QueueConfig       QueueConfigArguments     `alloy:"queue_config,block,optional"`
+	Name              string                   `mapstructure:"name"`
+	URL               string                   `mapstructure:"url"`
+	BatchWait         time.Duration            `mapstructure:"batch_wait"`
+	BatchSize         units.Base2Bytes         `mapstructure:"batch_size"`
+	RemoteTimeout     time.Duration            `mapstructure:"remote_timeout"`
+	Headers           map[string]string        `mapstructure:"headers"`
+	MinBackoff        time.Duration            `mapstructure:"min_backoff_period"`  // start backoff at this level
+	MaxBackoff        time.Duration            `mapstructure:"max_backoff_period"`  // increase exponentially to this level
+	MaxBackoffRetries int                      `mapstructure:"max_backoff_retries"` // give up after this many; zero means infinite retries
+	TenantID          string                   `mapstructure:"tenant_id"`
+	RetryOnHTTP429    bool                     `mapstructure:"retry_on_http_429"`
+	HTTPClientConfig  *config.HTTPClientConfig `mapstructure:",squash"`
+	QueueConfig       QueueConfigArguments     `mapstructure:"queue_config"`
 }
 
 // GetDefaultEndpointArguments defines the default settings for sending logs to a
@@ -117,6 +117,9 @@ func (r *EndpointArguments) SetToDefault() {
 
 // Validate implements syntax.Validator.
 func (r *EndpointArguments) Validate() error {
+	if r.URL == "" {
+		return errors.New("endpoint url must be set")
+	}
 	if _, err := url.Parse(r.URL); err != nil {
 		return fmt.Errorf("failed to parse remote url %q: %w", r.URL, err)
 	}
@@ -131,10 +134,10 @@ func (r *EndpointArguments) Validate() error {
 
 // QueueConfigArguments controls how shards and queue are configured for endpoint.
 type QueueConfigArguments struct {
-	Capacity        units.Base2Bytes `alloy:"capacity,attr,optional"`
-	MinShards       int              `alloy:"min_shards,attr,optional"`
-	DrainTimeout    time.Duration    `alloy:"drain_timeout,attr,optional"`
-	BlockOnOverflow bool             `alloy:"block_on_overflow,attr,optional"`
+	Capacity        units.Base2Bytes `mapstructure:"capacity"`
+	MinShards       int              `mapstructure:"min_shards"`
+	DrainTimeout    time.Duration    `mapstructure:"drain_timeout"`
+	BlockOnOverflow bool             `mapstructure:"block_on_overflow"`
 }
 
 var defaultQueueConfigArguments = QueueConfigArguments{
