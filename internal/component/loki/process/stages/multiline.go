@@ -205,8 +205,10 @@ func (m *multilineStage) start() {
 				// so an entry arriving for a flushed stream can reach next
 				// ahead of the block we are about to send. This can cause OOO
 				// for entries, which is an acceptable trade-off for now since
-				// it only affects blocks that already timed out. Something we
-				// can revisit in the future.
+				// it only affects blocks that already timed out.
+				// Blocks changed by a call in progress are skipped until a
+				// later tick, so a slow next can hold them past
+				// 1.5*MaxWaitTime.
 				threshold := time.Now().Add(-m.cfg.MaxWaitTime)
 				expired := flushStates(m.streams.FlushIf(func(s multilineState) bool {
 					return !s.lastSeen.After(threshold)
