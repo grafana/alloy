@@ -18,6 +18,7 @@ const (
 	// replica when Query Store for secondary replicas is active: the replica's
 	// executions are sent to the primary's Query Store and replicated back.
 	queryStoreStateReadCaptureSecondary = "READ_CAPTURE_SECONDARY"
+	queryStoreStateReadOnly             = "READ_ONLY"
 )
 
 // Replica roles as reported by sys.query_store_replicas.role_type. Azure SQL
@@ -58,7 +59,27 @@ const (
 	// queryStoreModeSecondary reads the executions recorded by the connected
 	// secondary replica's role.
 	queryStoreModeSecondary
+	// queryStoreModePlanCache reads the connected read-only replica's plan
+	// cache, because its Query Store only holds the primary's executions.
+	queryStoreModePlanCache
 )
+
+func (m queryStoreMode) String() string {
+	switch m {
+	case queryStoreModePrimary:
+		return "query_store_primary"
+	case queryStoreModeSecondary:
+		return "query_store_secondary"
+	case queryStoreModePlanCache:
+		return "plan_cache"
+	default:
+		return "unknown"
+	}
+}
+
+// queryStoreReadonlyReasonSecondary is the sys.database_query_store_options
+// readonly_reason bit set when the database is a secondary replica.
+const queryStoreReadonlyReasonSecondary = 8
 
 // queryStoreTarget describes where the collectors read Query Store data from on
 // the connected database.
@@ -96,14 +117,17 @@ type queryStoreOptions struct {
 }
 
 // usable reports whether the Query Store state alone allows the collectors to
-// read the connected server's executions: when it's READ_WRITE or
-// READ_CAPTURE_SECONDARY. resolveQueryStoreTarget additionally requires
-// READ_CAPTURE_SECONDARY to be reported on a read-only database whose replica
-// role can be identified.
+// read the connected server's executions: from Query Store when it's READ_WRITE
+// or READ_CAPTURE_SECONDARY, or from the plan cache when Query Store is
+// read-only because the database is a secondary replica. resolveQueryStoreTarget
+// additionally requires READ_CAPTURE_SECONDARY to be reported on a read-only
+// database.
 func (o queryStoreOptions) usable() bool {
 	switch normalizedQueryStoreState(o.actualState.String) {
 	case queryStoreStateReadWrite, queryStoreStateReadCaptureSecondary:
 		return true
+	case queryStoreStateReadOnly:
+		return o.readonlyReason.Int64&queryStoreReadonlyReasonSecondary != 0
 	default:
 		return false
 	}
@@ -181,7 +205,10 @@ func resolveQueryStoreTarget(ctx context.Context, q queryRowContexter, queryTime
 			return queryStoreTarget{}, opts, "Query Store reports a secondary replica state on a writable database", nil
 		}
 		if roleType == 0 {
-			return queryStoreTarget{}, opts, "Query Store records secondary replica executions, but the replica role can't be identified", nil
+			// The role can't be identified outside Azure SQL Database or on a
+			// Hyperscale named replica, so the replica's own plan cache is read
+			// instead.
+			return queryStoreTarget{database: opts.database.String, mode: queryStoreModePlanCache}, opts, "", nil
 		}
 		return queryStoreTarget{
 			database:                              opts.database.String,
@@ -190,6 +217,9 @@ func resolveQueryStoreTarget(ctx context.Context, q queryRowContexter, queryTime
 			replicaRolesSupported:                 opts.replicaRolesSupported,
 			cloudDBInternalQueriesColumnSupported: opts.cloudDBInternalQueriesColumnSupported,
 		}, opts, "", nil
+	case queryStoreStateReadOnly:
+		// usable only accepts READ_ONLY on a secondary replica.
+		return queryStoreTarget{database: opts.database.String, mode: queryStoreModePlanCache}, opts, "", nil
 	}
 	return queryStoreTarget{}, opts, "Query Store is not readable", nil
 }
