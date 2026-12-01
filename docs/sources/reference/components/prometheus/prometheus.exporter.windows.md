@@ -37,6 +37,8 @@ Use the `include` and `exclude` arguments instead.
 
 {{< docs/shared lookup="reference/components/exporter-clustering-warning.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
+You can specify multiple `prometheus.exporter.windows` components by giving them different labels.
+
 ## Usage
 
 ```alloy
