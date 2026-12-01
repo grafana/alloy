@@ -123,7 +123,7 @@ The component is named `otelcol.processor.<type>` after the upstream factory typ
 `ProcessorOptions` has two options for backwards compatibility when you move an existing component to the bridge:
 
 * `Defaults` overrides upstream defaults that Alloy already documents differently.
-* `AlloyNames` keeps a setting's Alloy name when it differs from upstream. Both names are accepted, and setting both is an error.
+* `AlloyNames` keeps a setting's Alloy name when it differs from upstream. For example, `otelcol.processor.interval` keeps `passthrough` for the upstream `pass_through` block. Both names are accepted, and setting both is an error.
 
 A bridged processor also needs no converter: `internal/converter/internal/otelcolconvert/converter_bridge.go` converts every bridged processor.
 Import the package there, and `TestConformance` checks that every configuration in the upstream `testdata/config.yaml` decodes to the same value in Alloy as in YAML.
