@@ -543,6 +543,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 | [`container`][container]                   | Container metrics                                              |                    |
 | [`dfsr`][dfsr]                             | DFSR metrics                                                   |                    |
 | [`dhcp`][dhcp]                             | DHCP Server                                                    |                    |
+| [`diskdrive`][diskdrive]                   | Disk drive metrics                                             |                    |
 | [`dns`][dns]                               | DNS Server                                                     |                    |
 | [`exchange`][exchange]                     | Exchange metrics                                               |                    |
 | [`filetime`][filetime]                     | File modification time metrics                                 |                    |
@@ -550,6 +551,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 | [`gpu`][gpu]                               | GPU usage and memory consumption                               |                    |
 | [`hyperv`][hyperv]                         | Hyper-V hosts                                                  |                    |
 | [`iis`][iis]                               | IIS sites and applications                                     |                    |
+| [`license`][license]                       | Windows license status                                         |                    |
 | [`logical_disk`][logical_disk]             | Logical disks, disk I/O                                        | Yes                |
 | [`memory`][memory]                         | Memory usage metrics                                           |                    |
 | [`mscluster`][mscluster]                   | MSCluster metrics                                              |                    |
@@ -557,6 +559,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 | [`mssql`][mssql]                           | [SQL Server Performance Objects][sql_server] metrics           |                    |
 | [`netframework`][netframework]             | .NET Framework metrics                                         |                    |
 | [`net`][net]                               | Network interface I/O                                          | Yes                |
+| [`nps`][nps]                               | NPS server metrics                                             |                    |
 | [`os`][os]                                 | OS metrics (memory, processes, users)                          | Yes                |
 | [`pagefile`][pagefile]                     | `pagefile` metrics                                             |                    |
 | [`performancecounter`][performancecounter] | Performance Counter metrics                                    |                    |
@@ -588,6 +591,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 [container]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.container.md
 [dfsr]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.dfsr.md
 [dhcp]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.dhcp.md
+[diskdrive]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.diskdrive.md
 [dns]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.dns.md
 [exchange]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.exchange.md
 [filetime]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.filetime.md
@@ -595,6 +599,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 [gpu]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.gpu.md
 [hyperv]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.hyperv.md
 [iis]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.iis.md
+[license]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.license.md
 [logical_disk]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.logical_disk.md
 [memory]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.memory.md
 [mscluster]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.mscluster.md
@@ -602,6 +607,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 [mssql]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.mssql.md
 [netframework]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.netframework.md
 [net]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.net.md
+[nps]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.nps.md
 [os]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.os.md
 [pagefile]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.pagefile.md
 [performancecounter]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.performancecounter.md
