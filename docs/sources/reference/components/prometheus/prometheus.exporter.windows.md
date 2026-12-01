@@ -578,7 +578,7 @@ The `.prom` files must end with an empty line feed for the component to recogniz
 ### `time`
 
 The time collector exposes the Windows Time Service and other time related metrics.
-If the Windows Time Service is stopped after collection has started, collector metric values reset to 0.
+If the Windows Time Service stops after collection starts, the collector metric values reset to `0`.
 
 You can use the following arguments with the `time` block:
 
@@ -592,7 +592,7 @@ The collectors specified by `enabled_list` can include the following:
 - `ntp`
 - `system_time`
 
-The `ntp` sub-collector reads the Windows Time Service performance counters, which are only available on [Windows Server 2016 or newer][win2016-time-svc-improv]. It produces no metrics on older systems.
+The `ntp` sub-collector reads the Windows Time Service performance counters, which are only available on [Windows Server 2016 and later][win2016-time-svc-improv]. It produces no metrics on earlier versions.
 
 [win2016-time-svc-improv]: https://docs.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-server-2016-improvements
 
