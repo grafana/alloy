@@ -1,0 +1,43 @@
+Every setting, in both syntaxes. forward_to is Alloy's wiring; in the OTel
+Engine, the pipeline does the wiring.
+-- alloy --
+forward_to = []
+targets    = [{__path__ = "/tmp/*.log"}]
+encoding   = "UTF-16"
+
+decompression {
+	enabled       = true
+	initial_delay = "5s"
+	format        = "gz"
+}
+
+file_watch {
+	min_poll_frequency = "1s"
+	max_poll_frequency = "10s"
+}
+
+file_match {
+	enabled           = true
+	sync_period       = "14s"
+	ignore_older_than = "1h"
+}
+tail_from_end           = true
+legacy_positions_file   = "/positions.yaml"
+on_positions_file_error = "skip"
+-- otel --
+targets: [{__path__: /tmp/*.log}]
+encoding: UTF-16
+decompression:
+  enabled: true
+  initial_delay: 5s
+  format: gz
+file_watch:
+  min_poll_frequency: 1s
+  max_poll_frequency: 10s
+file_match:
+  enabled: true
+  sync_period: 14s
+  ignore_older_than: 1h
+tail_from_end: true
+legacy_positions_file: /positions.yaml
+on_positions_file_error: skip

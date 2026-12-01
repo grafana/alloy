@@ -20,112 +20,48 @@ import (
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/common/loki/lokitest"
+	"github.com/grafana/alloy/internal/component/componenttest/configtest"
 	"github.com/grafana/alloy/internal/component/discovery"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
-	"github.com/grafana/alloy/syntax/syntaxtest"
 )
 
+// Test_UnmarshalConfig checks the files in testdata, in Alloy syntax and as
+// the OTel Engine decodes them.
 func Test_UnmarshalConfig(t *testing.T) {
-	// args returns the default arguments, changed by set.
-	args := func(set func(*Arguments)) Arguments {
-		var a Arguments
-		a.SetToDefault()
-		a.ForwardTo = []loki.LogsReceiver{}
-		a.Targets = []discovery.Target{}
-		set(&a)
-		return a
-	}
-	pathTarget := func(path string) []discovery.Target {
-		return []discovery.Target{discovery.NewTargetFromMap(map[string]string{"__path__": path})}
+	defaults := Config{
+		Targets: []discovery.Target{},
+		FileWatch: FileWatch{
+			MinPollFrequency: 250 * time.Millisecond,
+			MaxPollFrequency: 250 * time.Millisecond,
+		},
+		FileMatch:            FileMatch{SyncPeriod: 10 * time.Second},
+		OnPositionsFileError: OnPositionsFileErrorRestartBeginning,
 	}
 
-	syntaxtest.TestDecode(t, []syntaxtest.Case[Arguments]{
-		{
-			Name: "every setting",
-			Config: `
-				forward_to = []
-				targets    = [{__path__ = "/tmp/*.log"}]
-				encoding   = "UTF-16"
-
-				decompression {
-					enabled       = true
-					initial_delay = "5s"
-					format        = "gz"
-				}
-
-				file_watch {
-					min_poll_frequency = "1s"
-					max_poll_frequency = "10s"
-				}
-
-				file_match {
-					enabled           = true
-					sync_period       = "14s"
-					ignore_older_than = "1h"
-				}
-				tail_from_end           = true
-				legacy_positions_file   = "/positions.yaml"
-				on_positions_file_error = "skip"
-			`,
-			Expected: args(func(a *Arguments) {
-				a.Targets = pathTarget("/tmp/*.log")
-				a.Encoding = "UTF-16"
-				a.DecompressionConfig = DecompressionConfig{Enabled: true, InitialDelay: 5 * time.Second, Format: "gz"}
-				a.FileWatch = FileWatch{MinPollFrequency: time.Second, MaxPollFrequency: 10 * time.Second}
-				a.FileMatch = FileMatch{Enabled: true, SyncPeriod: 14 * time.Second, IgnoreOlderThan: time.Hour}
-				a.TailFromEnd = true
-				a.LegacyPositionsFile = "/positions.yaml"
-				a.OnPositionsFileError = OnPositionsFileErrorSkip
-			}),
-		},
-		{
-			Name: "defaults",
-			Config: `
-				forward_to = []
-				targets    = []`,
-			Expected: args(func(*Arguments) {}),
-		},
-		{
-			Name: "file_match quoted path",
-			Config: `
-				forward_to = []
-				targets = [
-					{"__path__" = "/tmp/*.log"},
-				]
-				file_match {
-					enabled = true
-					sync_period = "14s"
-				}`,
-			Expected: args(func(a *Arguments) {
-				a.Targets = pathTarget("/tmp/*.log")
-				a.FileMatch = FileMatch{Enabled: true, SyncPeriod: 14 * time.Second}
-			}),
-		},
-		{
-			Name:   "missing targets",
-			Config: `forward_to = []`,
-			Error:  `missing required attribute "targets"`,
-		},
-		{
-			Name: "decompression without a format",
-			Config: `
-				forward_to = []
-				targets    = []
-				decompression { enabled = true }`,
-			Error: "decompression.format must be set when decompression is enabled",
-		},
-		{
-			Name: "unsupported decompression format",
-			Config: `
-				forward_to = []
-				targets    = []
-				decompression {
-					enabled = true
-					format  = "zip"
-				}`,
-			Error: `unsupported compression format: "zip"`,
-		},
-	})
+	configtest.Run(t, "testdata", configtest.Native[Arguments]("loki.source.file"),
+		configtest.Expect("defaults", defaults),
+		configtest.Expect("every_setting", Config{
+			Targets:  []discovery.Target{discovery.NewTargetFromMap(map[string]string{"__path__": "/tmp/*.log"})},
+			Encoding: "UTF-16",
+			DecompressionConfig: DecompressionConfig{
+				Enabled:      true,
+				InitialDelay: 5 * time.Second,
+				Format:       "gz",
+			},
+			FileWatch: FileWatch{
+				MinPollFrequency: time.Second,
+				MaxPollFrequency: 10 * time.Second,
+			},
+			FileMatch: FileMatch{
+				Enabled:         true,
+				SyncPeriod:      14 * time.Second,
+				IgnoreOlderThan: time.Hour,
+			},
+			TailFromEnd:          true,
+			LegacyPositionsFile:  "/positions.yaml",
+			OnPositionsFileError: OnPositionsFileErrorSkip,
+		}),
+	)
 }
 
 func TestComponent(t *testing.T) {

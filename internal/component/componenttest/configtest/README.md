@@ -37,13 +37,20 @@ protocols:
 ```go
 // An OpenTelemetry Collector component: compared with what upstream's factory
 // decodes, through the arguments' Convert method.
-configtest.Run(t, "testdata", configtest.Upstream[otlp.Arguments](otlpreceiver.NewFactory()),
-	configtest.Expect("defaults", &otlpreceiver.Config{ /* every field, written out */ }),
-	configtest.Expect("every_setting", &otlpreceiver.Config{ /* ... */ }),
+configtest.Run(t, "testdata", configtest.Upstream[otlphttp.Arguments](otlphttpexporter.NewFactory()),
+	configtest.Expect("defaults", &otlphttpexporter.Config{ /* every field, written out */ }),
+	configtest.Expect("every_setting", &otlphttpexporter.Config{ /* ... */ }),
+)
+
+// A native component in the OTel Engine: compared with what the OTel Engine
+// decodes, without wiring fields such as forward_to.
+configtest.Run(t, "testdata", configtest.Native[write.Arguments]("loki.write"),
+	configtest.Expect("defaults", write.Arguments{ /* ... */ }),
+	configtest.Expect("every_setting", write.Arguments{ /* ... */ }),
 )
 ```
 
-- **`Expect(file, value)`** gives a file's exact result: the upstream config that the component's `Convert` method gives, and that upstream's factory decodes from the `otel` section.
+- **`Expect(file, value)`** gives a file's exact result. That's the upstream config for an OpenTelemetry Collector component, and the config for a native one.
   - Both sections must give it.
   - `defaults` and `every_setting` must have one.
   - The coverage check counts only files that have one, so every setting is pinned to an exact value.
@@ -51,6 +58,7 @@ configtest.Run(t, "testdata", configtest.Upstream[otlp.Arguments](otlpreceiver.N
 - **Required settings** are listed in `RequiredFields` methods on the structs that hold them (see `syntax.RequiredFielder`).
   - Removing a setting from a valid `alloy` section must make decoding fail exactly when the setting is listed.
   - `alloy` tags without `,optional` don't count, so the lists must be written before a struct moves to `mapstructure` tags.
+  - For native components, removing a setting from an `otel` section must fail the same way.
 - **`NotInAlloy(path, reason)`:** for OpenTelemetry Collector components, every setting of upstream's config must be set in some `otel` section. It counts a setting as set when upstream marshals it from a file with an `Expect`. Settings that Alloy doesn't support are listed with `NotInAlloy`. A setting that a new upstream version adds fails the test until a file sets it.
 - **`Ignore(path, reason)` and `IgnoreIn(file, path, reason)`** leave a Go field out of the comparison where Alloy can't be matched in YAML.
 
