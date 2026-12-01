@@ -51,15 +51,16 @@ func (m *ComponentNodeManager) getCustomComponentConfig(namespace string, compon
 	var (
 		template                ast.Body
 		customComponentRegistry *CustomComponentRegistry
+		found                   bool
 	)
 
 	if namespace == "" {
-		template, customComponentRegistry = findLocalDeclare(m.customComponentReg, componentName)
+		template, customComponentRegistry, found = findLocalDeclare(m.customComponentReg, componentName)
 	} else {
-		template, customComponentRegistry = findImportedDeclare(m.customComponentReg, namespace, componentName)
+		template, customComponentRegistry, found = findImportedDeclare(m.customComponentReg, namespace, componentName)
 	}
 
-	if customComponentRegistry == nil || template == nil {
+	if !found {
 		return nil, nil, fmt.Errorf("custom component config not found in the registry, namespace: %q, componentName: %q", namespace, componentName)
 	}
 	// The registry is passed as a pointer to the custom component config.
@@ -77,28 +78,28 @@ func isCustomComponent(reg *CustomComponentRegistry, name string) bool {
 }
 
 // findLocalDeclare recursively searches for a declare definition in the custom component registry.
-func findLocalDeclare(reg *CustomComponentRegistry, componentName string) (ast.Body, *CustomComponentRegistry) {
+func findLocalDeclare(reg *CustomComponentRegistry, componentName string) (ast.Body, *CustomComponentRegistry, bool) {
 	if declare, ok := reg.getDeclare(componentName); ok {
-		return declare, reg
+		return declare, reg, true
 	}
 	if reg.parent != nil {
 		return findLocalDeclare(reg.parent, componentName)
 	}
-	return nil, nil
+	return nil, nil, false
 }
 
 // findImportedDeclare recursively searches for an import matching the provided namespace.
 // When the import is found, it will search for a declare matching the componentName within the custom registry of the import.
-func findImportedDeclare(reg *CustomComponentRegistry, namespace string, componentName string) (ast.Body, *CustomComponentRegistry) {
+func findImportedDeclare(reg *CustomComponentRegistry, namespace string, componentName string) (ast.Body, *CustomComponentRegistry, bool) {
 	if imported, ok := reg.getImport(namespace); ok {
 		if declare, ok := imported.getDeclare(componentName); ok {
-			return declare, imported
+			return declare, imported, true
 		}
 	}
 	if reg.parent != nil {
 		return findImportedDeclare(reg.parent, namespace, componentName)
 	}
-	return nil, nil
+	return nil, nil, false
 }
 
 func (m *ComponentNodeManager) setCustomComponentRegistry(reg *CustomComponentRegistry) {
