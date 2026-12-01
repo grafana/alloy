@@ -153,7 +153,7 @@ func (s *State[V]) unlockAll() {
 	}
 }
 
-// Tx records the changes a call makes to a State, so they can be rolled back if
+// Tx records the changes State, so they can be rolled back if
 // the call fails. While a Tx is in progress, flushes skip the streams it has
 // changed, so they cannot deliver what the Tx might still roll back. A Tx must
 // be ended with Commit or Rollback, and is used by one call at a time.
@@ -165,11 +165,18 @@ func (s *State[V]) unlockAll() {
 // Values must therefore not be modified in place once stored, or the restored
 // values will see those modifications.
 type Tx[V any] struct {
-	s    *State[V]
-	undo map[model.Fingerprint]undo[V]
+	s *State[V]
+
+	// The first stream the Tx changes is kept out of undo, so a Tx that
+	// changes a single stream does not allocate.
+	hasFirst bool
+	firstFP  model.Fingerprint
+	first    undoSlot[V]
+
+	undo map[model.Fingerprint]undoSlot[V]
 }
 
-type undo[V any] struct {
+type undoSlot[V any] struct {
 	value   V
 	existed bool
 }
@@ -188,14 +195,13 @@ func (tx *Tx[V]) Compute(fp model.Fingerprint, fn func(held V, ok bool) (V, Comp
 	defer st.mu.Unlock()
 
 	sl, ok := st.data[fp]
-	_, recorded := tx.undo[fp]
+	recorded := tx.recorded(fp)
 	next, op := fn(sl.value, ok)
 
 	switch op {
 	case OpUpdate:
 		inFlight := sl.inFlight
-		// Mark the stream unless this Tx already has. A stream this Tx removed
-		// lost its mark with it.
+		// Mark this stream as infligh
 		if !recorded || !ok {
 			inFlight++
 		}
@@ -214,57 +220,90 @@ func (tx *Tx[V]) Compute(fp model.Fingerprint, fn func(held V, ok bool) (V, Comp
 	}
 
 	if !recorded {
-		tx.record(fp, undo[V]{value: sl.value, existed: ok})
+		tx.record(fp, undoSlot[V]{value: sl.value, existed: ok})
 	}
 }
 
 // Commit keeps the changes and lets flushes take the Tx's streams again. It
 // does nothing once the Tx has ended.
 func (tx *Tx[V]) Commit() {
-	for fp := range tx.undo {
-		st := tx.s.stripe(fp)
-		st.mu.Lock()
-
-		if sl, ok := st.data[fp]; ok {
-			sl.inFlight--
-			st.data[fp] = sl
-		}
-
-		st.mu.Unlock()
+	if tx.hasFirst {
+		tx.commit(tx.firstFP)
 	}
-	tx.undo = nil
+	for fp := range tx.undo {
+		tx.commit(fp)
+	}
+	tx.finish()
+}
+
+func (tx *Tx[V]) commit(fp model.Fingerprint) {
+	st := tx.s.stripe(fp)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	if sl, ok := st.data[fp]; ok {
+		sl.inFlight--
+		st.data[fp] = sl
+	}
 }
 
 // Rollback puts every stream the Tx changed back to what it held before the Tx
 // first changed it. It does nothing once the Tx has ended.
 func (tx *Tx[V]) Rollback() {
-	for fp, e := range tx.undo {
-		st := tx.s.stripe(fp)
-		st.mu.Lock()
-
-		sl, ok := st.data[fp]
-		switch {
-		case e.existed:
-			var inFlight int32
-			if ok {
-				inFlight = sl.inFlight - 1
-			} else {
-				tx.s.size.Add(1)
-			}
-			st.data[fp] = slot[V]{value: e.value, inFlight: inFlight}
-		case ok:
-			delete(st.data, fp)
-			tx.s.size.Add(-1)
-		}
-
-		st.mu.Unlock()
+	if tx.hasFirst {
+		tx.rollback(tx.firstFP, tx.first)
 	}
+	for fp, e := range tx.undo {
+		tx.rollback(fp, e)
+	}
+	tx.finish()
+}
+
+func (tx *Tx[V]) rollback(fp model.Fingerprint, e undoSlot[V]) {
+	st := tx.s.stripe(fp)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	sl, ok := st.data[fp]
+	switch {
+	case e.existed:
+		var inFlight int32
+		if ok {
+			inFlight = sl.inFlight - 1
+		} else {
+			tx.s.size.Add(1)
+		}
+		st.data[fp] = slot[V]{value: e.value, inFlight: inFlight}
+	case ok:
+		delete(st.data, fp)
+		tx.s.size.Add(-1)
+	}
+}
+
+func (tx *Tx[V]) finish() {
+	var zero undoSlot[V]
+	tx.hasFirst = false
+	tx.first = zero
 	tx.undo = nil
 }
 
-func (tx *Tx[V]) record(fp model.Fingerprint, e undo[V]) {
+func (tx *Tx[V]) recorded(fp model.Fingerprint) bool {
+	if tx.hasFirst && tx.firstFP == fp {
+		return true
+	}
+	_, ok := tx.undo[fp]
+	return ok
+}
+
+func (tx *Tx[V]) record(fp model.Fingerprint, e undoSlot[V]) {
+	if !tx.hasFirst {
+		tx.hasFirst = true
+		tx.firstFP = fp
+		tx.first = e
+		return
+	}
 	if tx.undo == nil {
-		tx.undo = make(map[model.Fingerprint]undo[V])
+		tx.undo = make(map[model.Fingerprint]undoSlot[V])
 	}
 	tx.undo[fp] = e
 }
