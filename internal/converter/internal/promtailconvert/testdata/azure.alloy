@@ -9,11 +9,11 @@ discovery.azure "fun" {
 }
 
 loki.source.file "fun" {
-	targets    = discovery.azure.fun.targets
-	forward_to = []
+	targets = discovery.azure.fun.targets
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = []
 }

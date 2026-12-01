@@ -89,10 +89,10 @@ loki.source.file "fun" {
 		discovery.kubernetes.fun_4.targets,
 		discovery.kubernetes.fun_5.targets,
 	)
-	forward_to = []
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = []
 }

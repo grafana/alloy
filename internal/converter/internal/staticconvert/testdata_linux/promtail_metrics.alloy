@@ -22,13 +22,13 @@ loki.process "logs_config_with_metrics" {
 }
 
 loki.source.file "logs_config_with_metrics" {
-	targets    = discovery.kubernetes.logs_config_with_metrics.targets
-	forward_to = [loki.process.logs_config_with_metrics.receiver]
+	targets = discovery.kubernetes.logs_config_with_metrics.targets
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/path/config.yml"
+	forward_to            = [loki.process.logs_config_with_metrics.receiver]
 }
 
 loki.write "logs_config" {
