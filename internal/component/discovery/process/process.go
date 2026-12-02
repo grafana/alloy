@@ -41,6 +41,7 @@ func New(opts component.Options, args Arguments) (*Component, error) {
 		onStateChange:      opts.OnStateChange,
 		argsUpdates:        make(chan Arguments),
 		args:               args,
+		joinTargets:        indexJoinTargets(args.Join),
 		debugDataPublisher: debugDataPublisher.(livedebugging.DebugDataPublisher),
 	}
 
@@ -53,6 +54,7 @@ type Component struct {
 	processes     []discovery.Target
 	argsUpdates   chan Arguments
 	args          Arguments
+	joinTargets   joinTargets
 
 	debugDataPublisher livedebugging.DebugDataPublisher
 }
@@ -62,7 +64,11 @@ var _ component.LiveDebugging = (*Component)(nil)
 
 func (c *Component) Run(ctx context.Context) error {
 	doDiscover := func() error {
-		processes, err := discover(c.opts.Logger, &c.args.DiscoverConfig)
+		var containers map[string]discovery.Target
+		if c.args.JoinOnly {
+			containers = c.joinTargets.byID
+		}
+		processes, err := discover(c.opts.Logger, "/proc", &c.args.DiscoverConfig, containers)
 		if err != nil {
 			return err
 		}
@@ -96,6 +102,7 @@ func (c *Component) Run(ctx context.Context) error {
 			t.Reset(c.args.RefreshInterval)
 		case a := <-c.argsUpdates:
 			c.args = a
+			c.joinTargets = indexJoinTargets(a.Join)
 			c.changed()
 		}
 	}
@@ -109,7 +116,7 @@ func (c *Component) Update(args component.Arguments) error {
 
 func (c *Component) changed() {
 	c.onStateChange(discovery.Exports{
-		Targets: join(c.processes, c.args.Join),
+		Targets: c.joinTargets.join(c.processes, c.args.JoinOnly),
 	})
 }
 

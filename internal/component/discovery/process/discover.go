@@ -80,7 +80,11 @@ func convertProcess(p process) discovery.Target {
 	return discovery.NewTargetFromMap(t)
 }
 
-func discover(l *slog.Logger, cfg *DiscoverConfig) ([]process, error) {
+// A nil container filter discovers all processes. An empty filter matches none.
+func discover(l *slog.Logger, procRoot string, cfg *DiscoverConfig, containers map[string]discovery.Target) ([]process, error) {
+	if containers != nil && len(containers) == 0 {
+		return nil, nil
+	}
 	pids, err := gopsutil.Pids()
 	if err != nil {
 		return nil, fmt.Errorf("failed to list pids: %w", err)
@@ -101,6 +105,22 @@ func discover(l *slog.Logger, cfg *DiscoverConfig) ([]process, error) {
 		var (
 			exe, cwd, commandline, containerID, cgroupPath, username, uid string
 		)
+		readCgroup := func() bool {
+			containerID, cgroupPath, err = getLinuxProcessCgroupInfo(path.Join(procRoot, spid, "cgroup"), cfg.ContainerID, cfg.CgroupPath)
+			if err != nil {
+				loge(pid, err)
+				return false
+			}
+			return true
+		}
+		if containers != nil {
+			if !readCgroup() {
+				continue
+			}
+			if _, ok := containers[containerID]; !ok {
+				continue
+			}
+		}
 		if cfg.Exe {
 			exe, err = p.Exe()
 			if err != nil {
@@ -138,12 +158,8 @@ func discover(l *slog.Logger, cfg *DiscoverConfig) ([]process, error) {
 				uid = strconv.Itoa(int(uids[0]))
 			}
 		}
-		if cfg.ContainerID || cfg.CgroupPath {
-			containerID, cgroupPath, err = getLinuxProcessCgroupInfo(spid, cfg.ContainerID, cfg.CgroupPath)
-			if err != nil {
-				loge(pid, err)
-				continue
-			}
+		if containers == nil && (cfg.ContainerID || cfg.CgroupPath) && !readCgroup() {
+			continue
 		}
 		res = append(res, process{
 			pid:         spid,
@@ -160,8 +176,8 @@ func discover(l *slog.Logger, cfg *DiscoverConfig) ([]process, error) {
 	return res, nil
 }
 
-func getLinuxProcessCgroupInfo(pid string, wantContainerID, wantCgroupPath bool) (containerID, cgroupPath string, err error) {
-	data, err := os.ReadFile(path.Join("/proc", pid, "cgroup"))
+func getLinuxProcessCgroupInfo(filename string, wantContainerID, wantCgroupPath bool) (containerID, cgroupPath string, err error) {
+	data, err := os.ReadFile(filename)
 	if err != nil {
 		return "", "", err
 	}

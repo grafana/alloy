@@ -2,39 +2,47 @@
 
 package process
 
-import (
-	"github.com/grafana/alloy/internal/component/discovery"
-)
+import "github.com/grafana/alloy/internal/component/discovery"
 
-func join(processes, containers []discovery.Target) []discovery.Target {
-	res := make([]discovery.Target, 0, len(processes)+len(containers))
+type joinTargets struct {
+	byID      map[string]discovery.Target
+	withoutID []discovery.Target
+}
 
-	cid2container := make(map[string]discovery.Target, len(containers))
-	for _, container := range containers {
-		cid := getContainerIDFromTarget(container)
-		if cid != "" {
-			cid2container[cid] = container
+func indexJoinTargets(targets []discovery.Target) joinTargets {
+	index := joinTargets{byID: make(map[string]discovery.Target, len(targets))}
+	for _, target := range targets {
+		if id := getContainerIDFromTarget(target); id != "" {
+			index.byID[id] = target
 		} else {
-			res = append(res, container)
+			index.withoutID = append(index.withoutID, target)
 		}
+	}
+	return index
+}
+
+func (index joinTargets) join(processes []discovery.Target, joinOnly bool) []discovery.Target {
+	var res []discovery.Target
+	if !joinOnly {
+		res = make([]discovery.Target, 0, len(processes)+len(index.byID)+len(index.withoutID))
+		res = append(res, index.withoutID...)
 	}
 	for _, p := range processes {
-		cid := getContainerIDFromTarget(p)
-		if cid == "" {
-			res = append(res, p)
-			continue
-		}
-		container, ok := cid2container[cid]
+		container, ok := index.byID[getContainerIDFromTarget(p)]
 		if !ok {
-			res = append(res, p)
+			if !joinOnly {
+				res = append(res, p)
+			}
 			continue
 		}
-		mergedBuilder := discovery.NewTargetBuilderFrom(p)
-		mergedBuilder.MergeWith(container)
-		res = append(res, mergedBuilder.Target())
+		merged := discovery.NewTargetBuilderFrom(p)
+		merged.MergeWith(container)
+		res = append(res, merged.Target())
 	}
-	for _, target := range cid2container {
-		res = append(res, target)
+	if !joinOnly {
+		for _, target := range index.byID {
+			res = append(res, target)
+		}
 	}
 	return res
 }

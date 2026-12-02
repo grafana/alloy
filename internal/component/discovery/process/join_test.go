@@ -117,11 +117,25 @@ func TestJoin(t *testing.T) {
 	}
 	for i, testdatum := range testdata {
 		t.Run(fmt.Sprintf("test %d", i), func(t *testing.T) {
-			res := join(testdatum.processes, testdatum.containers)
+			res := indexJoinTargets(testdatum.containers).join(testdatum.processes, false)
 			assert.Len(t, res, len(testdatum.res))
 			for _, re := range testdatum.res {
 				assert.Contains(t, res, re)
 			}
 		})
+	}
+}
+
+func TestJoinOnlyDropsCachedProcessesOutsideCurrentTargets(t *testing.T) {
+	cached := convertProcesses([]process{
+		{pid: "1", containerID: "previous"},
+		{pid: "2"},
+	})
+	for _, targets := range [][]discovery.Target{
+		nil,
+		{discovery.NewTargetFromMap(map[string]string{"pod": "pending"})},
+		{discovery.NewTargetFromMap(map[string]string{"__container_id__": "replacement"})},
+	} {
+		assert.Empty(t, indexJoinTargets(targets).join(cached, true))
 	}
 }

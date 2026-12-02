@@ -1,6 +1,7 @@
 package process
 
 import (
+	"errors"
 	"time"
 
 	"github.com/grafana/alloy/internal/component/discovery"
@@ -8,6 +9,7 @@ import (
 
 type Arguments struct {
 	Join            []discovery.Target `alloy:"join,attr,optional"`
+	JoinOnly        bool               `alloy:"join_only,attr,optional"`
 	RefreshInterval time.Duration      `alloy:"refresh_interval,attr,optional"`
 	DiscoverConfig  DiscoverConfig     `alloy:"discover_config,block,optional"`
 }
@@ -36,4 +38,12 @@ var DefaultConfig = Arguments{
 
 func (args *Arguments) SetToDefault() {
 	*args = DefaultConfig
+}
+
+// Validate implements syntax.Validator.
+func (args *Arguments) Validate() error {
+	if args.JoinOnly && !args.DiscoverConfig.ContainerID {
+		return errors.New("join_only requires discover_config.container_id")
+	}
+	return nil
 }
