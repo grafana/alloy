@@ -22,9 +22,11 @@ Each partition is a ring buffer on disk with its own size limit, age limit, and 
 An entry goes to the partition named by the value of its partition label, `__buffer_partition__` by default.
 `loki.buffer` removes the partition label before it stores the entry.
 
-`loki.buffer` never slows down the components that send to it.
-It reads its receiver continuously and queues up to 10,000 entries for writing to disk.
-When the queue is full, or when writing to disk fails, `loki.buffer` drops the entries and counts them in the `loki_buffer_dropped_entries_total` metric.
+`loki.buffer` queues up to 10,000 entries for writing to disk.
+When the queue is full, it waits for space by default, which slows down the components that send to it, like `loki.write` does.
+Set `block_on_overflow` to `false` to drop entries instead.
+When writing to disk fails, `loki.buffer` drops the entries.
+It counts dropped entries in the `loki_buffer_dropped_entries_total` metric.
 
 You can specify multiple `loki.buffer` components by giving them different labels.
 
@@ -46,7 +48,8 @@ You can use the following arguments with `loki.buffer`:
 
 | Name                | Type                 | Description                                                         | Default                  | Required |
 | ------------------- | -------------------- | ------------------------------------------------------------------- | ------------------------ | -------- |
-| `forward_to`        | `list(LogsReceiver)` | List of receivers to send replayed log entries to.                  |                          | yes      |
+| `forward_to`        | `list(LogsReceiver)` | List of receivers to send replayed and forwarded log entries to.    |                          | yes      |
+| `block_on_overflow` | `bool`               | Whether to wait for space instead of dropping entries when full.    | `true`                   | no       |
 | `partition_label`   | `string`             | Label whose value names the partition an entry is stored in.        | `"__buffer_partition__"` | no       |
 | `replay_max_bytes`  | `string`             | Maximum number of bytes to replay for one activation.               | `"256MiB"`               | no       |
 | `replay_rate_limit` | `string`             | Maximum number of bytes per second to replay across all partitions. | `"1MiB"`                 | no       |
@@ -96,7 +99,11 @@ If the same activation is active again later, `loki.buffer` replays it again wit
 From the handoff until the `until` time, `loki.buffer` sends entries that match the selector of an activation to the receivers in `forward_to` instead of storing them.
 It removes the partition label from those entries and leaves them otherwise unchanged, without the `__adaptive_logs_replayed__` structured metadata.
 Each entry that matches an activation is either replayed or forwarded, never both.
-`loki.buffer` queues up to 1,000 entries to forward and drops new ones while the queue is full, so a slow receiver doesn't slow down storing other entries.
+`loki.buffer` keeps up to 1,000 entries to forward in memory.
+When a receiver is slow, further entries wait on disk in the data directory, so a slow receiver doesn't slow down storing other entries.
+When Alloy stops, `loki.buffer` writes the entries that are still waiting to disk and forwards them after it starts again.
+Entries waiting on disk can use up to 256 MiB.
+While that space is full, `loki.buffer` stops taking new entries until the receivers catch up, or drops new entries to forward if `block_on_overflow` is `false`.
 Forwarded entries don't count towards `replay_max_bytes` or `replay_rate_limit`.
 
 `loki.buffer` replays activations one at a time.
@@ -147,26 +154,27 @@ The following fields are exported and can be referenced by other components:
 
 The following Prometheus metrics are exposed:
 
-| Name                                       | Type      | Description                                                                                 |
-| ------------------------------------------ | --------- | ------------------------------------------------------------------------------------------- |
-| `loki_buffer_bytes`                        | `gauge`   | Bytes a partition uses on disk.                                                             |
-| `loki_buffer_captured_bytes_total`         | `counter` | Bytes of log lines and structured metadata written to a partition.                          |
-| `loki_buffer_captured_entries_total`       | `counter` | Number of entries written to a partition.                                                   |
-| `loki_buffer_dropped_entries_total`        | `counter` | Number of entries that were neither stored nor forwarded, by `reason`.                      |
-| `loki_buffer_effective_retention_seconds`  | `gauge`   | Estimated time a partition keeps entries.                                                   |
-| `loki_buffer_flushed_bytes_total`          | `counter` | Bytes of log lines and structured metadata replayed from a partition.                       |
-| `loki_buffer_flushed_entries_total`        | `counter` | Number of entries replayed from a partition.                                                |
-| `loki_buffer_forwarded_bytes_total`        | `counter` | Bytes of log lines and structured metadata forwarded because they match an activation.      |
-| `loki_buffer_forwarded_entries_total`      | `counter` | Number of entries forwarded because they match an activation.                               |
-| `loki_buffer_replay_skipped_entries_total` | `counter` | Number of matching entries not replayed because an earlier replay already sent them.        |
+| Name                                        | Type      | Description                                                                            |
+| ------------------------------------------- | --------- | -------------------------------------------------------------------------------------- |
+| `loki_buffer_bytes`                         | `gauge`   | Bytes a partition uses on disk.                                                        |
+| `loki_buffer_captured_bytes_total`          | `counter` | Bytes of log lines and structured metadata written to a partition.                     |
+| `loki_buffer_captured_entries_total`        | `counter` | Number of entries written to a partition.                                              |
+| `loki_buffer_dropped_entries_total`         | `counter` | Number of entries that were neither stored nor forwarded, by `reason`.                 |
+| `loki_buffer_effective_retention_seconds`   | `gauge`   | Estimated time a partition keeps entries.                                              |
+| `loki_buffer_flushed_bytes_total`           | `counter` | Bytes of log lines and structured metadata replayed from a partition.                  |
+| `loki_buffer_flushed_entries_total`         | `counter` | Number of entries replayed from a partition.                                           |
+| `loki_buffer_forward_spooled_entries_total` | `counter` | Number of entries to forward that waited on disk.                                      |
+| `loki_buffer_forwarded_bytes_total`         | `counter` | Bytes of log lines and structured metadata forwarded because they match an activation. |
+| `loki_buffer_forwarded_entries_total`       | `counter` | Number of entries forwarded because they match an activation.                          |
+| `loki_buffer_replay_skipped_entries_total`  | `counter` | Number of matching entries not replayed because an earlier replay already sent them.   |
 
 The effective retention is the lower of `max_age` and `max_bytes` divided by the recent ingest rate of the partition.
 
 The `reason` label of `loki_buffer_dropped_entries_total` has one of the following values:
 
 - **`disk_full`:** The disk is full.
-- **`live_queue_full`:** The entry matches an activation and the queue of entries waiting to be forwarded is full.
-- **`queue_full`:** The queue of entries waiting to be written is full.
+- **`forward_spool_full`:** The entry matches an activation, the disk space for entries waiting to be forwarded is full, and `block_on_overflow` is `false`.
+- **`queue_full`:** The queue of entries waiting to be written is full and `block_on_overflow` is `false`.
 - **`unknown_partition`:** The entry has no partition label, or its value doesn't name a configured partition.
 - **`write_error`:** Writing the entry to disk failed for another reason.
 

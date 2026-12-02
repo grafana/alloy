@@ -44,7 +44,7 @@ const (
 	defaultQueueSize = 10_000
 
 	// liveQueueSize is how many entries matching a live activation can wait
-	// to be forwarded before new ones are dropped.
+	// in memory to be forwarded. Further entries wait in the spool on disk.
 	liveQueueSize = 1_000
 
 	partitionsDir = "partitions"
@@ -59,12 +59,21 @@ type Component struct {
 	receiver loki.LogsReceiver
 	queue    chan loki.Entry
 	live     chan liveEntry
+	spool    *spool
 	fanout   *loki.Fanout
 	store    *stateStore
 	limiter  *rate.Limiter
 
-	replayMaxBytes atomic.Int64
-	replaySignal   chan struct{}
+	replayMaxBytes  atomic.Int64
+	blockOnOverflow atomic.Bool
+	replaySignal    chan struct{}
+	spoolSignal     chan struct{}
+	// spoolFreed is signaled when the forwarder removes spool segments.
+	spoolFreed chan struct{}
+
+	// receiverLeftover is an entry runReceiver couldn't queue before it
+	// stopped. The writer stores or forwards it in its final drain.
+	receiverLeftover *loki.Entry
 
 	// view is what the capture path reads for every entry. Update replaces
 	// it as a whole.
@@ -132,8 +141,15 @@ func newComponent(o component.Options, args Arguments, queueSize int) (*Componen
 		return nil, err
 	}
 
+	if c.spool, err = openSpool(o.Logger, o.DataPath); err != nil {
+		return nil, err
+	}
+	c.spoolSignal = make(chan struct{}, 1)
+	c.spoolFreed = make(chan struct{}, 1)
+
 	if err := c.Update(args); err != nil {
 		c.closePartitions()
+		c.spool.close()
 		return nil, err
 	}
 
@@ -176,17 +192,25 @@ func (c *Component) Run(ctx context.Context) error {
 		defer c.mu.Unlock()
 		c.stopped = true
 		c.closePartitionsLocked()
+		c.spool.close()
 		if err := c.store.save(); err != nil {
 			c.opts.Logger.Warn("failed to save activation state", "err", err)
 		}
 	}()
 
 	var wg sync.WaitGroup
-	wg.Go(func() { c.runReceiver(ctx) })
-	wg.Go(func() { c.runWriter(ctx) })
+	receiverDone := make(chan struct{})
+	wg.Go(func() {
+		defer close(receiverDone)
+		c.runReceiver(ctx)
+	})
+	wg.Go(func() { c.runWriter(ctx, receiverDone) })
 	wg.Go(func() { c.runForwarder(ctx) })
 	wg.Go(func() { c.runReplay(ctx) })
 	wg.Wait()
+
+	// Keep entries that are still waiting to be forwarded for the next run.
+	c.spoolLive()
 	return nil
 }
 
@@ -284,6 +308,7 @@ func (c *Component) Update(args component.Arguments) error {
 	c.limiter.SetLimit(rate.Limit(newArgs.ReplayRateLimit))
 	c.limiter.SetBurst(int(newArgs.ReplayRateLimit))
 	c.replayMaxBytes.Store(int64(newArgs.ReplayMaxBytes))
+	c.blockOnOverflow.Store(newArgs.BlockOnOverflow)
 	c.fanout.UpdateChildren(newArgs.ForwardTo)
 
 	if added {

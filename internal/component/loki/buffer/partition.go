@@ -230,6 +230,16 @@ func (p *partition) evict(now time.Time) (int64, error) {
 	return total, nil
 }
 
+// truncate removes the segments below index before.
+func (p *partition) truncate(before int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errPartitionClosed
+	}
+	return p.wl.Truncate(before)
+}
+
 // close flushes and closes the partition. It's safe to call more than once.
 func (p *partition) close() error {
 	p.mu.Lock()

@@ -107,7 +107,7 @@ func TestBufferActivationCutover(t *testing.T) {
 	seen := make(map[string]int, total)
 	for _, e := range h.out.Entries() {
 		seen[e.Line]++
-		if slices.ContainsFunc(e.StructuredMetadata, func(l push.LabelAdapter) bool { return l.Name == ReplayedMetadataName }) {
+		if hasReplayMarker(e) {
 			replayed++
 		} else {
 			forwarded++
@@ -273,17 +273,23 @@ func sortedLines(entries []loki.Entry) []string {
 }
 
 // newTestComponent returns a component that isn't running, for testing the
-// capture and replay steps directly. Replays go to the returned receiver;
-// forwarded entries stay in the live queue.
+// capture, forward and replay steps directly. Replays and spooled entries go
+// to the returned receiver; forwarded entries stay in the live queue.
 func newTestComponent(t *testing.T, partitions ...*partition) (*Component, *lokitest.CollectingReceiver) {
 	t.Helper()
 	out := lokitest.NewCollectingReceiver()
 	t.Cleanup(out.Stop)
 
+	sp, err := openSpool(logging.NewSlogNop(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(sp.close)
+
 	c := &Component{
 		opts:         component.Options{ID: "loki.buffer.test", Logger: logging.NewSlogNop()},
 		metrics:      newMetrics(nil),
 		live:         make(chan liveEntry, liveQueueSize),
+		spool:        sp,
+		spoolSignal:  make(chan struct{}, 1),
 		fanout:       loki.NewFanout([]loki.LogsReceiver{out}),
 		store:        newStateStore(filepath.Join(t.TempDir(), stateFileName)),
 		limiter:      rate.NewLimiter(rate.Inf, int(units.GiB)),

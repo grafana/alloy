@@ -10,7 +10,7 @@ import (
 const (
 	reasonQueueFull        = "queue_full"
 	reasonUnknownPartition = "unknown_partition"
-	reasonLiveQueueFull    = "live_queue_full"
+	reasonSpoolFull        = "forward_spool_full"
 	reasonDiskFull         = "disk_full"
 	reasonWriteError       = "write_error"
 )
@@ -23,6 +23,7 @@ type metrics struct {
 	flushedBytes       *prometheus.CounterVec
 	forwardedEntries   *prometheus.CounterVec
 	forwardedBytes     *prometheus.CounterVec
+	spooledEntries     *prometheus.CounterVec
 	skippedEntries     *prometheus.CounterVec
 	bytes              *prometheus.GaugeVec
 	effectiveRetention *prometheus.GaugeVec
@@ -58,6 +59,10 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Name: "loki_buffer_forwarded_bytes_total",
 			Help: "Estimated bytes of entries that match a live activation and were sent to forward_to instead of stored.",
 		}, []string{"partition"}),
+		spooledEntries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "loki_buffer_forward_spooled_entries_total",
+			Help: "Number of entries to forward that waited on disk because the live queue was full or Alloy was stopping.",
+		}, []string{"partition"}),
 		skippedEntries: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_buffer_replay_skipped_entries_total",
 			Help: "Number of matching entries not replayed because an earlier activation already replayed them.",
@@ -80,6 +85,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		m.flushedBytes = util.MustRegisterOrGet(reg, m.flushedBytes).(*prometheus.CounterVec)
 		m.forwardedEntries = util.MustRegisterOrGet(reg, m.forwardedEntries).(*prometheus.CounterVec)
 		m.forwardedBytes = util.MustRegisterOrGet(reg, m.forwardedBytes).(*prometheus.CounterVec)
+		m.spooledEntries = util.MustRegisterOrGet(reg, m.spooledEntries).(*prometheus.CounterVec)
 		m.skippedEntries = util.MustRegisterOrGet(reg, m.skippedEntries).(*prometheus.CounterVec)
 		m.bytes = util.MustRegisterOrGet(reg, m.bytes).(*prometheus.GaugeVec)
 		m.effectiveRetention = util.MustRegisterOrGet(reg, m.effectiveRetention).(*prometheus.GaugeVec)
@@ -98,6 +104,7 @@ func (m *metrics) deletePartition(name string) {
 	m.flushedBytes.DeletePartialMatch(labels)
 	m.forwardedEntries.DeletePartialMatch(labels)
 	m.forwardedBytes.DeletePartialMatch(labels)
+	m.spooledEntries.DeletePartialMatch(labels)
 	m.skippedEntries.DeletePartialMatch(labels)
 	m.bytes.DeletePartialMatch(labels)
 	m.effectiveRetention.DeletePartialMatch(labels)

@@ -32,6 +32,7 @@ func TestArgumentsDecode(t *testing.T) {
 	require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
 
 	require.Equal(t, DefaultPartitionLabel, args.PartitionLabel)
+	require.True(t, args.BlockOnOverflow)
 	require.Equal(t, units.MiB, args.ReplayRateLimit)
 	require.Equal(t, []PartitionArguments{
 		{Name: "4f1c2e9a-7b3d-4c1e-9a2f-0d6b8e5c1a7f", MaxBytes: 8 * units.MiB, MaxAge: 30 * time.Minute, Lookback: 5 * time.Minute},

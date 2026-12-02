@@ -35,6 +35,7 @@ var partitionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 type Arguments struct {
 	ForwardTo       []loki.LogsReceiver   `alloy:"forward_to,attr"`
 	PartitionLabel  string                `alloy:"partition_label,attr,optional"`
+	BlockOnOverflow bool                  `alloy:"block_on_overflow,attr,optional"`
 	ReplayRateLimit units.Base2Bytes      `alloy:"replay_rate_limit,attr,optional"`
 	ReplayMaxBytes  units.Base2Bytes      `alloy:"replay_max_bytes,attr,optional"`
 	Partitions      []PartitionArguments  `alloy:"partition,block,optional"`
@@ -61,6 +62,7 @@ type ActivationArguments struct {
 // DefaultArguments holds the default settings for loki.buffer.
 var DefaultArguments = Arguments{
 	PartitionLabel:  DefaultPartitionLabel,
+	BlockOnOverflow: true,
 	ReplayRateLimit: units.MiB,
 	ReplayMaxBytes:  256 * units.MiB,
 }

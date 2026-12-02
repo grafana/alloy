@@ -1,7 +1,6 @@
 package buffer
 
 import (
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 )
@@ -35,8 +35,9 @@ func TestCapture(t *testing.T) {
 		liveQueueSize int
 		entries       []loki.Entry
 		wantStored    []stream
-		// wantForwarded holds one stream per forwarded entry.
+		// wantForwarded holds one stream per entry in the live queue.
 		wantForwarded []stream
+		wantSpooled   []stream
 		wantDropped   map[string]float64
 	}{
 		{
@@ -82,7 +83,7 @@ func TestCapture(t *testing.T) {
 			}},
 		},
 		{
-			name:          "drops entries to forward when the live queue is full",
+			name:          "spools entries to forward when the live queue is full",
 			live:          live(now.Add(time.Hour)),
 			liveQueueSize: 1,
 			entries: []loki.Entry{
@@ -93,7 +94,10 @@ func TestCapture(t *testing.T) {
 				labels:  model.LabelSet{"app": "a"},
 				entries: []push.Entry{{Timestamp: now, Line: "first"}},
 			}},
-			wantDropped: map[string]float64{reasonLiveQueueFull: 1},
+			wantSpooled: []stream{{
+				labels:  model.LabelSet{"app": "a", spoolPartitionLabel: "p"},
+				entries: []push.Entry{{Timestamp: now, Line: "second"}},
+			}},
 		},
 	}
 
@@ -120,6 +124,7 @@ func TestCapture(t *testing.T) {
 				forwarded = append(forwarded, stream{labels: le.entry.Labels, entries: []push.Entry{le.entry.Entry}})
 			}
 			require.Equal(t, tt.wantForwarded, forwarded)
+			require.Equal(t, tt.wantSpooled, readAll(t, c.spool.p))
 
 			for reason, want := range tt.wantDropped {
 				partition := "p"
@@ -132,59 +137,66 @@ func TestCapture(t *testing.T) {
 	}
 }
 
-func TestCaptureForwardingNeverBlocksWriter(t *testing.T) {
-	now := time.Now()
-	args := testArgs(testPartition("p"))
-	args.Activations = []ActivationArguments{testActivation(t, `{app="a"}`, now, now.Add(time.Hour))}
-	h := startHarness(t, t.TempDir(), args)
-	c := h.component(t)
-
-	// A paused receiver blocks the forwarder, so the live queue fills up.
-	h.out.Pause()
-	for i := range liveQueueSize + 100 {
-		h.send(t, testLogEntry("p", "a", now, fmt.Sprintf("live %d", i)))
-	}
-	h.send(t, testLogEntry("p", "b", now, "stored"))
-
-	// The writer still stores entries that don't match.
-	h.waitCaptured(t, "p", 1)
-	require.Positive(t, testutil.ToFloat64(c.metrics.droppedEntries.WithLabelValues("p", reasonLiveQueueFull)))
-
-	h.out.Resume()
-	require.Eventually(t, func() bool {
-		forwarded := testutil.ToFloat64(c.metrics.forwardedEntries.WithLabelValues("p"))
-		dropped := testutil.ToFloat64(c.metrics.droppedEntries.WithLabelValues("p", reasonLiveQueueFull))
-		return forwarded+dropped == liveQueueSize+100
-	}, waitTimeout, 10*time.Millisecond)
-	for _, e := range h.out.Entries() {
-		require.NotContains(t, e.Labels, model.LabelName(DefaultPartitionLabel))
-	}
-}
-
-func TestCaptureNeverBlocksSender(t *testing.T) {
-	h := startHarness(t, t.TempDir(), testArgs(testPartition("p")))
-	c := h.component(t)
-
-	// Holding the partition lock stalls the writer on its first flush, so the
-	// queue fills up. The cleanup unlocks it before the harness stops.
-	p := c.view.Load().partitions["p"]
-	p.mu.Lock()
-	var once sync.Once
-	unlock := func() { once.Do(p.mu.Unlock) }
-	t.Cleanup(unlock)
-
-	total := defaultQueueSize + 5_000
-	line := string(make([]byte, 1024))
-	for range total {
-		h.send(t, testLogEntry("p", "a", time.Now(), line))
+func TestCaptureQueueOverflow(t *testing.T) {
+	tests := []struct {
+		name  string
+		block bool
+	}{
+		{name: "waits for space when block_on_overflow is set", block: true},
+		{name: "drops entries when block_on_overflow isn't set", block: false},
 	}
 
-	dropped := testutil.ToFloat64(c.metrics.droppedEntries.WithLabelValues("", reasonQueueFull))
-	require.Positive(t, dropped)
-	unlock()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := testArgs(testPartition("p"))
+			args.BlockOnOverflow = tt.block
+			h := startHarness(t, t.TempDir(), args)
+			c := h.component(t)
+			recv := h.ctrl.Exports().(Exports).Receiver
 
-	// Every entry was either written or counted as dropped.
-	h.waitCaptured(t, "p", total-int(dropped))
+			// Holding the partition lock stalls the writer on its first
+			// flush, so the queue fills up. The cleanup unlocks it before the
+			// harness stops.
+			p := c.view.Load().partitions["p"]
+			p.mu.Lock()
+			var once sync.Once
+			unlock := func() { once.Do(p.mu.Unlock) }
+			t.Cleanup(unlock)
+
+			total := defaultQueueSize + 5_000
+			line := string(make([]byte, 1024))
+			var sent atomic.Int64
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for range total {
+					select {
+					case recv.Chan() <- testLogEntry("p", "a", time.Now(), line):
+						sent.Inc()
+					case <-t.Context().Done():
+						return
+					}
+				}
+			}()
+
+			if tt.block {
+				require.Never(t, func() bool { return sent.Load() == int64(total) }, 500*time.Millisecond, 10*time.Millisecond)
+				unlock()
+				waitClosed(t, done)
+				h.waitCaptured(t, "p", total)
+				require.Zero(t, testutil.ToFloat64(c.metrics.droppedEntries.WithLabelValues("", reasonQueueFull)))
+				return
+			}
+
+			// Sending doesn't block, and every entry is either written or
+			// counted as dropped.
+			waitClosed(t, done)
+			dropped := testutil.ToFloat64(c.metrics.droppedEntries.WithLabelValues("", reasonQueueFull))
+			require.Positive(t, dropped)
+			unlock()
+			h.waitCaptured(t, "p", total-int(dropped))
+		})
+	}
 }
 
 func TestEffectiveRetention(t *testing.T) {
