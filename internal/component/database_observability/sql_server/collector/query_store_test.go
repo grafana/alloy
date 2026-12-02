@@ -76,12 +76,14 @@ func TestCheckQueryStoreState(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name: "general purpose read-only database without a geo link is skipped",
+			name: "general purpose read-only database without a geo link is read from the plan cache",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "GeneralPurpose", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 0)
 			},
+			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			wantOK: true,
 		},
 		{
 			name: "business critical read replica without a geo link is read as the secondary role",
@@ -94,19 +96,23 @@ func TestCheckQueryStoreState(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name: "premium geo-secondary is skipped",
+			name: "premium geo-secondary is read from the plan cache",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Premium", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 1)
 			},
+			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			wantOK: true,
 		},
 		{
-			name: "read-only database on an unknown tier is skipped",
+			name: "read-only database on an unknown tier is read from the plan cache",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "DataWarehouse", "READ_ONLY")
 			},
+			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			wantOK: true,
 		},
 		{
 			name: "hyperscale high-availability replica of the primary is read as the secondary role",
@@ -129,35 +135,43 @@ func TestCheckQueryStoreState(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name: "hyperscale high-availability replica of a geo-secondary is skipped",
+			name: "hyperscale high-availability replica of a geo-secondary is read from the plan cache",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Hyperscale", "READ_ONLY")
 				mockHyperscaleReplicaRole(mock, 1, 2)
 			},
+			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			wantOK: true,
 		},
 		{
-			name: "hyperscale named replica is skipped",
+			name: "hyperscale named replica is read from the plan cache",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Hyperscale", "READ_ONLY")
 				mockHyperscaleReplicaRole(mock, 3, nil)
 			},
+			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			wantOK: true,
 		},
 		{
-			name: "hyperscale replica without a local replica row is skipped",
+			name: "hyperscale replica without a local replica row is read from the plan cache",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Hyperscale", "READ_ONLY")
 				mock.ExpectQuery(selectHyperscaleReplicaRole).WillReturnRows(sqlmock.NewRows([]string{"", ""}))
 			},
+			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			wantOK: true,
 		},
 		{
-			name: "secondary outside azure sql database is skipped",
+			name: "secondary outside azure sql database is read from the plan cache",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
 				mockReplicaProperties(mock, 3, "READ_ONLY")
 			},
+			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			wantOK: true,
 		},
 		{
 			name: "secondary state on a writable database is skipped",
@@ -174,8 +188,18 @@ func TestCheckQueryStoreState(t *testing.T) {
 			},
 		},
 		{
-			name:   "read-only Query Store is skipped",
-			expect: func(mock sqlmock.Sqlmock) { mockSelectQueryStoreState(mock, "READ_ONLY") },
+			name: "read-only Query Store on a secondary replica is read from the plan cache",
+			expect: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithReason(mock, "READ_ONLY", queryStoreReadonlyReasonSecondary)
+			},
+			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			wantOK: true,
+		},
+		{
+			name: "read-only Query Store for another reason is skipped",
+			expect: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithReason(mock, "READ_ONLY", 65536)
+			},
 		},
 	}
 
