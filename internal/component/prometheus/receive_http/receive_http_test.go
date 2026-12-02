@@ -978,6 +978,7 @@ func testAppendableWithMetadata(actualSamples chan testSample, actualMetadata ch
 		_, st int64,
 		next storage.Appender,
 	) (storage.SeriesRef, error) {
+
 		actualSamples <- testSample{ts: st, val: 0, l: l}
 		return ref, nil
 	}
