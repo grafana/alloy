@@ -21,6 +21,15 @@ func indexJoinTargets(targets []discovery.Target) joinTargets {
 	return index
 }
 
+func (index joinTargets) hasNewIDs(previous joinTargets) bool {
+	for id := range index.byID {
+		if _, ok := previous.byID[id]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (index joinTargets) join(processes []discovery.Target, joinOnly bool) []discovery.Target {
 	var res []discovery.Target
 	if !joinOnly {

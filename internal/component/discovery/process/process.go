@@ -38,6 +38,7 @@ func New(opts component.Options, args Arguments) (*Component, error) {
 
 	c := &Component{
 		opts:               opts,
+		procRoot:           "/proc",
 		onStateChange:      opts.OnStateChange,
 		argsUpdates:        make(chan Arguments),
 		args:               args,
@@ -50,6 +51,7 @@ func New(opts component.Options, args Arguments) (*Component, error) {
 
 type Component struct {
 	opts          component.Options
+	procRoot      string
 	onStateChange func(e component.Exports)
 	processes     []discovery.Target
 	argsUpdates   chan Arguments
@@ -68,7 +70,7 @@ func (c *Component) Run(ctx context.Context) error {
 		if c.args.JoinOnly {
 			containers = c.joinTargets.byID
 		}
-		processes, err := discover(c.opts.Logger, "/proc", &c.args.DiscoverConfig, containers)
+		processes, err := discover(c.opts.Logger, c.procRoot, &c.args.DiscoverConfig, containers)
 		if err != nil {
 			return err
 		}
@@ -96,15 +98,21 @@ func (c *Component) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
-			if err := doDiscover(); err != nil {
-				return err
-			}
-			t.Reset(c.args.RefreshInterval)
 		case a := <-c.argsUpdates:
-			c.args = a
-			c.joinTargets = indexJoinTargets(a.Join)
-			c.changed()
+			targets := indexJoinTargets(a.Join)
+			rescan := a.JoinOnly != c.args.JoinOnly ||
+				(a.JoinOnly && (a.DiscoverConfig != c.args.DiscoverConfig || targets.hasNewIDs(c.joinTargets)))
+			c.args, c.joinTargets = a, targets
+			if !rescan {
+				c.changed()
+				continue
+			}
 		}
+
+		if err := doDiscover(); err != nil {
+			return err
+		}
+		t.Reset(c.args.RefreshInterval)
 	}
 }
 

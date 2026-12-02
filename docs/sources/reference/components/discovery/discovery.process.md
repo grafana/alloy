@@ -33,7 +33,7 @@ You can use the following arguments with `discovery.process`:
 | Name               | Type                | Description                                                                              | Default | Required |
 | ------------------ | ------------------- | ---------------------------------------------------------------------------------------- | ------- | -------- |
 | `join`             | `list(map(string))` | Join external targets to discovered processes targets based on `__container_id__` label. |         | no       |
-| `join_only`        | `bool`              | Discover only processes that match a container in `join`.                                 | `false` | no       |
+| `join_only`        | `bool`              | Discover only processes that match a container in `join`.                                | `false` | no       |
 | `refresh_interval` | `duration`          | How often to sync targets.                                                               | `"60s"` | no       |
 
 ### Targets joining
@@ -104,6 +104,7 @@ The four targets are updated as follows:
 Set `join_only = true` to export only merged process targets.
 In the example above, only the first target is exported.
 Each refresh reads process cgroups to match container IDs before it reads executable paths or other process metadata.
+Adding a container ID to `join` triggers a process scan. Removing an ID updates the exported targets immediately.
 If `join` is empty or contains no recognized container IDs, the component exports no targets.
 This mode requires `discover_config.container_id = true`, the default.
 
