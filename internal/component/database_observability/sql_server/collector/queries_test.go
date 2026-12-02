@@ -19,6 +19,7 @@ func TestQueryMarkers(t *testing.T) {
 		"metrics excluding clouddb internal": selectQueryMetricsExcludingCloudDBInternal,
 		"role metrics":                       selectRoleQueryMetrics,
 		"role metrics excluding clouddb internal": selectRoleQueryMetricsExcludingCloudDBInternal,
+		"plan cache metrics":                      selectPlanCacheQueryMetrics,
 		"query store state":                       selectQueryStoreState,
 		"replica properties":                      selectDatabaseReplicaProperties,
 		"geo secondary links":                     selectGeoSecondaryLinks,
@@ -57,7 +58,9 @@ func TestQueryBuilderMarkers(t *testing.T) {
 		for _, hashes := range [][]string{{testHash}, {testHash, "aabbccddeeff0011"}} {
 			for name, build := range map[string]func() (string, []any, error){
 				"details":                         func() (string, []any, error) { return buildQueryTextStatement(hashes, exclude) },
+				"plan cache details":              func() (string, []any, error) { return buildPlanCacheQueryTextStatement(hashes, exclude) },
 				"plans":                           func() (string, []any, error) { return buildExplainPlansStatement(hashes, exclude) },
+				"plan cache plans":                func() (string, []any, error) { return buildPlanCacheExplainPlansStatement(hashes, exclude) },
 				"samples without user exclusions": func() (string, []any, error) { return buildQuerySamplesStatement(hashes, nil, nil, exclude) },
 				"samples with user exclusions": func() (string, []any, error) {
 					return buildQuerySamplesStatement(hashes, []string{"db-o11y", "quote's login"}, nil, exclude)
