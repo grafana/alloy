@@ -119,7 +119,7 @@ require (
 	github.com/ncabatoff/process-exporter v0.8.7
 	github.com/oklog/run v1.2.0
 	github.com/olekukonko/tablewriter v0.0.5
-	github.com/oliver006/redis_exporter v1.86.0
+	github.com/oliver006/redis_exporter v1.99.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/connector/countconnector v0.164.1
 	github.com/open-telemetry/opentelemetry-collector-contrib/connector/exceptionsconnector v0.164.1
 	github.com/open-telemetry/opentelemetry-collector-contrib/connector/servicegraphconnector v0.164.1
