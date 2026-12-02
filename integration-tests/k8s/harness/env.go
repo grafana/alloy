@@ -14,7 +14,16 @@ const (
 	KubeconfigEnv     = "ALLOY_TESTS_KUBECONFIG"
 	KindClusterEnv    = "ALLOY_TESTS_KIND_CLUSTER"
 	AlloyImageEnv     = "ALLOY_TESTS_IMAGE"
+	ReuseClusterEnv   = "ALLOY_TESTS_REUSE_CLUSTER"
 )
+
+// ReuseCluster reports whether the runner was started with --reuse-cluster. The
+// runner then keeps the cluster after the run, and the harness keeps what the
+// tests installed in it, so the result works as a local environment. A test
+// can also use it to skip a step that would remove what it built.
+func ReuseCluster() bool {
+	return os.Getenv(ReuseClusterEnv) == "1"
+}
 
 // KindClusterName returns the runner's kind cluster name (or "" if unset).
 func KindClusterName() string {

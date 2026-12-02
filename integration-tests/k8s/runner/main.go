@@ -40,6 +40,7 @@ type config struct {
 	packages        []string
 	interactive     bool
 	testTags        string
+	testTimeout     string
 }
 
 func main() {
@@ -75,7 +76,8 @@ func main() {
 
 	defer func() {
 		if cfg.reuseCluster {
-			util.Logf("reuse mode enabled; keeping cluster %s", clusterName)
+			util.Logf("reuse mode enabled; keeping cluster %s, and what the tests installed in it", clusterName)
+			util.Logf("use it with KUBECONFIG=%s; remove a test's namespace with `kubectl delete namespace <name>`, or everything with `kind delete cluster --name %s`", cfg.kubeconfig, clusterName)
 			return
 		}
 		_ = util.Step("delete kind cluster (post-test)", func() error {
@@ -118,7 +120,7 @@ func parseFlags() (config, error) {
 	fs.SetOutput(os.Stdout)
 
 	var pkgFlag string
-	fs.BoolVar(&cfg.reuseCluster, "reuse-cluster", false, "Reuse the existing kind cluster and keep it after the run. The runner does NOT clean leftover namespaces, so a flaky previous run can fail with AlreadyExists; rerun without this flag to recreate the cluster from scratch")
+	fs.BoolVar(&cfg.reuseCluster, "reuse-cluster", false, "Reuse the existing kind cluster and keep it after the run, together with what the tests installed in it (namespaces, Helm releases, workloads), so it works as a local environment. The runner does NOT clean leftover namespaces, so a previous run can make a later one fail with AlreadyExists; rerun without this flag to recreate the cluster from scratch")
 	fs.BoolVar(&cfg.skipImageBuilds, "skip-image-builds", false, "Skip building local docker images (alloy, prom-gen, otel-gen); they must already exist in the local docker daemon. CI uses this after restoring images built in a separate job")
 	fs.StringVar(&cfg.shard, "shard", "", "Split test packages across shards (e.g., 0/2)")
 	fs.StringVar(&pkgFlag, "package", "", "Restrict tests to one package path or pattern (default: "+defaultTestPackages+")")
@@ -126,6 +128,7 @@ func parseFlags() (config, error) {
 	fs.BoolVar(&cfg.distroless, "distroless", true, "Use the distroless Alloy image; adds the "+distrolessTagSuffix+" suffix to the --alloy-image tag")
 	fs.BoolVar(&cfg.interactive, "interactive", false, "Pick run options (reuse-cluster, skip-image-builds, shard/packages) via an interactive menu before running")
 	fs.StringVar(&cfg.testTags, "test-tags", "", "Build tags (space- or comma-separated) forwarded to `go test -tags=...`. Empty means no -tags flag is passed")
+	fs.StringVar(&cfg.testTimeout, "test-timeout", "30m", "Timeout of `go test`, as a duration. Raise it for a long CAPTURE_SOAK recording")
 	fs.Usage = func() {
 		fmt.Println("Usage: go run ./integration-tests/k8s/runner [flags]")
 		fmt.Println()
@@ -248,6 +251,11 @@ func configureEnvVariables(cfg config) error {
 	if err := os.Setenv(harness.KubeconfigEnv, cfg.kubeconfig); err != nil {
 		return err
 	}
+	if cfg.reuseCluster {
+		if err := os.Setenv(harness.ReuseClusterEnv, "1"); err != nil {
+			return err
+		}
+	}
 	if err := os.Setenv(harness.AlloyImageEnv, cfg.alloyImage); err != nil {
 		return err
 	}
@@ -290,7 +298,7 @@ func runGoTests(cfg config) error {
 	if len(patterns) == 0 {
 		patterns = []string{defaultTestPackages}
 	}
-	args := []string{"test", "-v", "-count=1", "-timeout", "30m"}
+	args := []string{"test", "-v", "-count=1", "-timeout", cfg.testTimeout}
 	if tags := normalizeTestTags(cfg.testTags); tags != "" {
 		args = append(args, "-tags="+tags)
 	}

@@ -86,3 +86,25 @@ make integration-test-k8s RUN_ARGS='--skip-image-builds'
 # does. Use the regular image instead.
 make integration-test-k8s RUN_ARGS='--distroless=false'
 ```
+
+## Using the tests as a local environment
+
+With `--reuse-cluster`, the runner keeps the kind cluster after the run, and the
+harness keeps what the tests installed in it: namespaces, Helm releases, and
+workloads. A test that passes leaves a working environment you can explore.
+
+```sh
+make integration-test-k8s RUN_ARGS="--package ./integration-tests/k8s/tests/helm-capture --skip-image-builds --reuse-cluster"
+export KUBECONFIG=$PWD/integration-tests/k8s/.kube/kubeconfig
+```
+
+Keep in mind:
+
+- Nothing is cleaned up for you. Remove a test's namespace with
+  `kubectl delete namespace <name>`, or everything with
+  `kind delete cluster --name alloy-k8s-integration`.
+- A later run can find what an earlier one left, and fail with `AlreadyExists`.
+  The tests install with `apply` and `helm upgrade --install` where they can,
+  but only some tests are known to run twice.
+- A test that has a step to remove what it built can check
+  `harness.ReuseCluster()`, and skip that step, as `helm-capture` does.
