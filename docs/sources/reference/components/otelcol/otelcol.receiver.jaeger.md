@@ -174,18 +174,18 @@ If the `thrift_http` block isn't specified, an HTTP server isn't started.
 
 The following arguments are supported:
 
-| Name                     | Type                       | Description                                                                  | Default                                                    | Required |
-|--------------------------|----------------------------|------------------------------------------------------------------------------|------------------------------------------------------------|----------|
-| `auth`                   | `capsule(otelcol.Handler)` | Handler from an `otelcol.auth` component to use for authenticating requests. |                                                            | no       |
-| `compression_algorithms` | `list(string)`             | A list of compression algorithms the server can accept.                      | `["", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"]` | no       |
-| `endpoint`               | `string`                   | `host:port` to listen for traffic on.                                        | `"0.0.0.0:14268"`                                          | no       |
-| `idle_timeout`           | `duration`                 | Maximum idle time before closing a keep-alive connection.                    | `"1m"`                                                     | no       |
-| `include_metadata`       | `boolean`                  | Propagate incoming connection metadata to downstream consumers.              |                                                            | no       |
+| Name                     | Type                       | Description                                                                                    | Default                                                    | Required |
+|--------------------------|----------------------------|------------------------------------------------------------------------------------------------|------------------------------------------------------------|----------|
+| `auth`                   | `capsule(otelcol.Handler)` | Handler from an `otelcol.auth` component to use for authenticating requests.                   |                                                            | no       |
+| `compression_algorithms` | `list(string)`             | A list of compression algorithms the server can accept.                                        | `["", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"]` | no       |
+| `endpoint`               | `string`                   | `host:port` to listen for traffic on.                                                          | `"0.0.0.0:14268"`                                          | no       |
+| `idle_timeout`           | `duration`                 | Maximum idle time before closing a keep-alive connection.                                      | `"1m"`                                                     | no       |
+| `include_metadata`       | `boolean`                  | Propagate incoming connection metadata to downstream consumers.                                |                                                            | no       |
 | `keep_alives_enabled`    | `boolean`                  | Deprecated. HTTP keep-alives are always enabled, and setting this to `false` returns an error. | `true`                                                     | no       |
-| `max_request_body_size`  | `string`                   | Maximum request body size the server allows.                                 | `"20MiB"`                                                  | no       |
-| `read_header_timeout`    | `duration`                 | Maximum time allowed to read request headers.                                | `"1m"`                                                     | no       |
-| `read_timeout`           | `duration`                 | Maximum time allowed to read an HTTP request, including the body.            | `""`                                                       | no       |
-| `write_timeout`          | `duration`                 | Maximum time allowed to write an HTTP response.                              | `"30s"`                                                    | no       |
+| `max_request_body_size`  | `string`                   | Maximum request body size the server allows.                                                   | `"20MiB"`                                                  | no       |
+| `read_header_timeout`    | `duration`                 | Maximum time allowed to read request headers.                                                  | `"1m"`                                                     | no       |
+| `read_timeout`           | `duration`                 | Maximum time allowed to read an HTTP request, including the body.                              | `""`                                                       | no       |
+| `write_timeout`          | `duration`                 | Maximum time allowed to write an HTTP response.                                                | `"30s"`                                                    | no       |
 
 ### `keepalive` http
 

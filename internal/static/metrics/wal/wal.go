@@ -679,12 +679,15 @@ func (w *Storage) Truncate(mint int64) error {
 
 	w.metrics.checkpointCreationTotal.Inc()
 
-	// Pass false to disable Prometheus start-timestamp (ST) native storage, an
-	// experimental, off-by-default upstream feature. TODO: expose it as config,
-	// matching how upstream documents the feature flag:
+	// Start-timestamp (ST) native storage is an experimental, off-by-default
+	// upstream feature. TODO: expose it as config, matching how upstream
+	// documents the feature flag:
 	// https://prometheus.io/docs/prometheus/latest/feature_flags/#start-timestamp-st-native-storage
-	// The last false skips writing a min valid time record, which Alloy does not read.
-	if _, err = wlog.Checkpoint(w.logger, w.wal, first, last, keep, mint, false, false); err != nil {
+	const enableSTStorage = false
+	// Alloy does not read the min valid time record, so skip writing it.
+	const writeMinValidTime = false
+
+	if _, err = wlog.Checkpoint(w.logger, w.wal, first, last, keep, mint, enableSTStorage, writeMinValidTime); err != nil {
 		w.metrics.checkpointCreationFail.Inc()
 		var cerr *wlog.CorruptionErr
 		if errors.As(err, &cerr) {
