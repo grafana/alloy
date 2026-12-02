@@ -16,6 +16,8 @@ import (
 	"github.com/grafana/alloy/internal/component/common/loki/lokitest"
 	"github.com/grafana/alloy/internal/component/loki/secretfilter/testhelper"
 	"github.com/grafana/alloy/internal/runtime/logging"
+	"github.com/grafana/alloy/internal/service/livedebugging"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
 	"github.com/grafana/loki/pkg/push"
@@ -27,6 +29,95 @@ import (
 	"github.com/zricethezav/gitleaks/v8/detect"
 	"github.com/zricethezav/gitleaks/v8/report"
 )
+
+func TestComponent(t *testing.T) {
+	lokitest.TestV2(t, func(t *testing.T, env lokitest.Env) {
+		t.Run("stopped component returns ErrConsumerStopped", func(t *testing.T) {
+			ctrl, stop := env.Run(t, "loki.secretfilter", Arguments{})
+			consumer := ctrl.Exports().(Exports).Receiver.(loki.Consumer)
+			stop()
+
+			batch := loki.NewBatch()
+			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "after stop"})
+
+			require.ErrorIs(t, consumer.Consume(t.Context(), batch), loki.ErrConsumerStopped)
+
+		})
+
+		t.Run("failed New returns a receiver that reports ErrConsumerStopped", func(t *testing.T) {
+			var exports Exports
+			_, err := New(component.Options{
+				Logger:        logging.NewSlogNop(),
+				OnStateChange: func(e component.Exports) { exports = e.(Exports) },
+				GetServiceData: func(name string) (any, error) {
+					switch name {
+					case livedebugging.ServiceName:
+						return livedebugging.NewLiveDebugging(), nil
+					case lokipipelinev2.ServiceName:
+						return lokipipelinev2.New(lokipipelinev2.Options{PipelineV2: true}).Data(), nil
+					default:
+						return nil, fmt.Errorf("service not found %s", name)
+					}
+				},
+			}, Arguments{
+				GitleaksConfig: filepath.Join(t.TempDir(), "nonexistent.gitleaks.toml"),
+			})
+			require.Error(t, err)
+
+			// The runtime keeps the exports of a failed component, so dependents can still call it.
+			batch := loki.NewBatch()
+			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "after failed new"})
+
+			require.ErrorIs(t, exports.Receiver.(loki.Consumer).Consume(t.Context(), batch), loki.ErrConsumerStopped)
+		})
+
+		t.Run("batch with all entries dropped is not forwarded", func(t *testing.T) {
+			recv := env.NewReceiver(t)
+			ctrl, _ := env.Run(t, "loki.secretfilter", Arguments{
+				ForwardTo:         []loki.LogsReceiver{recv},
+				Rate:              1,
+				ProcessingTimeout: 10 * time.Millisecond,
+				DropOnTimeout:     true,
+			})
+
+			inner, err := ctrl.GetComponent()
+			require.NoError(t, err)
+			c := inner.(*Component)
+
+			c.mut.Lock()
+			//nolint:staticcheck // DetectContext still requires detect.Fragment in gitleaks v8
+			c.detector = detectorFunc(func(ctx context.Context, _ detect.Fragment) []report.Finding {
+				<-ctx.Done()
+				return nil
+			})
+			c.mut.Unlock()
+
+			batch := loki.NewBatch()
+			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "dropped 1"})
+			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "dropped 2"})
+
+			require.NoError(t, ctrl.Exports().(Exports).Receiver.(loki.Consumer).Consume(t.Context(), batch))
+			require.Equal(t, 0, recv.ConsumeCalls())
+		})
+
+		t.Run("cancelled ctx returns context error", func(t *testing.T) {
+			recv := env.NewReceiver(t)
+			ctrl, _ := env.Run(t, "loki.secretfilter", Arguments{
+				ForwardTo: []loki.LogsReceiver{recv},
+				Rate:      1,
+			})
+
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			batch := loki.NewBatch()
+			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "cancelled"})
+
+			require.ErrorIs(t, ctrl.Exports().(Exports).Receiver.(loki.Consumer).Consume(ctx, batch), context.Canceled)
+			require.Equal(t, 0, recv.ConsumeCalls())
+		})
+	})
+}
 
 //nolint:staticcheck // DetectContext still requires detect.Fragment in gitleaks v8
 type detectorFunc func(context.Context, detect.Fragment) []report.Finding
