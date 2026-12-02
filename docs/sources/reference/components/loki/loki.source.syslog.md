@@ -19,7 +19,7 @@ For a detailed example, refer to the [Syslog via rsyslog and Alloy][syslog-scena
 [syslog-scenario]: https://github.com/grafana/alloy-scenarios/tree/main/syslog
 
 {{< admonition type="note" >}}
-If your messages don't conform to either RFC5424 or RFC3164, for example CEF logs, you can use the `raw` syslog format with the [`loki.process`](../loki.process.md) component to parse non-standard content.
+If your messages don't conform to either RFC5424 or RFC3164, for example CEF logs, you can use the `raw` syslog format with the [`loki.process`](../loki.process/) component to parse non-standard content.
 
 If you receive RFC3164 messages from Cisco IOS devices that include non-standard Cisco extensions, use `syslog_format = "rfc3164"` with the [`rfc3164_cisco_components`](#rfc3164_cisco_components) block.
 

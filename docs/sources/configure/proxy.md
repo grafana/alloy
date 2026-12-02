@@ -78,7 +78,7 @@ To avoid these issues, configure your load balancer with sticky sessions, consis
 In the pull-from-edge pattern, proxy {{< param "PRODUCT_NAME" >}} instances scrape targets directly, using sharding such as `hashmod` to distribute targets across instances.
 
 This pattern works for metrics because Prometheus-style scraping supports deterministic target sharding.
-For more information on distributing scrape load, refer to [Distribute Prometheus metrics scrape load](../clustering/distribute-prometheus-scrape-load/).
+For more information on distributing scrape load, refer to [Distribute Prometheus metrics scrape load](../clustering/distribute-workload/).
 
 {{< admonition type="note" >}}
 The pull model doesn't apply to logs.
@@ -321,5 +321,5 @@ Avoid adding a proxy layer if you don't need centralized control, already use a 
 ## Next steps
 
 - [Configure clustering](../clustering/) to distribute workload across {{< param "PRODUCT_NAME" >}} instances.
-- [Distribute Prometheus metrics scrape load](../clustering/distribute-prometheus-scrape-load/) using clustering and auto-distribution.
+- [Distribute Prometheus metrics scrape load](../clustering/distribute-workload/) using clustering and auto-distribution.
 - [Deploy {{< param "PRODUCT_NAME" >}}](../../set-up/deploy/) to learn about other deployment topologies.
