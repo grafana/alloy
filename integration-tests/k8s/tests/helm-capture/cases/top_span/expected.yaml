@@ -1,0 +1,4 @@
+- service_name: checkout
+  span_name: lets-go
+  seen: true
+  has_duration: true

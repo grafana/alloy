@@ -108,3 +108,17 @@ Keep in mind:
   but only some tests are known to run twice.
 - A test that has a step to remove what it built can check
   `harness.ReuseCluster()`, and skip that step, as `helm-capture` does.
+
+### A long recording for `helm-capture`
+
+The test sends a steady baseline from three services with telemetrygen, and runs a few
+small hard cases (traces that fail, a trace of 2000 spans). To fill a capture session with
+a longer recording for a demo, with phases (errors, long traces, heavy traces, floods, one
+huge trace), set `CAPTURE_SOAK` to its length and raise the test timeout:
+
+```sh
+CAPTURE_SOAK=25m make integration-test-k8s RUN_ARGS="--package ./integration-tests/k8s/tests/helm-capture --skip-image-builds --reuse-cluster --test-timeout 45m"
+```
+
+The test logs each phase with its time. The session stays afterwards, so you can open
+its dashboard with `kubectl --namespace test-helm-capture port-forward svc/alloy-test-helm-capture-capture 3000:3000 8000:8000`.

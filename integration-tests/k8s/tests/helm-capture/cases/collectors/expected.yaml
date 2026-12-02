@@ -1,0 +1,6 @@
+# Three production collectors run, and each has its own tap. Only some of them
+# get the traffic, because a sender keeps its connection to one pod.
+- collectors: 3
+  seen: true
+  kept: true
+  bytes: true

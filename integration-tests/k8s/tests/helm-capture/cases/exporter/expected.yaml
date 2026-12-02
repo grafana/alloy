@@ -1,0 +1,3 @@
+# The taps send straight to DuckDB's OTLP receiver, with the stock exporter.
+- sent: true
+  failed: 0

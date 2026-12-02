@@ -1,0 +1,31 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  # Turns capture on: a tap is added to every traces pipeline, and it sends a
+  # copy only while the session file exists. The file comes from a ConfigMap that
+  # the pod mounts, so a session starts, ends and changes with no reload.
+  tap:
+    session: /etc/tap/session.yaml
+    reload_interval: 5s
+    # The traces a session hasn't sent yet are kept on disk, with the stock
+    # file_storage extension, so a restart doesn't lose them.
+    queue_directory: /tmp/tap-queue
+
+# The production collector: it receives OTLP and throws the traces away. A
+# capture session records a copy of them through the tap, which the extension
+# above turns on. The pipelines don't change.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  nop:
+
+service:
+  extensions: [health_check, tap]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [nop]
