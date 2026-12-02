@@ -13,6 +13,7 @@ import (
 
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/common/loki/lokitest"
 	"github.com/grafana/alloy/internal/component/loki/secretfilter/testhelper"
 	"github.com/grafana/alloy/internal/runtime/logging"
 	"github.com/grafana/alloy/internal/util"
@@ -65,7 +66,6 @@ func TestDefaultRate_Unmarshalled(t *testing.T) {
 func TestGitleaksConfig_InvalidPath(t *testing.T) {
 	opts := newTestOptions(t, nil)
 	args := Arguments{
-		ForwardTo:      []loki.LogsReceiver{loki.NewLogsReceiver()},
 		GitleaksConfig: filepath.Join(t.TempDir(), "nonexistent.gitleaks.toml"),
 	}
 	_, err := New(opts, args)
@@ -89,116 +89,92 @@ func TestRate_ValidateInvalid(t *testing.T) {
 
 // TestRate_ZeroBypassesAll verifies that with rate=0 all entries are forwarded unchanged and bypass counter increases.
 func TestRate_ZeroBypassesAll(t *testing.T) {
-	registry := prometheus.NewRegistry()
-	downstream := loki.NewLogsReceiver()
-	args := Arguments{
-		ForwardTo: []loki.LogsReceiver{downstream},
-		Rate:      0,
-	}
-	opts := newTestOptions(t, registry)
-	c, err := New(opts, args)
-	require.NoError(t, err)
+	lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
+		recv := env.NewReceiver(t)
+		ctrl, _ := env.Run(t, "loki.secretfilter", Arguments{
+			ForwardTo: []loki.LogsReceiver{recv},
+			Rate:      0,
+		})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = c.Run(ctx) }()
+		secret := testhelper.FakeSecrets["grafana-api-key"].Value
+		line := "log with secret " + secret + " end"
+		env.Send(t, ctrl.Exports().(Exports).Receiver, loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: line}))
 
-	secret := testhelper.FakeSecrets["grafana-api-key"].Value
-	line := "log with secret " + secret + " end"
-	entry := loki.Entry{
-		Labels: model.LabelSet{},
-		Entry:  push.Entry{Timestamp: time.Now(), Line: line},
-	}
-	c.receiver.Chan() <- entry
-	received := <-downstream.Chan()
-	require.Equal(t, line, received.Line, "entry should be forwarded unchanged when rate=0")
-	require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.entriesBypassedTotal))
+		received := recv.Next(t, 1)
+		require.Equal(t, line, received[0].Line, "entry should be forwarded unchanged when rate=0")
+
+		c, err := ctrl.GetComponent()
+		require.NoError(t, err)
+		require.Equal(t, float64(1), testutil.ToFloat64(c.(*Component).metrics.entriesBypassedTotal))
+	})
 }
 
 // TestRate_OneForwardsProcessedEntry verifies that when rate=1 (all entries processed), the
-// entry forwarded to downstream is the processed (redacted) entry, not an empty or zero value.
-// This guards against bugs where the Run loop assigns to a shadowed variable and forwards
-// the wrong value.
+// entry forwarded to downstream is the processed (redacted) entry, not the original or an
+// empty value.
 func TestRate_OneForwardsProcessedEntry(t *testing.T) {
-	registry := prometheus.NewRegistry()
-	downstream := loki.NewLogsReceiver()
-	args := Arguments{
-		ForwardTo:     []loki.LogsReceiver{downstream},
-		Rate:          1,
-		RedactPercent: 100,
-	}
-	opts := newTestOptions(t, registry)
-	c, err := New(opts, args)
-	require.NoError(t, err)
+	lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
+		recv := env.NewReceiver(t)
+		ctrl, _ := env.Run(t, "loki.secretfilter", Arguments{
+			ForwardTo:     []loki.LogsReceiver{recv},
+			Rate:          1,
+			RedactPercent: 100,
+		})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = c.Run(ctx) }()
+		secret := testhelper.FakeSecrets["grafana-api-key"].Value
+		lineWithSecret := "log with secret " + secret + " end"
+		env.Send(t, ctrl.Exports().(Exports).Receiver, loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: lineWithSecret}))
 
-	secret := testhelper.FakeSecrets["grafana-api-key"].Value
-	lineWithSecret := "log with secret " + secret + " end"
-	entry := loki.Entry{
-		Labels: model.LabelSet{},
-		Entry:  push.Entry{Timestamp: time.Now(), Line: lineWithSecret},
-	}
-	c.receiver.Chan() <- entry
-	received := <-downstream.Chan()
+		received := recv.Next(t, 1)
+		require.NotEmpty(t, received[0].Line, "processed entry must not be empty when forwarded")
+		require.NotContains(t, received[0].Line, secret, "forwarded entry must contain redacted content, not the raw secret")
+		require.Contains(t, received[0].Line, "REDACTED", "forwarded entry should contain redaction placeholder")
 
-	require.NotEmpty(t, received.Line, "processed entry must not be empty when forwarded")
-	require.NotContains(t, received.Line, secret, "forwarded entry must contain redacted content, not the raw secret")
-	require.Contains(t, received.Line, "REDACTED", "forwarded entry should contain redaction placeholder")
-	require.Equal(t, float64(0), testutil.ToFloat64(c.metrics.entriesBypassedTotal), "no entries should be bypassed when rate=1")
+		c, err := ctrl.GetComponent()
+		require.NoError(t, err)
+		require.Equal(t, float64(0), testutil.ToFloat64(c.(*Component).metrics.entriesBypassedTotal), "no entries should be bypassed when rate=1")
+	})
 }
 
 // TestRate_Half approximates that with rate=0.5 about half of entries are processed and half bypassed.
 func TestRate_Half(t *testing.T) {
-	registry := prometheus.NewRegistry()
-	downstream := loki.NewLogsReceiver()
-	args := Arguments{
-		ForwardTo: []loki.LogsReceiver{downstream},
-		Rate:      0.5,
-	}
-	opts := newTestOptions(t, registry)
-	c, err := New(opts, args)
-	require.NoError(t, err)
+	lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
+		recv := env.NewReceiver(t)
+		ctrl, _ := env.Run(t, "loki.secretfilter", Arguments{
+			ForwardTo: []loki.LogsReceiver{recv},
+			Rate:      0.5,
+		})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = c.Run(ctx) }()
-
-	n := 400
-	secret := testhelper.FakeSecrets["grafana-api-key"].Value
-	lineWithSecret := "log " + secret + " end"
-	for i := 0; i < n; i++ {
-		entry := loki.Entry{
-			Labels: model.LabelSet{},
-			Entry:  push.Entry{Timestamp: time.Now(), Line: lineWithSecret},
+		n := 400
+		secret := testhelper.FakeSecrets["grafana-api-key"].Value
+		lineWithSecret := "log " + secret + " end"
+		entries := make([]loki.Entry, 0, n)
+		for range n {
+			entries = append(entries, loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: lineWithSecret}))
 		}
-		c.receiver.Chan() <- entry
-		<-downstream.Chan()
-	}
+		env.Send(t, ctrl.Exports().(Exports).Receiver, entries...)
+		recv.Next(t, n)
 
-	bypassed := testutil.ToFloat64(c.metrics.entriesBypassedTotal)
-	// With rate=0.5 we expect roughly half bypassed; allow 35–65% to avoid flakiness.
-	require.GreaterOrEqual(t, bypassed, float64(n)*0.35, "expected at least ~35%% of entries bypassed")
-	require.LessOrEqual(t, bypassed, float64(n)*0.65, "expected at most ~65%% of entries bypassed")
+		c, err := ctrl.GetComponent()
+		require.NoError(t, err)
+		bypassed := testutil.ToFloat64(c.(*Component).metrics.entriesBypassedTotal)
+		// With rate=0.5 we expect roughly half bypassed; allow 35–65% to avoid flakiness.
+		require.GreaterOrEqual(t, bypassed, float64(n)*0.35, "expected at least ~35%% of entries bypassed")
+		require.LessOrEqual(t, bypassed, float64(n)*0.65, "expected at most ~65%% of entries bypassed")
+	})
 }
 
 func TestRedactPercent_FullRedaction(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	opts := newTestOptions(t, registry)
 	args := Arguments{
-		ForwardTo:     []loki.LogsReceiver{loki.NewLogsReceiver()},
 		RedactPercent: 100,
 		Rate:          1,
 	}
 	c, err := New(opts, args)
 	require.NoError(t, err)
 
-	entry := loki.Entry{
-		Labels: model.LabelSet{},
-		Entry:  push.Entry{Timestamp: time.Now(), Line: testhelper.TestLogs["grafana_api_key"].Log},
-	}
+	entry := loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: testhelper.TestLogs["grafana_api_key"].Log})
 	processed, err := c.processor().processEntry(context.Background(), entry)
 	require.NoError(t, err)
 	require.Contains(t, processed.Entry.Line, "REDACTED", "expected full redaction to produce REDACTED placeholder")
@@ -209,7 +185,6 @@ func TestRedactPercent_Partial(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	opts := newTestOptions(t, registry)
 	args := Arguments{
-		ForwardTo:     []loki.LogsReceiver{loki.NewLogsReceiver()},
 		RedactPercent: 80,
 		Rate:          1,
 	}
@@ -217,10 +192,7 @@ func TestRedactPercent_Partial(t *testing.T) {
 	require.NoError(t, err)
 
 	secret := testhelper.FakeSecrets["grafana-api-key"].Value
-	entry := loki.Entry{
-		Labels: model.LabelSet{},
-		Entry:  push.Entry{Timestamp: time.Now(), Line: "log with secret " + secret + " end"},
-	}
+	entry := loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: "log with secret " + secret + " end"})
 	processed, _ := c.processor().processEntry(context.Background(), entry)
 	require.Contains(t, processed.Entry.Line, "...", "expected partial redaction to append ...")
 	require.NotContains(t, processed.Entry.Line, secret, "original secret should not appear in full")
@@ -235,17 +207,13 @@ func TestRedactWith_CustomPlaceholder(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	opts := newTestOptions(t, registry)
 	args := Arguments{
-		ForwardTo:  []loki.LogsReceiver{loki.NewLogsReceiver()},
 		RedactWith: "***REDACTED***",
 		Rate:       1,
 	}
 	c, err := New(opts, args)
 	require.NoError(t, err)
 
-	entry := loki.Entry{
-		Labels: model.LabelSet{},
-		Entry:  push.Entry{Timestamp: time.Now(), Line: testhelper.TestLogs["gcp_api_key"].Log},
-	}
+	entry := loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: testhelper.TestLogs["gcp_api_key"].Log})
 	processed, _ := c.processor().processEntry(context.Background(), entry)
 	require.Contains(t, processed.Entry.Line, "***REDACTED***")
 	require.NotContains(t, processed.Entry.Line, testhelper.FakeSecrets["gcp-api-key"].Value)
@@ -257,18 +225,14 @@ func TestDefaultRedactPercent_usesEighty(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	opts := newTestOptions(t, registry)
 	args := Arguments{
-		ForwardTo: []loki.LogsReceiver{loki.NewLogsReceiver()},
-		Rate:      1,
+		Rate: 1,
 		// RedactWith and RedactPercent left at zero values => effective 80%
 	}
 	c, err := New(opts, args)
 	require.NoError(t, err)
 
 	secret := testhelper.FakeSecrets["grafana-api-key"].Value
-	entry := loki.Entry{
-		Labels: model.LabelSet{},
-		Entry:  push.Entry{Timestamp: time.Now(), Line: "log " + secret + " end"},
-	}
+	entry := loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: "log " + secret + " end"})
 	processed, _ := c.processor().processEntry(context.Background(), entry)
 	require.Contains(t, processed.Entry.Line, "...", "default 80%% redaction should append ...")
 	require.NotContains(t, processed.Entry.Line, secret, "original secret should not appear in full")
@@ -290,10 +254,8 @@ func BenchmarkAllTypesWithLotsOfSecrets(b *testing.B) {
 }
 
 func runBenchmarks(b *testing.B, config string, percentageSecrets int, secretName string) {
-	ch1 := loki.NewLogsReceiver()
 	var args Arguments
 	require.NoError(b, syntax.Unmarshal([]byte(config), &args))
-	args.ForwardTo = []loki.LogsReceiver{ch1}
 
 	opts := component.Options{
 		Logger:         logging.NewSlogNop(),
@@ -329,7 +291,7 @@ func runBenchmarks(b *testing.B, config string, percentageSecrets int, secretNam
 	// Run benchmarks
 	for i := 0; i < b.N; i++ {
 		for _, input := range benchInputs {
-			entry := loki.Entry{Labels: model.LabelSet{}, Entry: push.Entry{Timestamp: time.Now(), Line: input}}
+			entry := loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: input})
 			c.processor().processEntry(context.Background(), entry)
 		}
 	}
@@ -350,17 +312,15 @@ func FuzzProcessEntry(f *testing.F) {
 	}
 
 	opts := newTestOptions(f, nil)
-	ch1 := loki.NewLogsReceiver()
 
 	// Create component with default config
 	var args Arguments
 	require.NoError(f, syntax.Unmarshal([]byte(testhelper.TestConfigs["default"]), &args))
-	args.ForwardTo = []loki.LogsReceiver{ch1}
 	c, err := New(opts, args)
 	require.NoError(f, err)
 
 	f.Fuzz(func(t *testing.T, log string) {
-		entry := loki.Entry{Labels: model.LabelSet{}, Entry: push.Entry{Timestamp: time.Now(), Line: log}}
+		entry := loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: log})
 		c.processor().processEntry(context.Background(), entry)
 	})
 }
@@ -405,7 +365,6 @@ func TestMetrics(t *testing.T) {
 
 			// Initialize Arguments
 			args := Arguments{
-				ForwardTo:   []loki.LogsReceiver{loki.NewLogsReceiver()},
 				OriginLabel: "job",
 				Rate:        1,
 			}
@@ -422,13 +381,10 @@ func TestMetrics(t *testing.T) {
 				"job":      "test-job",
 				"instance": "test-instance",
 			}
-			entry := loki.Entry{
-				Labels: labels,
-				Entry: push.Entry{
-					Timestamp: time.Now(),
-					Line:      tc.inputLog,
-				},
-			}
+			entry := loki.NewEntry(labels, push.Entry{
+				Timestamp: time.Now(),
+				Line:      tc.inputLog,
+			})
 
 			// Process the entry
 			c.processor().processEntry(context.Background(), entry)
@@ -451,7 +407,7 @@ func TestMetrics(t *testing.T) {
 				for ruleName, count := range tc.expectedRedactedByRule {
 					metric := fmt.Sprintf(`loki_secretfilter_secrets_redacted_by_category_total{origin="%s",rule="%s"} %d`,
 						jobValue, ruleName, count)
-					metricStrings.WriteString(metric + "\n")
+					_, _ = metricStrings.WriteString(metric + "\n")
 				}
 				require.NoError(t,
 					testutil.GatherAndCompare(registry, strings.NewReader(metricStrings.String()),
@@ -493,7 +449,6 @@ func TestMetrics_NoOriginLabel(t *testing.T) {
 	registry := prometheus.NewRegistry()
 
 	args := Arguments{
-		ForwardTo:   []loki.LogsReceiver{loki.NewLogsReceiver()},
 		OriginLabel: "",
 		Rate:        1,
 	}
@@ -502,13 +457,10 @@ func TestMetrics_NoOriginLabel(t *testing.T) {
 	c, err := New(opts, args)
 	require.NoError(t, err)
 
-	entry := loki.Entry{
-		Labels: model.LabelSet{"job": "test-job"},
-		Entry: push.Entry{
-			Timestamp: time.Now(),
-			Line:      testhelper.TestLogs["grafana_api_key"].Log,
-		},
-	}
+	entry := loki.NewEntry(model.LabelSet{"job": "test-job"}, push.Entry{
+		Timestamp: time.Now(),
+		Line:      testhelper.TestLogs["grafana_api_key"].Log,
+	})
 	c.processor().processEntry(context.Background(), entry)
 
 	// secrets_redacted_by_category_total must increment with origin=""
@@ -530,7 +482,6 @@ func TestMetricsRegistration(t *testing.T) {
 
 	// Create component with empty arguments
 	args := Arguments{
-		ForwardTo:   []loki.LogsReceiver{loki.NewLogsReceiver()},
 		OriginLabel: "job",
 		Rate:        1,
 	}
@@ -573,7 +524,6 @@ func TestMetricsMultipleEntries(t *testing.T) {
 	registry := prometheus.NewRegistry()
 
 	args := Arguments{
-		ForwardTo:   []loki.LogsReceiver{loki.NewLogsReceiver()},
 		OriginLabel: "job",
 		Rate:        1,
 	}
@@ -585,34 +535,22 @@ func TestMetricsMultipleEntries(t *testing.T) {
 
 	// Process multiple entries with secrets
 	entries := []loki.Entry{
-		{
-			Labels: model.LabelSet{"job": "test1"},
-			Entry: push.Entry{
-				Timestamp: time.Now(),
-				Line:      testhelper.TestLogs["grafana_api_key"].Log,
-			},
-		},
-		{
-			Labels: model.LabelSet{"job": "test2"},
-			Entry: push.Entry{
-				Timestamp: time.Now(),
-				Line:      testhelper.TestLogs["gcp_api_key"].Log,
-			},
-		},
-		{
-			Labels: model.LabelSet{"job": "test3"},
-			Entry: push.Entry{
-				Timestamp: time.Now(),
-				Line:      testhelper.TestLogs["no_secret"].Log,
-			},
-		},
-		{
-			Labels: model.LabelSet{"job": "test4"},
-			Entry: push.Entry{
-				Timestamp: time.Now(),
-				Line:      testhelper.TestLogs["grafana_api_key"].Log,
-			},
-		},
+		loki.NewEntry(model.LabelSet{"job": "test1"}, push.Entry{
+			Timestamp: time.Now(),
+			Line:      testhelper.TestLogs["grafana_api_key"].Log,
+		}),
+		loki.NewEntry(model.LabelSet{"job": "test2"}, push.Entry{
+			Timestamp: time.Now(),
+			Line:      testhelper.TestLogs["gcp_api_key"].Log,
+		}),
+		loki.NewEntry(model.LabelSet{"job": "test3"}, push.Entry{
+			Timestamp: time.Now(),
+			Line:      testhelper.TestLogs["no_secret"].Log,
+		}),
+		loki.NewEntry(model.LabelSet{"job": "test4"}, push.Entry{
+			Timestamp: time.Now(),
+			Line:      testhelper.TestLogs["grafana_api_key"].Log,
+		}),
 	}
 
 	for _, entry := range entries {
@@ -631,12 +569,8 @@ func TestArgumentsUpdate(t *testing.T) {
 	// Create a new registry to collect metrics
 	registry := prometheus.NewRegistry()
 
-	// Create a receiver to collect filtered logs
-	ch1 := loki.NewLogsReceiver()
-
 	// Initial arguments with basic configuration
 	initialArgs := Arguments{
-		ForwardTo:   []loki.LogsReceiver{ch1},
 		OriginLabel: "",
 		Rate:        1,
 	}
@@ -662,7 +596,6 @@ func TestArgumentsUpdate(t *testing.T) {
 		{
 			description: "Update 1 - Add origin label tracking",
 			args: Arguments{
-				ForwardTo:   []loki.LogsReceiver{ch1},
 				OriginLabel: "job",
 				Rate:        1,
 			},
@@ -671,7 +604,6 @@ func TestArgumentsUpdate(t *testing.T) {
 		{
 			description: "Update 2 - Change origin label",
 			args: Arguments{
-				ForwardTo:   []loki.LogsReceiver{ch1},
 				OriginLabel: "instance",
 				Rate:        1,
 			},
@@ -690,13 +622,11 @@ func TestArgumentsUpdate(t *testing.T) {
 				"job":      "test-job",
 				"instance": "test-instance",
 			}
-			entry := loki.Entry{
-				Labels: labels,
-				Entry: push.Entry{
-					Timestamp: time.Now(),
-					Line:      td.inputLog,
-				},
-			}
+
+			entry := loki.NewEntry(labels, push.Entry{
+				Timestamp: time.Now(),
+				Line:      td.inputLog,
+			})
 
 			// Process the entry
 			processedEntry, _ := c.processor().processEntry(context.Background(), entry)
@@ -713,7 +643,6 @@ func TestProcessingTimeout_ForwardsUnredactedOnTimeout(t *testing.T) {
 	secret := testhelper.FakeSecrets["grafana-api-key"].Value
 	line := "log line with secret " + secret + " end"
 	c, err := New(opts, Arguments{
-		ForwardTo:         []loki.LogsReceiver{loki.NewLogsReceiver()},
 		ProcessingTimeout: 10 * time.Millisecond,
 		Rate:              1,
 	})
@@ -724,10 +653,7 @@ func TestProcessingTimeout_ForwardsUnredactedOnTimeout(t *testing.T) {
 		return nil
 	})
 
-	entry := loki.Entry{
-		Labels: model.LabelSet{},
-		Entry:  push.Entry{Timestamp: time.Now(), Line: line},
-	}
+	entry := loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: line})
 	processed, err := c.processor().processEntry(context.Background(), entry)
 
 	require.NoError(t, err, "entry should not be dropped when drop_on_timeout is false")
@@ -742,7 +668,6 @@ func TestProcessingTimeout_DropsOnTimeoutWhenEnabled(t *testing.T) {
 	secret := testhelper.FakeSecrets["grafana-api-key"].Value
 	line := "log line with secret " + secret + " end"
 	c, err := New(opts, Arguments{
-		ForwardTo:         []loki.LogsReceiver{loki.NewLogsReceiver()},
 		ProcessingTimeout: 10 * time.Millisecond,
 		DropOnTimeout:     true,
 		Rate:              1,
@@ -754,10 +679,7 @@ func TestProcessingTimeout_DropsOnTimeoutWhenEnabled(t *testing.T) {
 		return nil
 	})
 
-	entry := loki.Entry{
-		Labels: model.LabelSet{},
-		Entry:  push.Entry{Timestamp: time.Now(), Line: line},
-	}
+	entry := loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: line})
 	_, err = c.processor().processEntry(context.Background(), entry)
 
 	require.ErrorIs(t, err, errProcessingTimeout)
@@ -771,16 +693,12 @@ func TestProcessingTimeout_NoTimeoutWhenDisabled(t *testing.T) {
 	secret := testhelper.FakeSecrets["grafana-api-key"].Value
 	line := "log line with secret " + secret + " end"
 	c, err := New(opts, Arguments{
-		ForwardTo: []loki.LogsReceiver{loki.NewLogsReceiver()},
 		// ProcessingTimeout left at zero: disabled
 		Rate: 1,
 	})
 	require.NoError(t, err)
 
-	entry := loki.Entry{
-		Labels: model.LabelSet{},
-		Entry:  push.Entry{Timestamp: time.Now(), Line: line},
-	}
+	entry := loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: line})
 	processed, err := c.processor().processEntry(context.Background(), entry)
 
 	require.NoError(t, err)
@@ -833,7 +751,6 @@ func TestTimeoutLabel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			line := "log line with secret " + secret + " end"
 			c, err := New(newTestOptions(t, prometheus.NewRegistry()), Arguments{
-				ForwardTo:         []loki.LogsReceiver{loki.NewLogsReceiver()},
 				ProcessingTimeout: 10 * time.Millisecond,
 				LabelTimedOut:     tc.labelTimedOut,
 				DropOnTimeout:     tc.dropOnTimeout,
@@ -847,11 +764,7 @@ func TestTimeoutLabel(t *testing.T) {
 				return findings
 			})
 
-			entry := loki.Entry{
-				Labels:    model.LabelSet{"job": "myservice"},
-				Timestamp: time.Now(),
-				Line:      line,
-			}
+			entry := loki.NewEntry(model.LabelSet{"job": "myservice"}, push.Entry{Timestamp: time.Now(), Line: line})
 			processed, err := c.processor().processEntry(context.Background(), entry)
 
 			require.ErrorIs(t, err, tc.wantErr)

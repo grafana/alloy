@@ -33,7 +33,6 @@ func RunTestCases(t *testing.T, config string, cases []TestCase) {
 	t.Helper()
 	var args Arguments
 	require.NoError(t, syntax.Unmarshal([]byte(config), &args))
-	args.ForwardTo = []loki.LogsReceiver{loki.NewLogsReceiver()}
 
 	logger := util.TestAlloyLogger(t)
 	opts := component.Options{
@@ -48,7 +47,7 @@ func RunTestCases(t *testing.T, config string, cases []TestCase) {
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			require.NotEmpty(t, tc.InputLog)
-			entry := loki.Entry{Labels: model.LabelSet{}, Entry: push.Entry{Timestamp: time.Now(), Line: tc.InputLog}}
+			entry := loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: tc.InputLog})
 			got, _ := c.processor().processEntry(context.Background(), entry)
 			if tc.ShouldRedact {
 				require.NotEqual(t, tc.InputLog, got.Line, "Expected log to be redacted but it was not")
