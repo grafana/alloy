@@ -1,0 +1,10 @@
+# Test rendering of the on-demand telemetry capture template, Service and Role.
+capture:
+  enabled: true
+  deadlineSeconds: 10800
+  processors:
+    filter:
+      traces:
+        span: ['resource.attributes["service.name"] == "healthcheck"']
+    probabilistic_sampler:
+      sampling_percentage: 10

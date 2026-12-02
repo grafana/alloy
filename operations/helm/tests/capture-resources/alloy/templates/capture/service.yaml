@@ -1,0 +1,40 @@
+---
+# Source: alloy/templates/capture/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: alloy-capture
+  namespace: default
+  labels:
+    helm.sh/chart: alloy
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/instance: alloy
+    app.kubernetes.io/version: "vX.Y.Z"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: capture
+spec:
+  type: ClusterIP
+  # No endpoints exist until a capture session is started. The selector must
+  # not include app.kubernetes.io/name, or it would also match Alloy's own pods.
+  selector:
+    app.kubernetes.io/instance: alloy
+    app.kubernetes.io/component: capture
+  ports:
+    - name: grafana
+      port: 3000
+      targetPort: grafana
+      protocol: TCP
+    - name: mcp
+      port: 8000
+      targetPort: mcp
+      protocol: TCP
+    # Downloads one trace as OTLP/JSON.
+    - name: export
+      port: 8765
+      targetPort: export
+      protocol: TCP
+    # Where the taps send: the OTLP/HTTP receiver of DuckDB.
+    - name: otlp
+      port: 4318
+      targetPort: otlp
+      protocol: TCP

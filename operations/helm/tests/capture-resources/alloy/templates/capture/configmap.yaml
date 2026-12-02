@@ -1,0 +1,2971 @@
+---
+# Source: alloy/templates/capture/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-capture
+  namespace: default
+  labels:
+    helm.sh/chart: alloy
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/instance: alloy
+    app.kubernetes.io/version: "vX.Y.Z"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: capture
+data:
+  init.sql: |
+    SET temp_directory = '/duckdb-tmp';
+    SET max_temp_directory_size = '1GiB';
+    SET memory_limit = '3GB';
+    SET threads = 2;
+    SET preserve_insertion_order = false;
+    INSTALL otlp FROM community;
+    INSTALL ducklake;
+    INSTALL sqlite;
+    LOAD otlp;
+    LOAD ducklake;
+    LOAD sqlite;
+    ATTACH 'ducklake:sqlite:/data/lake.sqlite' AS lake (DATA_PATH '/data/lake/');
+    -- Another pod sends here, so it listens on every address. It is unauthenticated,
+    -- like the rest of the session.
+    SELECT * FROM otlp_serve('otlp:0.0.0.0:4318', catalog := 'lake', allow_other_hostname := true, disable_auth := true);
+    
+    -- Table macros over what DuckDB received, for queries that name them.
+    CREATE OR REPLACE MACRO traces() AS TABLE SELECT * FROM lake.main.otlp_traces;
+    CREATE OR REPLACE MACRO logs() AS TABLE SELECT * FROM lake.main.otlp_logs;
+    CREATE OR REPLACE MACRO metrics_sum() AS TABLE SELECT * FROM lake.main.otlp_metrics_sum;
+    CREATE OR REPLACE MACRO metrics_gauge() AS TABLE SELECT * FROM lake.main.otlp_metrics_gauge;
+    
+    -- The recorded spans, as the collectors sent them.
+    CREATE OR REPLACE VIEW spans AS
+    SELECT
+        start_time_unix_nano AS start_time,
+        duration_time_unix_nano / 1e6 AS duration_ms,
+        trace_id,
+        span_id,
+        nullif(parent_span_id, '') AS parent_span_id,
+        service_name,
+        name AS span_name,
+        kind,
+        status_code,
+        status_code = 2 AS is_error,
+        status_status_message AS status_message,
+        span_attributes,
+        resource_attributes,
+        -- An estimate: the recorded spans carry no size, so this adds up the text of the span.
+        length(coalesce(span_attributes, '')) + length(coalesce(resource_attributes, ''))
+            + length(coalesce(name, '')) + length(coalesce(status_status_message, '')) + 60 AS size_bytes
+    FROM traces();
+    
+    -- One row per trace.
+    CREATE OR REPLACE VIEW trace_summary AS
+    SELECT
+        trace_id,
+        min(start_time) AS start_time,
+        round((max(epoch_ns(start_time) + duration_ms * 1e6) - min(epoch_ns(start_time))) / 1e6, 2) AS duration_ms,
+        count(*) AS spans,
+        count(*) FILTER (WHERE is_error) AS errors,
+        count(*) FILTER (WHERE is_error) > 0 AS has_error,
+        arg_min(service_name, struct_pack(has_parent := parent_span_id IS NOT NULL, started := start_time)) AS root_service,
+        arg_min(span_name, struct_pack(has_parent := parent_span_id IS NOT NULL, started := start_time)) AS root_span,
+        sum(size_bytes) AS size_bytes
+    FROM spans
+    GROUP BY trace_id;
+    
+    -- The Parquet files the lake holds now, one row each: the table, the size of
+    -- the file, and when its newest data starts (the latest of the start and time
+    -- columns of the file). The catalog keeps no history of the size, so the size over time is
+    -- the size of the files by the time of their data.
+    CREATE OR REPLACE MACRO lake_files() AS TABLE
+    SELECT t.table_name, f.data_file_id, any_value(f.file_size_bytes) AS bytes,
+           max(s.max_value::TIMESTAMP_NS) AS time
+    FROM __ducklake_metadata_lake.ducklake_data_file AS f
+    JOIN __ducklake_metadata_lake.ducklake_table AS t ON t.table_id = f.table_id AND t.end_snapshot IS NULL
+    JOIN __ducklake_metadata_lake.ducklake_column AS c ON c.table_id = f.table_id AND c.end_snapshot IS NULL
+        AND c.column_name IN ('start_time_unix_nano', 'time_unix_nano')
+    JOIN __ducklake_metadata_lake.ducklake_file_column_stats AS s ON s.data_file_id = f.data_file_id AND s.column_id = c.column_id
+    WHERE f.end_snapshot IS NULL
+    GROUP BY t.table_name, f.data_file_id;
+    
+    -- The spans of one trace, for the trace dashboard. span_bytes is the size
+    -- estimate of the span, start_ns its start in nanoseconds. parent_missing is
+    -- true when a span has a parent_span_id, but that parent isn't in the capture,
+    -- for example because a processor dropped it.
+    CREATE OR REPLACE MACRO trace_spans(tid) AS TABLE
+    WITH w AS (SELECT * FROM spans WHERE trace_id = tid)
+    SELECT w.*, w.size_bytes AS span_bytes, epoch_ns(w.start_time) AS start_ns,
+           w.parent_span_id IS NOT NULL AND p.span_id IS NULL AS parent_missing
+    FROM w
+    LEFT JOIN (SELECT DISTINCT span_id FROM w) AS p ON p.span_id = w.parent_span_id;
+    
+    -- The span tree of one trace, as paths: one row per path from the root to a
+    -- frame, with the frame's own value. Each frame is "service: span name".
+    -- metric is 'bytes' or 'spans'. Spans whose parent isn't in the capture hang
+    -- under a "<missing parent>" frame. A "trace" frame is the root only when
+    -- there is more than one top-level frame, because Grafana's flame graph
+    -- collapses a frame with a single, almost as big child into one.
+    CREATE OR REPLACE MACRO trace_flame_paths(tid, metric) AS TABLE
+    WITH RECURSIVE t AS (
+        SELECT span_id, parent_span_id, parent_missing,
+               service_name || ': ' || span_name AS frame,
+               CASE WHEN metric = 'spans' THEN 1 ELSE span_bytes END AS v
+        FROM trace_spans(tid)
+    ),
+    paths(span_id, path) AS (
+        SELECT span_id, CASE WHEN parent_missing THEN ['<missing parent>', frame] ELSE [frame] END
+        FROM t
+        WHERE parent_span_id IS NULL OR parent_missing
+        UNION ALL
+        SELECT c.span_id, list_append(p.path, c.frame)
+        FROM t AS c
+        JOIN paths AS p ON c.parent_span_id = p.span_id
+        WHERE NOT c.parent_missing AND len(p.path) < 200
+    ),
+    leaves AS (
+        SELECT p.path, sum(t.v)::BIGINT AS self
+        FROM paths AS p JOIN t USING (span_id)
+        GROUP BY p.path
+    )
+    SELECT
+        CASE WHEN (SELECT count(DISTINCT path[1]) FROM leaves) > 1 THEN list_prepend('trace', path) ELSE path END AS path,
+        self
+    FROM leaves;
+    
+    -- The same, as the rows of a Grafana flame graph: level, value, self, label.
+    -- Each path is split into its prefixes, and a frame is one prefix. Its value
+    -- adds up every path under it, and its self the paths that end there.
+    CREATE OR REPLACE MACRO trace_flame(tid, metric) AS TABLE
+    WITH leaves AS (FROM trace_flame_paths(tid, metric))
+    FROM (
+        SELECT
+            path[1:i] AS node,
+            i - 1 AS level,
+            CAST(sum(self) AS BIGINT) AS value,
+            coalesce(CAST(sum(self) FILTER (WHERE i = len(path)) AS BIGINT), 0) AS self,
+            path[i] AS label
+        FROM leaves, range(1, len(path) + 1) AS r(i)
+        GROUP BY ALL
+        -- Grafana's flame graph fails on no rows, so an empty one says why.
+        UNION ALL
+        SELECT ['<no spans for this trace id>'], 0, 0, 0, '<no spans for this trace id>'
+        WHERE NOT EXISTS (FROM leaves)
+    )
+    SELECT level, value, self, label
+    ORDER BY node;
+    
+    -- Where the bytes of one trace go, as paths: service, span name, then
+    -- 'span attributes' and the attribute key. 'other' is the rest of each span:
+    -- keys, ids, timestamps, names. Sizes are of the text of the values.
+    CREATE OR REPLACE MACRO attribute_flame_paths(tid) AS TABLE
+    WITH attrs AS (
+        SELECT service_name, span_name, a.key AS attr, sum(length(a.value::VARCHAR))::BIGINT AS bytes
+        FROM (
+            SELECT service_name, span_name,
+                   unnest(map_entries(json_transform(span_attributes, '"MAP(VARCHAR, JSON)"'))) AS a
+            FROM trace_spans(tid)
+            WHERE span_attributes IS NOT NULL
+        )
+        GROUP BY ALL
+    ),
+    totals AS (
+        SELECT service_name, span_name, sum(span_bytes)::BIGINT AS bytes
+        FROM trace_spans(tid)
+        GROUP BY ALL
+    ),
+    attr_totals AS (
+        SELECT service_name, span_name, sum(bytes) AS bytes FROM attrs GROUP BY ALL
+    ),
+    leaves AS (
+        SELECT [service_name, span_name, 'span attributes', attr] AS path, bytes AS self FROM attrs
+        UNION ALL
+        SELECT [t.service_name, t.span_name, 'other'], greatest(t.bytes - coalesce(a.bytes, 0), 0)
+        FROM totals AS t
+        LEFT JOIN attr_totals AS a USING (service_name, span_name)
+    )
+    SELECT
+        CASE WHEN (SELECT count(DISTINCT path[1]) FROM leaves) > 1 THEN list_prepend('all', path) ELSE path END AS path,
+        self
+    FROM leaves;
+    
+    -- The same, as the rows of a Grafana flame graph.
+    CREATE OR REPLACE MACRO attribute_flame(tid) AS TABLE
+    WITH leaves AS (FROM attribute_flame_paths(tid))
+    FROM (
+        SELECT
+            path[1:i] AS node,
+            i - 1 AS level,
+            CAST(sum(self) AS BIGINT) AS value,
+            coalesce(CAST(sum(self) FILTER (WHERE i = len(path)) AS BIGINT), 0) AS self,
+            path[i] AS label
+        FROM leaves, range(1, len(path) + 1) AS r(i)
+        GROUP BY ALL
+        UNION ALL
+        SELECT ['<no spans for this trace id>'], 0, 0, 0, '<no spans for this trace id>'
+        WHERE NOT EXISTS (FROM leaves)
+    )
+    SELECT level, value, self, label
+    ORDER BY node;
+    
+    -- When each service's spans in one trace started: spans per service in steps
+    -- from the trace's first span to its end. A step is a round number of
+    -- milliseconds wide (1, 2 or 5 times a power of ten, at least 1 ms), the
+    -- smallest that gives about 150 steps or fewer, and there are at least 20 steps.
+    -- Round widths keep the ticks of the chart's time axis short, like 0, 200, 400.
+    -- Every service has every step, with 0 spans where it started none, so a short
+    -- trace still has a time axis. ms_since_start is the start of the step, in whole
+    -- milliseconds.
+    CREATE OR REPLACE MACRO trace_timeline(tid) AS TABLE
+    WITH s AS (SELECT service_name, start_ns, start_ns + duration_ms * 1e6 AS end_ns FROM trace_spans(tid)),
+    r AS (
+        SELECT min(start_ns) AS t0,
+               greatest((max(end_ns) - min(start_ns)) / 1e6, 0) AS span_ms,
+               greatest(greatest((max(end_ns) - min(start_ns)) / 1e6, 0) / 150, 1) AS raw_ms
+        FROM s
+    ),
+    b AS (
+        SELECT t0, span_ms,
+               power(10, floor(log10(raw_ms))) * CASE
+                   WHEN raw_ms / power(10, floor(log10(raw_ms))) <= 1 THEN 1
+                   WHEN raw_ms / power(10, floor(log10(raw_ms))) <= 2 THEN 2
+                   WHEN raw_ms / power(10, floor(log10(raw_ms))) <= 5 THEN 5
+                   ELSE 10
+               END AS width_ms
+        FROM r
+    ),
+    c AS (
+        SELECT service_name, floor((start_ns - b.t0) / (b.width_ms * 1e6))::BIGINT AS step, count(*) AS spans
+        FROM s, b
+        GROUP BY ALL
+    )
+    SELECT (g.step * b.width_ms)::BIGINT AS ms_since_start,
+           v.service_name,
+           coalesce(c.spans, 0) AS spans
+    FROM b
+    CROSS JOIN range(greatest(floor(b.span_ms / b.width_ms) + 1, 20)::BIGINT) AS g(step)
+    CROSS JOIN (SELECT DISTINCT service_name FROM s) AS v
+    LEFT JOIN c ON c.service_name = v.service_name AND c.step = g.step
+    ORDER BY ms_since_start;
+    
+    -- An attribute value of any JSON type, as an OTLP AnyValue. Nesting is followed
+    -- three levels down; deeper values are written as a string.
+    CREATE OR REPLACE MACRO otlp_any3(v) AS
+    CASE json_type(v)
+        WHEN 'VARCHAR' THEN json_object('stringValue', from_json(v, '"VARCHAR"'))
+        WHEN 'BIGINT' THEN json_object('intValue', from_json(v, '"BIGINT"')::VARCHAR)
+        WHEN 'UBIGINT' THEN json_object('intValue', from_json(v, '"UBIGINT"')::VARCHAR)
+        WHEN 'DOUBLE' THEN json_object('doubleValue', from_json(v, '"DOUBLE"'))
+        WHEN 'BOOLEAN' THEN json_object('boolValue', from_json(v, '"BOOLEAN"'))
+        WHEN 'NULL' THEN json_object()
+        ELSE json_object('stringValue', v::VARCHAR)
+    END;
+    CREATE OR REPLACE MACRO otlp_any2(v) AS
+    CASE json_type(v)
+        WHEN 'ARRAY' THEN json_object('arrayValue', json_object('values', list_transform(from_json(v, '["JSON"]'), lambda x: otlp_any3(x))))
+        WHEN 'OBJECT' THEN json_object('kvlistValue', json_object('values',
+            list_transform(map_entries(from_json(v, '"MAP(VARCHAR, JSON)"')), lambda e: json_object('key', e.key, 'value', otlp_any3(e.value)))))
+        ELSE otlp_any3(v)
+    END;
+    CREATE OR REPLACE MACRO otlp_any1(v) AS
+    CASE json_type(v)
+        WHEN 'ARRAY' THEN json_object('arrayValue', json_object('values', list_transform(from_json(v, '["JSON"]'), lambda x: otlp_any2(x))))
+        WHEN 'OBJECT' THEN json_object('kvlistValue', json_object('values',
+            list_transform(map_entries(from_json(v, '"MAP(VARCHAR, JSON)"')), lambda e: json_object('key', e.key, 'value', otlp_any2(e.value)))))
+        ELSE otlp_any3(v)
+    END;
+    -- A JSON object of attributes, as an OTLP list of key and value.
+    CREATE OR REPLACE MACRO otlp_attributes(j) AS
+    coalesce(
+        list_transform(map_entries(from_json(j::JSON, '"MAP(VARCHAR, JSON)"')), lambda e: json_object('key', e.key, 'value', otlp_any1(e.value))),
+        []::JSON[]);
+    
+    -- One trace, as OTLP/JSON for a file: one line per span, each a complete
+    -- ExportTraceServiceRequest with a single span, as the file exporter of the
+    -- collector writes them, so that the otlpjsonfile receiver and read_otlp_traces
+    -- read it back. A span at a time keeps memory flat for a trace of any size.
+    CREATE OR REPLACE MACRO otlp_trace_jsonl(tid) AS TABLE
+    SELECT to_json({
+        'resourceSpans': [{
+            'resource': {'attributes': otlp_attributes(resource_attributes)},
+            'scopeSpans': [{
+                'scope': {'name': coalesce(scope_name, ''), 'version': coalesce(scope_version, ''), 'attributes': otlp_attributes(scope_attributes)},
+                'spans': [{
+                    'traceId': trace_id,
+                    'spanId': span_id,
+                    'parentSpanId': coalesce(parent_span_id, ''),
+                    'traceState': coalesce(trace_state, ''),
+                    'flags': coalesce(flags, 0),
+                    'name': name,
+                    'kind': kind,
+                    'startTimeUnixNano': epoch_ns(start_time_unix_nano)::VARCHAR,
+                    'endTimeUnixNano': (epoch_ns(start_time_unix_nano) + duration_time_unix_nano)::VARCHAR,
+                    'attributes': otlp_attributes(span_attributes),
+                    'droppedAttributesCount': coalesce(dropped_attributes_count, 0),
+                    'events': coalesce(list_transform(from_json(events_json::JSON, '["JSON"]'), lambda e: json_object(
+                        'timeUnixNano', from_json(e->'time_unix_nano', '"UBIGINT"')::VARCHAR,
+                        'name', coalesce(from_json(e->'name', '"VARCHAR"'), ''),
+                        'attributes', otlp_attributes(e->'attributes'))), []::JSON[]),
+                    'droppedEventsCount': coalesce(dropped_events_count, 0),
+                    'links': coalesce(list_transform(from_json(links_json::JSON, '["JSON"]'), lambda l: json_object(
+                        'traceId', coalesce(from_json(l->'trace_id', '"VARCHAR"'), ''),
+                        'spanId', coalesce(from_json(l->'span_id', '"VARCHAR"'), ''),
+                        'traceState', coalesce(from_json(l->'trace_state', '"VARCHAR"'), ''),
+                        'attributes', otlp_attributes(l->'attributes'))), []::JSON[]),
+                    'droppedLinksCount': coalesce(dropped_links_count, 0),
+                    'status': {'code': coalesce(status_code, 0), 'message': coalesce(status_status_message, '')}
+                }]
+            }]
+        }]
+    }) AS line
+    FROM lake.main.otlp_traces
+    WHERE trace_id = tid;
+    
+    -- What each collector's tap reports every 15 seconds, as metrics: its own
+    -- counters, and the metrics of its processors and its exporter.
+    CREATE OR REPLACE VIEW tap_metrics AS
+    SELECT service_instance_id AS instance, time_unix_nano AS time, name,
+           coalesce(double_value, int_value::DOUBLE) AS "value", metric_attributes::JSON AS attrs
+    FROM lake.main.otlp_metrics_sum
+    WHERE service_name = 'alloy-tap'
+    UNION ALL
+    SELECT service_instance_id, time_unix_nano, name,
+           coalesce(double_value, int_value::DOUBLE), metric_attributes::JSON
+    FROM lake.main.otlp_metrics_gauge
+    WHERE service_name = 'alloy-tap';
+    
+    -- One row per collector and report. The counters add up from the start of a
+    -- session.
+    CREATE OR REPLACE VIEW tap_stats AS
+    SELECT
+        instance,
+        time,
+        max("value") FILTER (WHERE name = 'alloy.tap.spans.seen') AS spans_seen,
+        max("value") FILTER (WHERE name = 'alloy.tap.spans.skipped') AS spans_skipped,
+        max("value") FILTER (WHERE name = 'alloy.tap.spans.kept') AS spans_kept,
+        max("value") FILTER (WHERE name = 'alloy.tap.bytes.received') AS bytes_received,
+        max("value") FILTER (WHERE name = 'alloy.tap.buffer.bytes') AS buffer_bytes,
+        max("value") FILTER (WHERE name = 'otelcol_exporter_sent_spans') AS spans_sent,
+        max("value") FILTER (WHERE name = 'otelcol_exporter_enqueue_size_bytes_sum' AND (attrs->>'exporter') = 'otlp_http') AS bytes_sent,
+        coalesce(sum("value") FILTER (WHERE name = 'otelcol_exporter_enqueue_failed_spans'), 0) AS spans_enqueue_failed,
+        coalesce(sum("value") FILTER (WHERE name = 'otelcol_exporter_send_failed_spans'), 0) AS spans_send_failed,
+        coalesce(sum("value") FILTER (WHERE name IN ('otelcol_exporter_send_failed_spans', 'otelcol_exporter_enqueue_failed_spans')), 0) AS spans_failed,
+        max("value") FILTER (WHERE name = 'otelcol_exporter_queue_size' AND (attrs->>'data_type') = 'traces') AS queue_size
+    FROM tap_metrics
+    GROUP BY instance, time;
+    
+    -- The same, as a rate per second between two reports.
+    CREATE OR REPLACE VIEW tap_rates AS
+    WITH d AS (
+        SELECT
+            instance, time, buffer_bytes, queue_size,
+            epoch(time) - epoch(lag(time) OVER w) AS seconds,
+            greatest(spans_seen - lag(spans_seen) OVER w, 0) AS d_seen,
+            greatest(spans_skipped - lag(spans_skipped) OVER w, 0) AS d_skipped,
+            greatest(spans_kept - lag(spans_kept) OVER w, 0) AS d_kept,
+            greatest(bytes_received - lag(bytes_received) OVER w, 0) AS d_received,
+            greatest(spans_sent - lag(spans_sent) OVER w, 0) AS d_sent,
+            greatest(bytes_sent - lag(bytes_sent) OVER w, 0) AS d_bytes_sent,
+            greatest(spans_enqueue_failed - lag(spans_enqueue_failed) OVER w, 0) AS d_enqueue_failed,
+            greatest(spans_send_failed - lag(spans_send_failed) OVER w, 0) AS d_send_failed,
+            greatest(spans_failed - lag(spans_failed) OVER w, 0) AS d_failed
+        FROM tap_stats
+        WINDOW w AS (PARTITION BY instance ORDER BY time)
+    )
+    SELECT
+        instance, time, buffer_bytes, queue_size,
+        d_seen / seconds AS spans_seen_per_s,
+        d_skipped / seconds AS spans_skipped_per_s,
+        d_kept / seconds AS spans_kept_per_s,
+        d_received / seconds AS bytes_received_per_s,
+        d_sent / seconds AS spans_sent_per_s,
+        d_bytes_sent / seconds AS bytes_sent_per_s,
+        d_enqueue_failed / seconds AS spans_enqueue_failed_per_s,
+        d_send_failed / seconds AS spans_send_failed_per_s,
+        d_failed / seconds AS spans_failed_per_s
+    FROM d
+    WHERE seconds > 0;
+    
+    -- What the processors the collectors ran report about themselves, as a rate per
+    -- second: items in and out, and spans filtered out.
+    CREATE OR REPLACE VIEW tap_processor_rates AS
+    WITH p AS (
+        SELECT
+            instance, time,
+            coalesce((attrs->>'processor'), (attrs->>'filter'), 'sampler') AS processor,
+            name AS metric,
+            (attrs->>'sampled') AS sampled,
+            attrs::VARCHAR AS a,
+            "value"
+        FROM tap_metrics
+        WHERE name LIKE 'otelcol_processor_%'
+    )
+    SELECT
+        instance, time, processor, metric, sampled,
+        greatest("value" - lag("value") OVER w, 0) / nullif(epoch(time) - epoch(lag(time) OVER w), 0) AS per_s
+    FROM p
+    WINDOW w AS (PARTITION BY instance, processor, metric, a ORDER BY time);
+    
+    -- What this lake holds, in one row, from its own data: when its spans start
+    -- and end, how many there are, and how many collectors reported. A recording
+    -- that you kept and open later says here what it is and from when.
+    CREATE OR REPLACE VIEW recording_info AS
+    SELECT
+        (SELECT min(start_time) FROM trace_summary) AS first_span,
+        (SELECT max(start_time) FROM trace_summary) AS last_span,
+        (SELECT count(*) FROM trace_summary) AS traces,
+        (SELECT sum(spans) FROM trace_summary) AS spans,
+        (SELECT count(DISTINCT root_service) FROM trace_summary) AS root_services,
+        (SELECT count(DISTINCT instance) FROM tap_stats) AS collectors;
+  # What the export container runs: the same read-only lake and views as
+  # Grafana's data source, with its settings.
+  export.sql: |
+    SET threads = 1;
+    SET memory_limit = '1GB';
+    SET preserve_insertion_order = false;
+    SET temp_directory = '/duckdb-tmp';
+    SET max_temp_directory_size = '1GiB';
+    INSTALL ducklake;
+    INSTALL sqlite;
+    INSTALL otlp FROM community;
+    LOAD otlp;
+    LOAD ducklake;
+    LOAD sqlite;
+    ATTACH 'ducklake:sqlite:/data/lake.sqlite' AS lake (DATA_PATH '/data/lake/', READ_ONLY);
+    
+    -- Table macros over what DuckDB received, for queries that name them.
+    CREATE OR REPLACE MACRO traces() AS TABLE SELECT * FROM lake.main.otlp_traces;
+    CREATE OR REPLACE MACRO logs() AS TABLE SELECT * FROM lake.main.otlp_logs;
+    CREATE OR REPLACE MACRO metrics_sum() AS TABLE SELECT * FROM lake.main.otlp_metrics_sum;
+    CREATE OR REPLACE MACRO metrics_gauge() AS TABLE SELECT * FROM lake.main.otlp_metrics_gauge;
+    
+    -- The recorded spans, as the collectors sent them.
+    CREATE OR REPLACE VIEW spans AS
+    SELECT
+        start_time_unix_nano AS start_time,
+        duration_time_unix_nano / 1e6 AS duration_ms,
+        trace_id,
+        span_id,
+        nullif(parent_span_id, '') AS parent_span_id,
+        service_name,
+        name AS span_name,
+        kind,
+        status_code,
+        status_code = 2 AS is_error,
+        status_status_message AS status_message,
+        span_attributes,
+        resource_attributes,
+        -- An estimate: the recorded spans carry no size, so this adds up the text of the span.
+        length(coalesce(span_attributes, '')) + length(coalesce(resource_attributes, ''))
+            + length(coalesce(name, '')) + length(coalesce(status_status_message, '')) + 60 AS size_bytes
+    FROM traces();
+    
+    -- One row per trace.
+    CREATE OR REPLACE VIEW trace_summary AS
+    SELECT
+        trace_id,
+        min(start_time) AS start_time,
+        round((max(epoch_ns(start_time) + duration_ms * 1e6) - min(epoch_ns(start_time))) / 1e6, 2) AS duration_ms,
+        count(*) AS spans,
+        count(*) FILTER (WHERE is_error) AS errors,
+        count(*) FILTER (WHERE is_error) > 0 AS has_error,
+        arg_min(service_name, struct_pack(has_parent := parent_span_id IS NOT NULL, started := start_time)) AS root_service,
+        arg_min(span_name, struct_pack(has_parent := parent_span_id IS NOT NULL, started := start_time)) AS root_span,
+        sum(size_bytes) AS size_bytes
+    FROM spans
+    GROUP BY trace_id;
+    
+    -- The Parquet files the lake holds now, one row each: the table, the size of
+    -- the file, and when its newest data starts (the latest of the start and time
+    -- columns of the file). The catalog keeps no history of the size, so the size over time is
+    -- the size of the files by the time of their data.
+    CREATE OR REPLACE MACRO lake_files() AS TABLE
+    SELECT t.table_name, f.data_file_id, any_value(f.file_size_bytes) AS bytes,
+           max(s.max_value::TIMESTAMP_NS) AS time
+    FROM __ducklake_metadata_lake.ducklake_data_file AS f
+    JOIN __ducklake_metadata_lake.ducklake_table AS t ON t.table_id = f.table_id AND t.end_snapshot IS NULL
+    JOIN __ducklake_metadata_lake.ducklake_column AS c ON c.table_id = f.table_id AND c.end_snapshot IS NULL
+        AND c.column_name IN ('start_time_unix_nano', 'time_unix_nano')
+    JOIN __ducklake_metadata_lake.ducklake_file_column_stats AS s ON s.data_file_id = f.data_file_id AND s.column_id = c.column_id
+    WHERE f.end_snapshot IS NULL
+    GROUP BY t.table_name, f.data_file_id;
+    
+    -- The spans of one trace, for the trace dashboard. span_bytes is the size
+    -- estimate of the span, start_ns its start in nanoseconds. parent_missing is
+    -- true when a span has a parent_span_id, but that parent isn't in the capture,
+    -- for example because a processor dropped it.
+    CREATE OR REPLACE MACRO trace_spans(tid) AS TABLE
+    WITH w AS (SELECT * FROM spans WHERE trace_id = tid)
+    SELECT w.*, w.size_bytes AS span_bytes, epoch_ns(w.start_time) AS start_ns,
+           w.parent_span_id IS NOT NULL AND p.span_id IS NULL AS parent_missing
+    FROM w
+    LEFT JOIN (SELECT DISTINCT span_id FROM w) AS p ON p.span_id = w.parent_span_id;
+    
+    -- The span tree of one trace, as paths: one row per path from the root to a
+    -- frame, with the frame's own value. Each frame is "service: span name".
+    -- metric is 'bytes' or 'spans'. Spans whose parent isn't in the capture hang
+    -- under a "<missing parent>" frame. A "trace" frame is the root only when
+    -- there is more than one top-level frame, because Grafana's flame graph
+    -- collapses a frame with a single, almost as big child into one.
+    CREATE OR REPLACE MACRO trace_flame_paths(tid, metric) AS TABLE
+    WITH RECURSIVE t AS (
+        SELECT span_id, parent_span_id, parent_missing,
+               service_name || ': ' || span_name AS frame,
+               CASE WHEN metric = 'spans' THEN 1 ELSE span_bytes END AS v
+        FROM trace_spans(tid)
+    ),
+    paths(span_id, path) AS (
+        SELECT span_id, CASE WHEN parent_missing THEN ['<missing parent>', frame] ELSE [frame] END
+        FROM t
+        WHERE parent_span_id IS NULL OR parent_missing
+        UNION ALL
+        SELECT c.span_id, list_append(p.path, c.frame)
+        FROM t AS c
+        JOIN paths AS p ON c.parent_span_id = p.span_id
+        WHERE NOT c.parent_missing AND len(p.path) < 200
+    ),
+    leaves AS (
+        SELECT p.path, sum(t.v)::BIGINT AS self
+        FROM paths AS p JOIN t USING (span_id)
+        GROUP BY p.path
+    )
+    SELECT
+        CASE WHEN (SELECT count(DISTINCT path[1]) FROM leaves) > 1 THEN list_prepend('trace', path) ELSE path END AS path,
+        self
+    FROM leaves;
+    
+    -- The same, as the rows of a Grafana flame graph: level, value, self, label.
+    -- Each path is split into its prefixes, and a frame is one prefix. Its value
+    -- adds up every path under it, and its self the paths that end there.
+    CREATE OR REPLACE MACRO trace_flame(tid, metric) AS TABLE
+    WITH leaves AS (FROM trace_flame_paths(tid, metric))
+    FROM (
+        SELECT
+            path[1:i] AS node,
+            i - 1 AS level,
+            CAST(sum(self) AS BIGINT) AS value,
+            coalesce(CAST(sum(self) FILTER (WHERE i = len(path)) AS BIGINT), 0) AS self,
+            path[i] AS label
+        FROM leaves, range(1, len(path) + 1) AS r(i)
+        GROUP BY ALL
+        -- Grafana's flame graph fails on no rows, so an empty one says why.
+        UNION ALL
+        SELECT ['<no spans for this trace id>'], 0, 0, 0, '<no spans for this trace id>'
+        WHERE NOT EXISTS (FROM leaves)
+    )
+    SELECT level, value, self, label
+    ORDER BY node;
+    
+    -- Where the bytes of one trace go, as paths: service, span name, then
+    -- 'span attributes' and the attribute key. 'other' is the rest of each span:
+    -- keys, ids, timestamps, names. Sizes are of the text of the values.
+    CREATE OR REPLACE MACRO attribute_flame_paths(tid) AS TABLE
+    WITH attrs AS (
+        SELECT service_name, span_name, a.key AS attr, sum(length(a.value::VARCHAR))::BIGINT AS bytes
+        FROM (
+            SELECT service_name, span_name,
+                   unnest(map_entries(json_transform(span_attributes, '"MAP(VARCHAR, JSON)"'))) AS a
+            FROM trace_spans(tid)
+            WHERE span_attributes IS NOT NULL
+        )
+        GROUP BY ALL
+    ),
+    totals AS (
+        SELECT service_name, span_name, sum(span_bytes)::BIGINT AS bytes
+        FROM trace_spans(tid)
+        GROUP BY ALL
+    ),
+    attr_totals AS (
+        SELECT service_name, span_name, sum(bytes) AS bytes FROM attrs GROUP BY ALL
+    ),
+    leaves AS (
+        SELECT [service_name, span_name, 'span attributes', attr] AS path, bytes AS self FROM attrs
+        UNION ALL
+        SELECT [t.service_name, t.span_name, 'other'], greatest(t.bytes - coalesce(a.bytes, 0), 0)
+        FROM totals AS t
+        LEFT JOIN attr_totals AS a USING (service_name, span_name)
+    )
+    SELECT
+        CASE WHEN (SELECT count(DISTINCT path[1]) FROM leaves) > 1 THEN list_prepend('all', path) ELSE path END AS path,
+        self
+    FROM leaves;
+    
+    -- The same, as the rows of a Grafana flame graph.
+    CREATE OR REPLACE MACRO attribute_flame(tid) AS TABLE
+    WITH leaves AS (FROM attribute_flame_paths(tid))
+    FROM (
+        SELECT
+            path[1:i] AS node,
+            i - 1 AS level,
+            CAST(sum(self) AS BIGINT) AS value,
+            coalesce(CAST(sum(self) FILTER (WHERE i = len(path)) AS BIGINT), 0) AS self,
+            path[i] AS label
+        FROM leaves, range(1, len(path) + 1) AS r(i)
+        GROUP BY ALL
+        UNION ALL
+        SELECT ['<no spans for this trace id>'], 0, 0, 0, '<no spans for this trace id>'
+        WHERE NOT EXISTS (FROM leaves)
+    )
+    SELECT level, value, self, label
+    ORDER BY node;
+    
+    -- When each service's spans in one trace started: spans per service in steps
+    -- from the trace's first span to its end. A step is a round number of
+    -- milliseconds wide (1, 2 or 5 times a power of ten, at least 1 ms), the
+    -- smallest that gives about 150 steps or fewer, and there are at least 20 steps.
+    -- Round widths keep the ticks of the chart's time axis short, like 0, 200, 400.
+    -- Every service has every step, with 0 spans where it started none, so a short
+    -- trace still has a time axis. ms_since_start is the start of the step, in whole
+    -- milliseconds.
+    CREATE OR REPLACE MACRO trace_timeline(tid) AS TABLE
+    WITH s AS (SELECT service_name, start_ns, start_ns + duration_ms * 1e6 AS end_ns FROM trace_spans(tid)),
+    r AS (
+        SELECT min(start_ns) AS t0,
+               greatest((max(end_ns) - min(start_ns)) / 1e6, 0) AS span_ms,
+               greatest(greatest((max(end_ns) - min(start_ns)) / 1e6, 0) / 150, 1) AS raw_ms
+        FROM s
+    ),
+    b AS (
+        SELECT t0, span_ms,
+               power(10, floor(log10(raw_ms))) * CASE
+                   WHEN raw_ms / power(10, floor(log10(raw_ms))) <= 1 THEN 1
+                   WHEN raw_ms / power(10, floor(log10(raw_ms))) <= 2 THEN 2
+                   WHEN raw_ms / power(10, floor(log10(raw_ms))) <= 5 THEN 5
+                   ELSE 10
+               END AS width_ms
+        FROM r
+    ),
+    c AS (
+        SELECT service_name, floor((start_ns - b.t0) / (b.width_ms * 1e6))::BIGINT AS step, count(*) AS spans
+        FROM s, b
+        GROUP BY ALL
+    )
+    SELECT (g.step * b.width_ms)::BIGINT AS ms_since_start,
+           v.service_name,
+           coalesce(c.spans, 0) AS spans
+    FROM b
+    CROSS JOIN range(greatest(floor(b.span_ms / b.width_ms) + 1, 20)::BIGINT) AS g(step)
+    CROSS JOIN (SELECT DISTINCT service_name FROM s) AS v
+    LEFT JOIN c ON c.service_name = v.service_name AND c.step = g.step
+    ORDER BY ms_since_start;
+    
+    -- An attribute value of any JSON type, as an OTLP AnyValue. Nesting is followed
+    -- three levels down; deeper values are written as a string.
+    CREATE OR REPLACE MACRO otlp_any3(v) AS
+    CASE json_type(v)
+        WHEN 'VARCHAR' THEN json_object('stringValue', from_json(v, '"VARCHAR"'))
+        WHEN 'BIGINT' THEN json_object('intValue', from_json(v, '"BIGINT"')::VARCHAR)
+        WHEN 'UBIGINT' THEN json_object('intValue', from_json(v, '"UBIGINT"')::VARCHAR)
+        WHEN 'DOUBLE' THEN json_object('doubleValue', from_json(v, '"DOUBLE"'))
+        WHEN 'BOOLEAN' THEN json_object('boolValue', from_json(v, '"BOOLEAN"'))
+        WHEN 'NULL' THEN json_object()
+        ELSE json_object('stringValue', v::VARCHAR)
+    END;
+    CREATE OR REPLACE MACRO otlp_any2(v) AS
+    CASE json_type(v)
+        WHEN 'ARRAY' THEN json_object('arrayValue', json_object('values', list_transform(from_json(v, '["JSON"]'), lambda x: otlp_any3(x))))
+        WHEN 'OBJECT' THEN json_object('kvlistValue', json_object('values',
+            list_transform(map_entries(from_json(v, '"MAP(VARCHAR, JSON)"')), lambda e: json_object('key', e.key, 'value', otlp_any3(e.value)))))
+        ELSE otlp_any3(v)
+    END;
+    CREATE OR REPLACE MACRO otlp_any1(v) AS
+    CASE json_type(v)
+        WHEN 'ARRAY' THEN json_object('arrayValue', json_object('values', list_transform(from_json(v, '["JSON"]'), lambda x: otlp_any2(x))))
+        WHEN 'OBJECT' THEN json_object('kvlistValue', json_object('values',
+            list_transform(map_entries(from_json(v, '"MAP(VARCHAR, JSON)"')), lambda e: json_object('key', e.key, 'value', otlp_any2(e.value)))))
+        ELSE otlp_any3(v)
+    END;
+    -- A JSON object of attributes, as an OTLP list of key and value.
+    CREATE OR REPLACE MACRO otlp_attributes(j) AS
+    coalesce(
+        list_transform(map_entries(from_json(j::JSON, '"MAP(VARCHAR, JSON)"')), lambda e: json_object('key', e.key, 'value', otlp_any1(e.value))),
+        []::JSON[]);
+    
+    -- One trace, as OTLP/JSON for a file: one line per span, each a complete
+    -- ExportTraceServiceRequest with a single span, as the file exporter of the
+    -- collector writes them, so that the otlpjsonfile receiver and read_otlp_traces
+    -- read it back. A span at a time keeps memory flat for a trace of any size.
+    CREATE OR REPLACE MACRO otlp_trace_jsonl(tid) AS TABLE
+    SELECT to_json({
+        'resourceSpans': [{
+            'resource': {'attributes': otlp_attributes(resource_attributes)},
+            'scopeSpans': [{
+                'scope': {'name': coalesce(scope_name, ''), 'version': coalesce(scope_version, ''), 'attributes': otlp_attributes(scope_attributes)},
+                'spans': [{
+                    'traceId': trace_id,
+                    'spanId': span_id,
+                    'parentSpanId': coalesce(parent_span_id, ''),
+                    'traceState': coalesce(trace_state, ''),
+                    'flags': coalesce(flags, 0),
+                    'name': name,
+                    'kind': kind,
+                    'startTimeUnixNano': epoch_ns(start_time_unix_nano)::VARCHAR,
+                    'endTimeUnixNano': (epoch_ns(start_time_unix_nano) + duration_time_unix_nano)::VARCHAR,
+                    'attributes': otlp_attributes(span_attributes),
+                    'droppedAttributesCount': coalesce(dropped_attributes_count, 0),
+                    'events': coalesce(list_transform(from_json(events_json::JSON, '["JSON"]'), lambda e: json_object(
+                        'timeUnixNano', from_json(e->'time_unix_nano', '"UBIGINT"')::VARCHAR,
+                        'name', coalesce(from_json(e->'name', '"VARCHAR"'), ''),
+                        'attributes', otlp_attributes(e->'attributes'))), []::JSON[]),
+                    'droppedEventsCount': coalesce(dropped_events_count, 0),
+                    'links': coalesce(list_transform(from_json(links_json::JSON, '["JSON"]'), lambda l: json_object(
+                        'traceId', coalesce(from_json(l->'trace_id', '"VARCHAR"'), ''),
+                        'spanId', coalesce(from_json(l->'span_id', '"VARCHAR"'), ''),
+                        'traceState', coalesce(from_json(l->'trace_state', '"VARCHAR"'), ''),
+                        'attributes', otlp_attributes(l->'attributes'))), []::JSON[]),
+                    'droppedLinksCount': coalesce(dropped_links_count, 0),
+                    'status': {'code': coalesce(status_code, 0), 'message': coalesce(status_status_message, '')}
+                }]
+            }]
+        }]
+    }) AS line
+    FROM lake.main.otlp_traces
+    WHERE trace_id = tid;
+    
+    -- What each collector's tap reports every 15 seconds, as metrics: its own
+    -- counters, and the metrics of its processors and its exporter.
+    CREATE OR REPLACE VIEW tap_metrics AS
+    SELECT service_instance_id AS instance, time_unix_nano AS time, name,
+           coalesce(double_value, int_value::DOUBLE) AS "value", metric_attributes::JSON AS attrs
+    FROM lake.main.otlp_metrics_sum
+    WHERE service_name = 'alloy-tap'
+    UNION ALL
+    SELECT service_instance_id, time_unix_nano, name,
+           coalesce(double_value, int_value::DOUBLE), metric_attributes::JSON
+    FROM lake.main.otlp_metrics_gauge
+    WHERE service_name = 'alloy-tap';
+    
+    -- One row per collector and report. The counters add up from the start of a
+    -- session.
+    CREATE OR REPLACE VIEW tap_stats AS
+    SELECT
+        instance,
+        time,
+        max("value") FILTER (WHERE name = 'alloy.tap.spans.seen') AS spans_seen,
+        max("value") FILTER (WHERE name = 'alloy.tap.spans.skipped') AS spans_skipped,
+        max("value") FILTER (WHERE name = 'alloy.tap.spans.kept') AS spans_kept,
+        max("value") FILTER (WHERE name = 'alloy.tap.bytes.received') AS bytes_received,
+        max("value") FILTER (WHERE name = 'alloy.tap.buffer.bytes') AS buffer_bytes,
+        max("value") FILTER (WHERE name = 'otelcol_exporter_sent_spans') AS spans_sent,
+        max("value") FILTER (WHERE name = 'otelcol_exporter_enqueue_size_bytes_sum' AND (attrs->>'exporter') = 'otlp_http') AS bytes_sent,
+        coalesce(sum("value") FILTER (WHERE name = 'otelcol_exporter_enqueue_failed_spans'), 0) AS spans_enqueue_failed,
+        coalesce(sum("value") FILTER (WHERE name = 'otelcol_exporter_send_failed_spans'), 0) AS spans_send_failed,
+        coalesce(sum("value") FILTER (WHERE name IN ('otelcol_exporter_send_failed_spans', 'otelcol_exporter_enqueue_failed_spans')), 0) AS spans_failed,
+        max("value") FILTER (WHERE name = 'otelcol_exporter_queue_size' AND (attrs->>'data_type') = 'traces') AS queue_size
+    FROM tap_metrics
+    GROUP BY instance, time;
+    
+    -- The same, as a rate per second between two reports.
+    CREATE OR REPLACE VIEW tap_rates AS
+    WITH d AS (
+        SELECT
+            instance, time, buffer_bytes, queue_size,
+            epoch(time) - epoch(lag(time) OVER w) AS seconds,
+            greatest(spans_seen - lag(spans_seen) OVER w, 0) AS d_seen,
+            greatest(spans_skipped - lag(spans_skipped) OVER w, 0) AS d_skipped,
+            greatest(spans_kept - lag(spans_kept) OVER w, 0) AS d_kept,
+            greatest(bytes_received - lag(bytes_received) OVER w, 0) AS d_received,
+            greatest(spans_sent - lag(spans_sent) OVER w, 0) AS d_sent,
+            greatest(bytes_sent - lag(bytes_sent) OVER w, 0) AS d_bytes_sent,
+            greatest(spans_enqueue_failed - lag(spans_enqueue_failed) OVER w, 0) AS d_enqueue_failed,
+            greatest(spans_send_failed - lag(spans_send_failed) OVER w, 0) AS d_send_failed,
+            greatest(spans_failed - lag(spans_failed) OVER w, 0) AS d_failed
+        FROM tap_stats
+        WINDOW w AS (PARTITION BY instance ORDER BY time)
+    )
+    SELECT
+        instance, time, buffer_bytes, queue_size,
+        d_seen / seconds AS spans_seen_per_s,
+        d_skipped / seconds AS spans_skipped_per_s,
+        d_kept / seconds AS spans_kept_per_s,
+        d_received / seconds AS bytes_received_per_s,
+        d_sent / seconds AS spans_sent_per_s,
+        d_bytes_sent / seconds AS bytes_sent_per_s,
+        d_enqueue_failed / seconds AS spans_enqueue_failed_per_s,
+        d_send_failed / seconds AS spans_send_failed_per_s,
+        d_failed / seconds AS spans_failed_per_s
+    FROM d
+    WHERE seconds > 0;
+    
+    -- What the processors the collectors ran report about themselves, as a rate per
+    -- second: items in and out, and spans filtered out.
+    CREATE OR REPLACE VIEW tap_processor_rates AS
+    WITH p AS (
+        SELECT
+            instance, time,
+            coalesce((attrs->>'processor'), (attrs->>'filter'), 'sampler') AS processor,
+            name AS metric,
+            (attrs->>'sampled') AS sampled,
+            attrs::VARCHAR AS a,
+            "value"
+        FROM tap_metrics
+        WHERE name LIKE 'otelcol_processor_%'
+    )
+    SELECT
+        instance, time, processor, metric, sampled,
+        greatest("value" - lag("value") OVER w, 0) / nullif(epoch(time) - epoch(lag(time) OVER w), 0) AS per_s
+    FROM p
+    WINDOW w AS (PARTITION BY instance, processor, metric, a ORDER BY time);
+    
+    -- What this lake holds, in one row, from its own data: when its spans start
+    -- and end, how many there are, and how many collectors reported. A recording
+    -- that you kept and open later says here what it is and from when.
+    CREATE OR REPLACE VIEW recording_info AS
+    SELECT
+        (SELECT min(start_time) FROM trace_summary) AS first_span,
+        (SELECT max(start_time) FROM trace_summary) AS last_span,
+        (SELECT count(*) FROM trace_summary) AS traces,
+        (SELECT sum(spans) FROM trace_summary) AS spans,
+        (SELECT count(DISTINCT root_service) FROM trace_summary) AS root_services,
+        (SELECT count(DISTINCT instance) FROM tap_stats) AS collectors;
+  # Grafana's DuckDB data source. It runs its own DuckDB over the same lake.
+  grafana-datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Capture
+        uid: capture
+        type: motherduck-duckdb-datasource
+        access: proxy
+        isDefault: true
+        editable: false
+        jsonData:
+          path: ""
+          initSql: "SET threads = 1;\nSET memory_limit = '2GB';\nSET preserve_insertion_order = false;\nSET temp_directory = '/duckdb-tmp';\nSET max_temp_directory_size = '1GiB';\nINSTALL ducklake;\nINSTALL sqlite;\nINSTALL otlp FROM community;\nLOAD otlp;\nLOAD ducklake;\nLOAD sqlite;\nATTACH 'ducklake:sqlite:/data/lake.sqlite' AS lake (DATA_PATH '/data/lake/', READ_ONLY);\n\n-- Table macros over what DuckDB received, for queries that name them.\nCREATE OR REPLACE MACRO traces() AS TABLE SELECT * FROM lake.main.otlp_traces;\nCREATE OR REPLACE MACRO logs() AS TABLE SELECT * FROM lake.main.otlp_logs;\nCREATE OR REPLACE MACRO metrics_sum() AS TABLE SELECT * FROM lake.main.otlp_metrics_sum;\nCREATE OR REPLACE MACRO metrics_gauge() AS TABLE SELECT * FROM lake.main.otlp_metrics_gauge;\n\n-- The recorded spans, as the collectors sent them.\nCREATE OR REPLACE VIEW spans AS\nSELECT\n    start_time_unix_nano AS start_time,\n    duration_time_unix_nano / 1e6 AS duration_ms,\n    trace_id,\n    span_id,\n    nullif(parent_span_id, '') AS parent_span_id,\n    service_name,\n    name AS span_name,\n    kind,\n    status_code,\n    status_code = 2 AS is_error,\n    status_status_message AS status_message,\n    span_attributes,\n    resource_attributes,\n    -- An estimate: the recorded spans carry no size, so this adds up the text of the span.\n    length(coalesce(span_attributes, '')) + length(coalesce(resource_attributes, ''))\n        + length(coalesce(name, '')) + length(coalesce(status_status_message, '')) + 60 AS size_bytes\nFROM traces();\n\n-- One row per trace.\nCREATE OR REPLACE VIEW trace_summary AS\nSELECT\n    trace_id,\n    min(start_time) AS start_time,\n    round((max(epoch_ns(start_time) + duration_ms * 1e6) - min(epoch_ns(start_time))) / 1e6, 2) AS duration_ms,\n    count(*) AS spans,\n    count(*) FILTER (WHERE is_error) AS errors,\n    count(*) FILTER (WHERE is_error) \u003e 0 AS has_error,\n    arg_min(service_name, struct_pack(has_parent := parent_span_id IS NOT NULL, started := start_time)) AS root_service,\n    arg_min(span_name, struct_pack(has_parent := parent_span_id IS NOT NULL, started := start_time)) AS root_span,\n    sum(size_bytes) AS size_bytes\nFROM spans\nGROUP BY trace_id;\n\n-- The Parquet files the lake holds now, one row each: the table, the size of\n-- the file, and when its newest data starts (the latest of the start and time\n-- columns of the file). The catalog keeps no history of the size, so the size over time is\n-- the size of the files by the time of their data.\nCREATE OR REPLACE MACRO lake_files() AS TABLE\nSELECT t.table_name, f.data_file_id, any_value(f.file_size_bytes) AS bytes,\n       max(s.max_value::TIMESTAMP_NS) AS time\nFROM __ducklake_metadata_lake.ducklake_data_file AS f\nJOIN __ducklake_metadata_lake.ducklake_table AS t ON t.table_id = f.table_id AND t.end_snapshot IS NULL\nJOIN __ducklake_metadata_lake.ducklake_column AS c ON c.table_id = f.table_id AND c.end_snapshot IS NULL\n    AND c.column_name IN ('start_time_unix_nano', 'time_unix_nano')\nJOIN __ducklake_metadata_lake.ducklake_file_column_stats AS s ON s.data_file_id = f.data_file_id AND s.column_id = c.column_id\nWHERE f.end_snapshot IS NULL\nGROUP BY t.table_name, f.data_file_id;\n\n-- The spans of one trace, for the trace dashboard. span_bytes is the size\n-- estimate of the span, start_ns its start in nanoseconds. parent_missing is\n-- true when a span has a parent_span_id, but that parent isn't in the capture,\n-- for example because a processor dropped it.\nCREATE OR REPLACE MACRO trace_spans(tid) AS TABLE\nWITH w AS (SELECT * FROM spans WHERE trace_id = tid)\nSELECT w.*, w.size_bytes AS span_bytes, epoch_ns(w.start_time) AS start_ns,\n       w.parent_span_id IS NOT NULL AND p.span_id IS NULL AS parent_missing\nFROM w\nLEFT JOIN (SELECT DISTINCT span_id FROM w) AS p ON p.span_id = w.parent_span_id;\n\n-- The span tree of one trace, as paths: one row per path from the root to a\n-- frame, with the frame's own value. Each frame is \"service: span name\".\n-- metric is 'bytes' or 'spans'. Spans whose parent isn't in the capture hang\n-- under a \"\u003cmissing parent\u003e\" frame. A \"trace\" frame is the root only when\n-- there is more than one top-level frame, because Grafana's flame graph\n-- collapses a frame with a single, almost as big child into one.\nCREATE OR REPLACE MACRO trace_flame_paths(tid, metric) AS TABLE\nWITH RECURSIVE t AS (\n    SELECT span_id, parent_span_id, parent_missing,\n           service_name || ': ' || span_name AS frame,\n           CASE WHEN metric = 'spans' THEN 1 ELSE span_bytes END AS v\n    FROM trace_spans(tid)\n),\npaths(span_id, path) AS (\n    SELECT span_id, CASE WHEN parent_missing THEN ['\u003cmissing parent\u003e', frame] ELSE [frame] END\n    FROM t\n    WHERE parent_span_id IS NULL OR parent_missing\n    UNION ALL\n    SELECT c.span_id, list_append(p.path, c.frame)\n    FROM t AS c\n    JOIN paths AS p ON c.parent_span_id = p.span_id\n    WHERE NOT c.parent_missing AND len(p.path) \u003c 200\n),\nleaves AS (\n    SELECT p.path, sum(t.v)::BIGINT AS self\n    FROM paths AS p JOIN t USING (span_id)\n    GROUP BY p.path\n)\nSELECT\n    CASE WHEN (SELECT count(DISTINCT path[1]) FROM leaves) \u003e 1 THEN list_prepend('trace', path) ELSE path END AS path,\n    self\nFROM leaves;\n\n-- The same, as the rows of a Grafana flame graph: level, value, self, label.\n-- Each path is split into its prefixes, and a frame is one prefix. Its value\n-- adds up every path under it, and its self the paths that end there.\nCREATE OR REPLACE MACRO trace_flame(tid, metric) AS TABLE\nWITH leaves AS (FROM trace_flame_paths(tid, metric))\nFROM (\n    SELECT\n        path[1:i] AS node,\n        i - 1 AS level,\n        CAST(sum(self) AS BIGINT) AS value,\n        coalesce(CAST(sum(self) FILTER (WHERE i = len(path)) AS BIGINT), 0) AS self,\n        path[i] AS label\n    FROM leaves, range(1, len(path) + 1) AS r(i)\n    GROUP BY ALL\n    -- Grafana's flame graph fails on no rows, so an empty one says why.\n    UNION ALL\n    SELECT ['\u003cno spans for this trace id\u003e'], 0, 0, 0, '\u003cno spans for this trace id\u003e'\n    WHERE NOT EXISTS (FROM leaves)\n)\nSELECT level, value, self, label\nORDER BY node;\n\n-- Where the bytes of one trace go, as paths: service, span name, then\n-- 'span attributes' and the attribute key. 'other' is the rest of each span:\n-- keys, ids, timestamps, names. Sizes are of the text of the values.\nCREATE OR REPLACE MACRO attribute_flame_paths(tid) AS TABLE\nWITH attrs AS (\n    SELECT service_name, span_name, a.key AS attr, sum(length(a.value::VARCHAR))::BIGINT AS bytes\n    FROM (\n        SELECT service_name, span_name,\n               unnest(map_entries(json_transform(span_attributes, '\"MAP(VARCHAR, JSON)\"'))) AS a\n        FROM trace_spans(tid)\n        WHERE span_attributes IS NOT NULL\n    )\n    GROUP BY ALL\n),\ntotals AS (\n    SELECT service_name, span_name, sum(span_bytes)::BIGINT AS bytes\n    FROM trace_spans(tid)\n    GROUP BY ALL\n),\nattr_totals AS (\n    SELECT service_name, span_name, sum(bytes) AS bytes FROM attrs GROUP BY ALL\n),\nleaves AS (\n    SELECT [service_name, span_name, 'span attributes', attr] AS path, bytes AS self FROM attrs\n    UNION ALL\n    SELECT [t.service_name, t.span_name, 'other'], greatest(t.bytes - coalesce(a.bytes, 0), 0)\n    FROM totals AS t\n    LEFT JOIN attr_totals AS a USING (service_name, span_name)\n)\nSELECT\n    CASE WHEN (SELECT count(DISTINCT path[1]) FROM leaves) \u003e 1 THEN list_prepend('all', path) ELSE path END AS path,\n    self\nFROM leaves;\n\n-- The same, as the rows of a Grafana flame graph.\nCREATE OR REPLACE MACRO attribute_flame(tid) AS TABLE\nWITH leaves AS (FROM attribute_flame_paths(tid))\nFROM (\n    SELECT\n        path[1:i] AS node,\n        i - 1 AS level,\n        CAST(sum(self) AS BIGINT) AS value,\n        coalesce(CAST(sum(self) FILTER (WHERE i = len(path)) AS BIGINT), 0) AS self,\n        path[i] AS label\n    FROM leaves, range(1, len(path) + 1) AS r(i)\n    GROUP BY ALL\n    UNION ALL\n    SELECT ['\u003cno spans for this trace id\u003e'], 0, 0, 0, '\u003cno spans for this trace id\u003e'\n    WHERE NOT EXISTS (FROM leaves)\n)\nSELECT level, value, self, label\nORDER BY node;\n\n-- When each service's spans in one trace started: spans per service in steps\n-- from the trace's first span to its end. A step is a round number of\n-- milliseconds wide (1, 2 or 5 times a power of ten, at least 1 ms), the\n-- smallest that gives about 150 steps or fewer, and there are at least 20 steps.\n-- Round widths keep the ticks of the chart's time axis short, like 0, 200, 400.\n-- Every service has every step, with 0 spans where it started none, so a short\n-- trace still has a time axis. ms_since_start is the start of the step, in whole\n-- milliseconds.\nCREATE OR REPLACE MACRO trace_timeline(tid) AS TABLE\nWITH s AS (SELECT service_name, start_ns, start_ns + duration_ms * 1e6 AS end_ns FROM trace_spans(tid)),\nr AS (\n    SELECT min(start_ns) AS t0,\n           greatest((max(end_ns) - min(start_ns)) / 1e6, 0) AS span_ms,\n           greatest(greatest((max(end_ns) - min(start_ns)) / 1e6, 0) / 150, 1) AS raw_ms\n    FROM s\n),\nb AS (\n    SELECT t0, span_ms,\n           power(10, floor(log10(raw_ms))) * CASE\n               WHEN raw_ms / power(10, floor(log10(raw_ms))) \u003c= 1 THEN 1\n               WHEN raw_ms / power(10, floor(log10(raw_ms))) \u003c= 2 THEN 2\n               WHEN raw_ms / power(10, floor(log10(raw_ms))) \u003c= 5 THEN 5\n               ELSE 10\n           END AS width_ms\n    FROM r\n),\nc AS (\n    SELECT service_name, floor((start_ns - b.t0) / (b.width_ms * 1e6))::BIGINT AS step, count(*) AS spans\n    FROM s, b\n    GROUP BY ALL\n)\nSELECT (g.step * b.width_ms)::BIGINT AS ms_since_start,\n       v.service_name,\n       coalesce(c.spans, 0) AS spans\nFROM b\nCROSS JOIN range(greatest(floor(b.span_ms / b.width_ms) + 1, 20)::BIGINT) AS g(step)\nCROSS JOIN (SELECT DISTINCT service_name FROM s) AS v\nLEFT JOIN c ON c.service_name = v.service_name AND c.step = g.step\nORDER BY ms_since_start;\n\n-- An attribute value of any JSON type, as an OTLP AnyValue. Nesting is followed\n-- three levels down; deeper values are written as a string.\nCREATE OR REPLACE MACRO otlp_any3(v) AS\nCASE json_type(v)\n    WHEN 'VARCHAR' THEN json_object('stringValue', from_json(v, '\"VARCHAR\"'))\n    WHEN 'BIGINT' THEN json_object('intValue', from_json(v, '\"BIGINT\"')::VARCHAR)\n    WHEN 'UBIGINT' THEN json_object('intValue', from_json(v, '\"UBIGINT\"')::VARCHAR)\n    WHEN 'DOUBLE' THEN json_object('doubleValue', from_json(v, '\"DOUBLE\"'))\n    WHEN 'BOOLEAN' THEN json_object('boolValue', from_json(v, '\"BOOLEAN\"'))\n    WHEN 'NULL' THEN json_object()\n    ELSE json_object('stringValue', v::VARCHAR)\nEND;\nCREATE OR REPLACE MACRO otlp_any2(v) AS\nCASE json_type(v)\n    WHEN 'ARRAY' THEN json_object('arrayValue', json_object('values', list_transform(from_json(v, '[\"JSON\"]'), lambda x: otlp_any3(x))))\n    WHEN 'OBJECT' THEN json_object('kvlistValue', json_object('values',\n        list_transform(map_entries(from_json(v, '\"MAP(VARCHAR, JSON)\"')), lambda e: json_object('key', e.key, 'value', otlp_any3(e.value)))))\n    ELSE otlp_any3(v)\nEND;\nCREATE OR REPLACE MACRO otlp_any1(v) AS\nCASE json_type(v)\n    WHEN 'ARRAY' THEN json_object('arrayValue', json_object('values', list_transform(from_json(v, '[\"JSON\"]'), lambda x: otlp_any2(x))))\n    WHEN 'OBJECT' THEN json_object('kvlistValue', json_object('values',\n        list_transform(map_entries(from_json(v, '\"MAP(VARCHAR, JSON)\"')), lambda e: json_object('key', e.key, 'value', otlp_any2(e.value)))))\n    ELSE otlp_any3(v)\nEND;\n-- A JSON object of attributes, as an OTLP list of key and value.\nCREATE OR REPLACE MACRO otlp_attributes(j) AS\ncoalesce(\n    list_transform(map_entries(from_json(j::JSON, '\"MAP(VARCHAR, JSON)\"')), lambda e: json_object('key', e.key, 'value', otlp_any1(e.value))),\n    []::JSON[]);\n\n-- One trace, as OTLP/JSON for a file: one line per span, each a complete\n-- ExportTraceServiceRequest with a single span, as the file exporter of the\n-- collector writes them, so that the otlpjsonfile receiver and read_otlp_traces\n-- read it back. A span at a time keeps memory flat for a trace of any size.\nCREATE OR REPLACE MACRO otlp_trace_jsonl(tid) AS TABLE\nSELECT to_json({\n    'resourceSpans': [{\n        'resource': {'attributes': otlp_attributes(resource_attributes)},\n        'scopeSpans': [{\n            'scope': {'name': coalesce(scope_name, ''), 'version': coalesce(scope_version, ''), 'attributes': otlp_attributes(scope_attributes)},\n            'spans': [{\n                'traceId': trace_id,\n                'spanId': span_id,\n                'parentSpanId': coalesce(parent_span_id, ''),\n                'traceState': coalesce(trace_state, ''),\n                'flags': coalesce(flags, 0),\n                'name': name,\n                'kind': kind,\n                'startTimeUnixNano': epoch_ns(start_time_unix_nano)::VARCHAR,\n                'endTimeUnixNano': (epoch_ns(start_time_unix_nano) + duration_time_unix_nano)::VARCHAR,\n                'attributes': otlp_attributes(span_attributes),\n                'droppedAttributesCount': coalesce(dropped_attributes_count, 0),\n                'events': coalesce(list_transform(from_json(events_json::JSON, '[\"JSON\"]'), lambda e: json_object(\n                    'timeUnixNano', from_json(e-\u003e'time_unix_nano', '\"UBIGINT\"')::VARCHAR,\n                    'name', coalesce(from_json(e-\u003e'name', '\"VARCHAR\"'), ''),\n                    'attributes', otlp_attributes(e-\u003e'attributes'))), []::JSON[]),\n                'droppedEventsCount': coalesce(dropped_events_count, 0),\n                'links': coalesce(list_transform(from_json(links_json::JSON, '[\"JSON\"]'), lambda l: json_object(\n                    'traceId', coalesce(from_json(l-\u003e'trace_id', '\"VARCHAR\"'), ''),\n                    'spanId', coalesce(from_json(l-\u003e'span_id', '\"VARCHAR\"'), ''),\n                    'traceState', coalesce(from_json(l-\u003e'trace_state', '\"VARCHAR\"'), ''),\n                    'attributes', otlp_attributes(l-\u003e'attributes'))), []::JSON[]),\n                'droppedLinksCount': coalesce(dropped_links_count, 0),\n                'status': {'code': coalesce(status_code, 0), 'message': coalesce(status_status_message, '')}\n            }]\n        }]\n    }]\n}) AS line\nFROM lake.main.otlp_traces\nWHERE trace_id = tid;\n\n-- What each collector's tap reports every 15 seconds, as metrics: its own\n-- counters, and the metrics of its processors and its exporter.\nCREATE OR REPLACE VIEW tap_metrics AS\nSELECT service_instance_id AS instance, time_unix_nano AS time, name,\n       coalesce(double_value, int_value::DOUBLE) AS \"value\", metric_attributes::JSON AS attrs\nFROM lake.main.otlp_metrics_sum\nWHERE service_name = 'alloy-tap'\nUNION ALL\nSELECT service_instance_id, time_unix_nano, name,\n       coalesce(double_value, int_value::DOUBLE), metric_attributes::JSON\nFROM lake.main.otlp_metrics_gauge\nWHERE service_name = 'alloy-tap';\n\n-- One row per collector and report. The counters add up from the start of a\n-- session.\nCREATE OR REPLACE VIEW tap_stats AS\nSELECT\n    instance,\n    time,\n    max(\"value\") FILTER (WHERE name = 'alloy.tap.spans.seen') AS spans_seen,\n    max(\"value\") FILTER (WHERE name = 'alloy.tap.spans.skipped') AS spans_skipped,\n    max(\"value\") FILTER (WHERE name = 'alloy.tap.spans.kept') AS spans_kept,\n    max(\"value\") FILTER (WHERE name = 'alloy.tap.bytes.received') AS bytes_received,\n    max(\"value\") FILTER (WHERE name = 'alloy.tap.buffer.bytes') AS buffer_bytes,\n    max(\"value\") FILTER (WHERE name = 'otelcol_exporter_sent_spans') AS spans_sent,\n    max(\"value\") FILTER (WHERE name = 'otelcol_exporter_enqueue_size_bytes_sum' AND (attrs-\u003e\u003e'exporter') = 'otlp_http') AS bytes_sent,\n    coalesce(sum(\"value\") FILTER (WHERE name = 'otelcol_exporter_enqueue_failed_spans'), 0) AS spans_enqueue_failed,\n    coalesce(sum(\"value\") FILTER (WHERE name = 'otelcol_exporter_send_failed_spans'), 0) AS spans_send_failed,\n    coalesce(sum(\"value\") FILTER (WHERE name IN ('otelcol_exporter_send_failed_spans', 'otelcol_exporter_enqueue_failed_spans')), 0) AS spans_failed,\n    max(\"value\") FILTER (WHERE name = 'otelcol_exporter_queue_size' AND (attrs-\u003e\u003e'data_type') = 'traces') AS queue_size\nFROM tap_metrics\nGROUP BY instance, time;\n\n-- The same, as a rate per second between two reports.\nCREATE OR REPLACE VIEW tap_rates AS\nWITH d AS (\n    SELECT\n        instance, time, buffer_bytes, queue_size,\n        epoch(time) - epoch(lag(time) OVER w) AS seconds,\n        greatest(spans_seen - lag(spans_seen) OVER w, 0) AS d_seen,\n        greatest(spans_skipped - lag(spans_skipped) OVER w, 0) AS d_skipped,\n        greatest(spans_kept - lag(spans_kept) OVER w, 0) AS d_kept,\n        greatest(bytes_received - lag(bytes_received) OVER w, 0) AS d_received,\n        greatest(spans_sent - lag(spans_sent) OVER w, 0) AS d_sent,\n        greatest(bytes_sent - lag(bytes_sent) OVER w, 0) AS d_bytes_sent,\n        greatest(spans_enqueue_failed - lag(spans_enqueue_failed) OVER w, 0) AS d_enqueue_failed,\n        greatest(spans_send_failed - lag(spans_send_failed) OVER w, 0) AS d_send_failed,\n        greatest(spans_failed - lag(spans_failed) OVER w, 0) AS d_failed\n    FROM tap_stats\n    WINDOW w AS (PARTITION BY instance ORDER BY time)\n)\nSELECT\n    instance, time, buffer_bytes, queue_size,\n    d_seen / seconds AS spans_seen_per_s,\n    d_skipped / seconds AS spans_skipped_per_s,\n    d_kept / seconds AS spans_kept_per_s,\n    d_received / seconds AS bytes_received_per_s,\n    d_sent / seconds AS spans_sent_per_s,\n    d_bytes_sent / seconds AS bytes_sent_per_s,\n    d_enqueue_failed / seconds AS spans_enqueue_failed_per_s,\n    d_send_failed / seconds AS spans_send_failed_per_s,\n    d_failed / seconds AS spans_failed_per_s\nFROM d\nWHERE seconds \u003e 0;\n\n-- What the processors the collectors ran report about themselves, as a rate per\n-- second: items in and out, and spans filtered out.\nCREATE OR REPLACE VIEW tap_processor_rates AS\nWITH p AS (\n    SELECT\n        instance, time,\n        coalesce((attrs-\u003e\u003e'processor'), (attrs-\u003e\u003e'filter'), 'sampler') AS processor,\n        name AS metric,\n        (attrs-\u003e\u003e'sampled') AS sampled,\n        attrs::VARCHAR AS a,\n        \"value\"\n    FROM tap_metrics\n    WHERE name LIKE 'otelcol_processor_%'\n)\nSELECT\n    instance, time, processor, metric, sampled,\n    greatest(\"value\" - lag(\"value\") OVER w, 0) / nullif(epoch(time) - epoch(lag(time) OVER w), 0) AS per_s\nFROM p\nWINDOW w AS (PARTITION BY instance, processor, metric, a ORDER BY time);\n\n-- What this lake holds, in one row, from its own data: when its spans start\n-- and end, how many there are, and how many collectors reported. A recording\n-- that you kept and open later says here what it is and from when.\nCREATE OR REPLACE VIEW recording_info AS\nSELECT\n    (SELECT min(start_time) FROM trace_summary) AS first_span,\n    (SELECT max(start_time) FROM trace_summary) AS last_span,\n    (SELECT count(*) FROM trace_summary) AS traces,\n    (SELECT sum(spans) FROM trace_summary) AS spans,\n    (SELECT count(DISTINCT root_service) FROM trace_summary) AS root_services,\n    (SELECT count(DISTINCT instance) FROM tap_stats) AS collectors;"
+  grafana-dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: capture
+        folder: Telemetry capture
+        type: file
+        disableDeletion: true
+        allowUiUpdates: true
+        options:
+          path: /var/lib/grafana/dashboards/capture
+  overview.json: |
+    {
+      "uid": "capture-overview",
+      "title": "Overview",
+      "description": "How the collectors, the processors and the capture session are doing, where the telemetry comes from, and how big, how long and how wide the traces of a capture are, by root service.",
+      "tags": [
+        "capture"
+      ],
+      "editable": true,
+      "schemaVersion": 41,
+      "graphTooltip": 2,
+      "time": {
+        "from": "now-30m",
+        "to": "now"
+      },
+      "refresh": "30s",
+      "timepicker": {},
+      "links": [],
+      "templating": {
+        "list": [
+          {
+            "name": "service",
+            "label": "Root service",
+            "type": "query",
+            "datasource": {
+              "type": "motherduck-duckdb-datasource",
+              "uid": "capture"
+            },
+            "query": "SELECT DISTINCT root_service FROM trace_summary WHERE $__timeFilter(start_time) AND root_service IS NOT NULL AND position(chr(39) IN root_service) = 0 ORDER BY 1",
+            "definition": "root services of the traces in the time range",
+            "refresh": 2,
+            "sort": 1,
+            "multi": true,
+            "includeAll": true,
+            "allValue": "'__all__'",
+            "current": {
+              "text": [
+                "All"
+              ],
+              "value": [
+                "$__all"
+              ],
+              "selected": true
+            },
+            "options": [],
+            "regex": "",
+            "allowCustomValue": false,
+            "description": "Shows only the traces of these root services in the Telemetry quality, Size, Duration and Span count rows, and only the spans of these services in Spans per second, by service. It does not filter the Collectors, Sampling and filtering, and Capture session rows, which have no service. Services whose name contains an apostrophe are left out of the list; they are in All. The All value is written with its quotes because Grafana inserts it as it is."
+          },
+          {
+            "name": "traces_to_list",
+            "label": "Traces to list",
+            "type": "textbox",
+            "query": "10",
+            "current": {
+              "text": "10",
+              "value": "10",
+              "selected": false
+            },
+            "options": [
+              {
+                "selected": true,
+                "text": "10",
+                "value": "10"
+              }
+            ],
+            "description": "How many traces each table lists: any number, 10 by default, at most 10,000. A table shows as many rows at once as fit its height and pages the rest; drag a panel taller to see more at once. Anything that is not a number lists 10."
+          },
+          {
+            "name": "services_shown",
+            "label": "Services per chart",
+            "type": "textbox",
+            "query": "10",
+            "current": {
+              "text": "10",
+              "value": "10",
+              "selected": false
+            },
+            "options": [
+              {
+                "selected": true,
+                "text": "10",
+                "value": "10"
+              }
+            ],
+            "description": "How many root services each chart splits its bars by: the services with the most traces, and the rest as other. Any number from 1 to 50, 10 by default. Anything that is not a number shows 10."
+          }
+        ]
+      },
+      "annotations": {
+        "list": []
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "row",
+          "title": "Collectors",
+          "collapsed": false,
+          "gridPos": {
+            "x": 0,
+            "y": 0,
+            "w": 24,
+            "h": 1
+          },
+          "panels": [],
+          "description": ""
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Collectors reporting",
+          "description": "How many collectors have a tap that reported in each minute. It should equal the number of collectors you expected to observe. A drop means a collector restarted, lost the session file, or can no longer reach the capture.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 1,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, count(DISTINCT instance) AS collectors\nFROM tap_stats WHERE $__timeFilter(time) GROUP BY 1 ORDER BY 1",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "MB received by the tap per second, by collector",
+          "description": "Size of the spans that reach each tap, before processing. Look for each collector sending about the same volume, which means the load is spread evenly; one collector far above the others is a hot spot, and one at zero may not be tapped or may be down. If spans are balanced but MB is not, some collectors carry larger spans.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 8,
+            "y": 1,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH r AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance AS name, avg(bytes_received_per_s) AS v\n  FROM tap_rates WHERE $__timeFilter(time) GROUP BY ALL\n)\nPIVOT r ON name USING sum(v) GROUP BY time ORDER BY time",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "Bps",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 7,
+          "type": "timeseries",
+          "title": "Send queue size, by collector",
+          "description": "What each tap's exporter holds until the capture accepts it: batches, or bytes when queue_directory is set. Look for a queue that stays near zero. A queue that keeps growing means the capture is slow or away, and spans are lost when it is full (see Spans lost).",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 16,
+            "y": 1,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH r AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance AS name, avg(queue_size) AS v\n  FROM tap_rates WHERE $__timeFilter(time) GROUP BY ALL\n)\nPIVOT r ON name USING sum(v) GROUP BY time ORDER BY time",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Spans received by the tap per second, by collector",
+          "description": "Spans that reach each tap, before the filter and sampler processors. Look for each collector sending about the same volume, which means the load is spread evenly; one collector far above the others is a hot spot, and one at zero may not be tapped or may be down.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 8,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH r AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance AS name, avg(spans_seen_per_s) AS v\n  FROM tap_rates WHERE $__timeFilter(time) GROUP BY ALL\n)\nPIVOT r ON name USING sum(v) GROUP BY time ORDER BY time",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Spans lost per second, by cause",
+          "description": "Spans that were received by a tap but not recorded. This should stay at zero. Tap buffer full: the tap receives faster than it can process, so it skipped the batch instead of blocking your pipeline. Exporter queue full: the queue of unsent spans was full, so it dropped them. Send failed: the capture was unreachable or rejected them after the retries.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 8,
+            "y": 8,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH r AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance,\n         avg(spans_skipped_per_s) AS a, avg(spans_enqueue_failed_per_s) AS b, avg(spans_send_failed_per_s) AS c\n  FROM tap_rates WHERE $__timeFilter(time) GROUP BY ALL\n)\nSELECT time, sum(a) AS \"tap buffer full\", sum(b) AS \"exporter queue full\", sum(c) AS \"send failed\"\nFROM r GROUP BY time ORDER BY time",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 25,
+          "type": "row",
+          "title": "Sampling and filtering",
+          "collapsed": false,
+          "gridPos": {
+            "x": 0,
+            "y": 15,
+            "w": 24,
+            "h": 1
+          },
+          "panels": [],
+          "description": ""
+        },
+        {
+          "id": 9,
+          "type": "timeseries",
+          "title": "Spans dropped by the filter per second",
+          "description": "Spans removed by the filter processor, from the processor's own metrics. This is what you asked for, not a failure. Look for the volume you expected: a filter that matches nothing, or one that drops everything, is a configuration mistake. Compare it with Spans received above.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 16,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH a AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance, avg(per_s) AS v\n  FROM tap_processor_rates WHERE $__timeFilter(time) AND metric LIKE '%filter_spans%' GROUP BY ALL\n)\nSELECT time, sum(v) AS \"dropped by the filter\" FROM a GROUP BY time ORDER BY time",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 10,
+          "type": "timeseries",
+          "title": "Spans not sampled per second",
+          "description": "Spans the probabilistic sampler did not sample, from its own metrics. This is what you asked for, not a failure. Look for the share you expected: with a sampling percentage of 1, about 99% of the spans received should show here.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 8,
+            "y": 16,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH a AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance, avg(per_s) AS v\n  FROM tap_processor_rates WHERE $__timeFilter(time) AND metric LIKE '%sampler_count_spans_processed' AND sampled = 'false' GROUP BY ALL\n)\nSELECT time, sum(v) AS \"not sampled\" FROM a GROUP BY time ORDER BY time",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 26,
+          "type": "row",
+          "title": "Capture session (DuckDB)",
+          "collapsed": false,
+          "gridPos": {
+            "x": 0,
+            "y": 23,
+            "w": 24,
+            "h": 1
+          },
+          "panels": [],
+          "description": ""
+        },
+        {
+          "id": 27,
+          "type": "timeseries",
+          "title": "Lake size on disk, by table",
+          "description": "The Parquet data the session has stored, by table, added up over time (the catalog file is not counted). DuckLake keeps no history of its size, so each file counts from the time its newest data starts, and the line steps when a file is written or merged. Look for a total that approaches the size of the session's volume (capture.ingestBuffer.size): when the volume is full, the session stops accepting data. Traces should take most of it.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 24,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH f AS (SELECT table_name, time_bucket(INTERVAL 1 MINUTE, time) AS time, sum(bytes) AS bytes FROM lake_files() GROUP BY ALL),\ng AS (SELECT time, table_name, sum(bytes) OVER (PARTITION BY table_name ORDER BY time) AS bytes FROM f),\nx AS (SELECT time, table_name, bytes FROM g WHERE $__timeFilter(time))\nPIVOT x ON table_name USING sum(bytes) GROUP BY time ORDER BY time",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "decbytes",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 28,
+          "type": "timeseries",
+          "title": "Spans sent by the taps vs stored in the lake, per second",
+          "description": "The two lines should lie on top of each other. The taps' line counts the spans they sent, and the other counts the spans stored in the lake, by the time each span started. A stored line that stays below the sent line means the session received spans and did not keep them, or is falling behind. Spans that start long before they are sent, such as the spans of a trace that ran for hours, show up at their start time, so expect a difference for those.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 8,
+            "y": 24,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH sent AS (\n  SELECT time, sum(v) AS sent FROM (\n    SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance, avg(spans_sent_per_s) AS v\n    FROM tap_rates WHERE $__timeFilter(time) GROUP BY ALL\n  ) GROUP BY time\n),\nstored AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, start_time) AS time, count(*) / 60.0 AS stored\n  FROM spans WHERE $__timeFilter(start_time) GROUP BY 1\n)\nSELECT sent.time, sent.sent AS \"sent by the taps\", stored.stored AS \"stored in the lake\"\nFROM sent LEFT JOIN stored USING (time) ORDER BY sent.time",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 15,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "none"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 17,
+          "type": "row",
+          "title": "Telemetry quality",
+          "collapsed": false,
+          "gridPos": {
+            "x": 0,
+            "y": 31,
+            "w": 24,
+            "h": 1
+          },
+          "panels": [],
+          "description": ""
+        },
+        {
+          "id": 43,
+          "type": "timeseries",
+          "title": "Span bytes per second, by service (top 10)",
+          "description": "Where the volume comes from, in bytes: the size of the spans by the service that created them, per second, as an estimate from the text of each span. The 10 services with the most bytes, and the rest as other. Look for: the service that takes most of the bytes (the first to give fewer spans or fewer attributes), and a service whose bytes grow while its spans per second do not (spans getting heavier). The Root service variable filters this chart.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 16,
+            "y": 32,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH t AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, start_time) AS time, service_name AS name, size_bytes AS v\n  FROM spans WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], service_name))\n),\ntop AS (SELECT name FROM t GROUP BY name ORDER BY sum(v) DESC LIMIT 10),\nx AS (SELECT time, CASE WHEN name IN (SELECT name FROM top) THEN name ELSE 'other' END AS name, v FROM t)\nPIVOT x ON name USING sum(v) / 60.0 GROUP BY time ORDER BY time",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "Bps",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 13,
+          "type": "timeseries",
+          "title": "Traces containing an error, %",
+          "description": "With tail sampling that keeps only error traces, this share is what you would keep. Look for: a share near 100% (errors are probably not being marked correctly, or only failures reach this tap) or exactly 0% (errors are not being recorded as errors at all). The Root service variable filters this by the root service of each trace.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 32,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT time_bucket(INTERVAL 1 MINUTE, start_time) AS time, 100.0 * count(*) FILTER (WHERE has_error) / count(*) AS \"traces with an error\"\nFROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service)) GROUP BY 1 ORDER BY 1",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 15,
+          "type": "timeseries",
+          "title": "Spans per second, by service (top 10)",
+          "description": "Which services send the most spans. Consider fewer spans, or filtering some out in the collector (for example health checks). Look for: one service producing most of the volume (a chatty instrumentation), and an unexpected service that should not be sending at all. The Root service variable filters this by the service of each span.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 8,
+            "y": 32,
+            "w": 8,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH t AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, start_time) AS time, service_name AS name, 1 AS v\n  FROM spans WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], service_name))\n),\ntop AS (SELECT name FROM t GROUP BY name ORDER BY count(*) DESC LIMIT 10),\nx AS (SELECT time, CASE WHEN name IN (SELECT name FROM top) THEN name ELSE 'other' END AS name, v FROM t)\nPIVOT x ON name USING sum(v) / 60.0 GROUP BY time ORDER BY time",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 70,
+                "gradientMode": "none",
+                "showPoints": "never",
+                "lineInterpolation": "linear",
+                "axisBorderShow": false,
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 50,
+          "type": "row",
+          "title": "Size",
+          "collapsed": false,
+          "gridPos": {
+            "x": 0,
+            "y": 39,
+            "w": 24,
+            "h": 1
+          },
+          "panels": [],
+          "description": ""
+        },
+        {
+          "id": 31,
+          "type": "table",
+          "title": "Largest traces",
+          "description": "The traces with the most bytes in the time range, as an estimate from the text of their spans. Look for: a trace much bigger than the rest, the best candidate for fewer spans or dropped attributes. The table lists as many traces as the Traces to list variable says (10 by default, at most 10,000), as many to a page as fit the panel. Click a trace id to open it: its span tree, where its bytes go, and a download as OTLP/JSON. The Root service variable filters this by the root service of each trace.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 49,
+            "w": 24,
+            "h": 14
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT trace_id, spans, duration_ms, root_service, root_span, errors, size_bytes::BIGINT AS size, start_time\nFROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))\nQUALIFY row_number() OVER (ORDER BY size_bytes DESC) <= least(coalesce(try_cast(${traces_to_list:sqlstring} AS BIGINT), 10), 10000)\nORDER BY size_bytes DESC",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "enablePagination": true,
+            "footer": {
+              "show": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "duration_ms"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "ms"
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "duration"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "size"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "size"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "trace_id"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "Open trace",
+                        "url": "/d/capture-trace/trace-breakdown?var-trace_id=${__value.raw}&${__url_time_range}"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 320
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "trace ID"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "root_service"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "root service"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "root_span"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "root span"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "start_time"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "start time"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": 51,
+          "type": "row",
+          "title": "Duration",
+          "collapsed": false,
+          "gridPos": {
+            "x": 0,
+            "y": 63,
+            "w": 24,
+            "h": 1
+          },
+          "panels": [],
+          "description": ""
+        },
+        {
+          "id": 32,
+          "type": "table",
+          "title": "Longest traces",
+          "description": "The traces that took the longest in the time range. Look for: traces that last hours (a span that never ends, or a trace that joins unrelated work). The table lists as many traces as the Traces to list variable says (10 by default, at most 10,000), as many to a page as fit the panel. Click a trace id to open it: its span tree, where its bytes go, and a download as OTLP/JSON. The Root service variable filters this by the root service of each trace.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 73,
+            "w": 24,
+            "h": 14
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT trace_id, spans, duration_ms, root_service, root_span, errors, size_bytes::BIGINT AS size, start_time\nFROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))\nQUALIFY row_number() OVER (ORDER BY duration_ms DESC) <= least(coalesce(try_cast(${traces_to_list:sqlstring} AS BIGINT), 10), 10000)\nORDER BY duration_ms DESC",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "enablePagination": true,
+            "footer": {
+              "show": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "duration_ms"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "ms"
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "duration"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "size"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "size"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "trace_id"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "Open trace",
+                        "url": "/d/capture-trace/trace-breakdown?var-trace_id=${__value.raw}&${__url_time_range}"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 320
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "trace ID"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "root_service"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "root service"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "root_span"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "root span"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "start_time"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "start time"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": 52,
+          "type": "row",
+          "title": "Span count",
+          "collapsed": false,
+          "gridPos": {
+            "x": 0,
+            "y": 87,
+            "w": 24,
+            "h": 1
+          },
+          "panels": [],
+          "description": ""
+        },
+        {
+          "id": 33,
+          "type": "table",
+          "title": "Traces with the most spans",
+          "description": "The traces with the most spans in the time range. Look for: traces with tens of thousands of spans (a loop that creates a span per item). The table lists as many traces as the Traces to list variable says (10 by default, at most 10,000), as many to a page as fit the panel. Click a trace id to open it: its span tree, where its bytes go, and a download as OTLP/JSON. The Root service variable filters this by the root service of each trace.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 97,
+            "w": 24,
+            "h": 14
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT trace_id, spans, duration_ms, root_service, root_span, errors, size_bytes::BIGINT AS size, start_time\nFROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))\nQUALIFY row_number() OVER (ORDER BY spans DESC) <= least(coalesce(try_cast(${traces_to_list:sqlstring} AS BIGINT), 10), 10000)\nORDER BY spans DESC",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "enablePagination": true,
+            "footer": {
+              "show": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "duration_ms"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "ms"
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "duration"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "size"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "size"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "trace_id"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "Open trace",
+                        "url": "/d/capture-trace/trace-breakdown?var-trace_id=${__value.raw}&${__url_time_range}"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 320
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "trace ID"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "root_service"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "root service"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "root_span"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "root span"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "start_time"
+                },
+                "properties": [
+                  {
+                    "id": "displayName",
+                    "value": "start time"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": 44,
+          "type": "barchart",
+          "title": "Trace size",
+          "description": "How many traces have each size, as captured so far, split by the root service of the trace: the services with the most traces (10 by default, set by Services per chart) get a colour, and the rest are other. The number in brackets is the total of the bucket. Hover a bar for the exact count of each service. The buckets are logarithmic: each is about three times the previous. Look for: which service owns the biggest buckets (the traces that cost the most), a long tail of very large values, and a pile at the smallest. A trace counts once, under the service of its root span, if its first captured span started inside the dashboard's time range. The Root service variable filters this chart.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 40,
+            "w": 24,
+            "h": 9
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH bins(ord, label) AS (VALUES (0, '<1 KB'), (1, '1-3 KB'), (2, '3-10 KB'), (3, '10-30 KB'), (4, '30-100 KB'), (5, '100-300 KB'), (6, '0.3-1 MB'), (7, '1-3 MB'), (8, '3-10 MB'), (9, '10-30 MB'), (10, '30-100 MB'), (11, '100-300 MB'), (12, '0.3-1 GB'), (13, '1-3 GB'), (14, '>3 GB')),\nt AS (SELECT CASE WHEN size_bytes < 1000 THEN 0 WHEN size_bytes < 3000 THEN 1 WHEN size_bytes < 10000 THEN 2 WHEN size_bytes < 30000 THEN 3 WHEN size_bytes < 100000 THEN 4 WHEN size_bytes < 300000 THEN 5 WHEN size_bytes < 1000000 THEN 6 WHEN size_bytes < 3000000 THEN 7 WHEN size_bytes < 10000000 THEN 8 WHEN size_bytes < 30000000 THEN 9 WHEN size_bytes < 100000000 THEN 10 WHEN size_bytes < 300000000 THEN 11 WHEN size_bytes < 1000000000 THEN 12 WHEN size_bytes < 3000000000 THEN 13 ELSE 14 END AS ord, root_service FROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))),\ntop AS (SELECT root_service FROM t GROUP BY 1 QUALIFY row_number() OVER (ORDER BY count(*) DESC) <= least(greatest(coalesce(try_cast(${services_shown:sqlstring} AS BIGINT), 10), 1), 50)),\nx AS (SELECT ord, coalesce(CASE WHEN root_service IN (SELECT root_service FROM top) THEN root_service ELSE 'other' END, 'unknown') AS service FROM t),\np AS (PIVOT x ON service USING count(*) GROUP BY ord),\ntot AS (SELECT ord, count(*) AS n FROM x GROUP BY ord)\nSELECT bins.label || '  (' || format('{:,}', coalesce(tot.n, 0)) || ')' AS trace_size, p.* EXCLUDE (ord) FROM bins LEFT JOIN p USING (ord) LEFT JOIN tot USING (ord) ORDER BY ord DESC",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "orientation": "horizontal",
+            "showValue": "never",
+            "stacking": "normal",
+            "barWidth": 0.8,
+            "groupWidth": 0.8,
+            "xTickLabelRotation": 0,
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "fillOpacity": 80,
+                "lineWidth": 1,
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 45,
+          "type": "barchart",
+          "title": "Trace duration",
+          "description": "How many traces have each duration, as captured so far, split by the root service of the trace: the services with the most traces (10 by default, set by Services per chart) get a colour, and the rest are other. The number in brackets is the total of the bucket. Hover a bar for the exact count of each service. The buckets are logarithmic: each is about three times the previous. Look for: which service owns the biggest buckets (the traces that cost the most), a long tail of very large values, and a pile at the smallest. A trace counts once, under the service of its root span, if its first captured span started inside the dashboard's time range. The Root service variable filters this chart.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 64,
+            "w": 24,
+            "h": 9
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH bins(ord, label) AS (VALUES (0, '<10 ms'), (1, '10-30 ms'), (2, '30-100 ms'), (3, '0.1-0.3 s'), (4, '0.3-1 s'), (5, '1-3 s'), (6, '3-10 s'), (7, '10-30 s'), (8, '30-60 s'), (9, '1-3 min'), (10, '3-10 min'), (11, '10-30 min'), (12, '30-60 min'), (13, '1-3 h'), (14, '3-10 h'), (15, '>10 h')),\nt AS (SELECT CASE WHEN duration_ms < 10 THEN 0 WHEN duration_ms < 30 THEN 1 WHEN duration_ms < 100 THEN 2 WHEN duration_ms < 300 THEN 3 WHEN duration_ms < 1000 THEN 4 WHEN duration_ms < 3000 THEN 5 WHEN duration_ms < 10000 THEN 6 WHEN duration_ms < 30000 THEN 7 WHEN duration_ms < 60000 THEN 8 WHEN duration_ms < 180000 THEN 9 WHEN duration_ms < 600000 THEN 10 WHEN duration_ms < 1800000 THEN 11 WHEN duration_ms < 3600000 THEN 12 WHEN duration_ms < 10800000 THEN 13 WHEN duration_ms < 36000000 THEN 14 ELSE 15 END AS ord, root_service FROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))),\ntop AS (SELECT root_service FROM t GROUP BY 1 QUALIFY row_number() OVER (ORDER BY count(*) DESC) <= least(greatest(coalesce(try_cast(${services_shown:sqlstring} AS BIGINT), 10), 1), 50)),\nx AS (SELECT ord, coalesce(CASE WHEN root_service IN (SELECT root_service FROM top) THEN root_service ELSE 'other' END, 'unknown') AS service FROM t),\np AS (PIVOT x ON service USING count(*) GROUP BY ord),\ntot AS (SELECT ord, count(*) AS n FROM x GROUP BY ord)\nSELECT bins.label || '  (' || format('{:,}', coalesce(tot.n, 0)) || ')' AS duration, p.* EXCLUDE (ord) FROM bins LEFT JOIN p USING (ord) LEFT JOIN tot USING (ord) ORDER BY ord DESC",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "orientation": "horizontal",
+            "showValue": "never",
+            "stacking": "normal",
+            "barWidth": 0.8,
+            "groupWidth": 0.8,
+            "xTickLabelRotation": 0,
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "fillOpacity": 80,
+                "lineWidth": 1,
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 46,
+          "type": "barchart",
+          "title": "Spans per trace",
+          "description": "How many traces have each number of spans, as captured so far, split by the root service of the trace: the services with the most traces (10 by default, set by Services per chart) get a colour, and the rest are other. The number in brackets is the total of the bucket. Hover a bar for the exact count of each service. The buckets are logarithmic: each is about three times the previous. Look for: which service owns the biggest buckets (the traces that cost the most), a long tail of very large values, and a pile at the smallest. A trace counts once, under the service of its root span, if its first captured span started inside the dashboard's time range. The Root service variable filters this chart.",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 88,
+            "w": 24,
+            "h": 9
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "WITH bins(ord, label) AS (VALUES (0, '1'), (1, '2'), (2, '3-10'), (3, '11-30'), (4, '31-100'), (5, '101-300'), (6, '301-1k'), (7, '1k-3k'), (8, '3k-10k'), (9, '10k-30k'), (10, '30k-100k'), (11, '100k-300k'), (12, '300k-1M'), (13, '>1M')),\nt AS (SELECT CASE WHEN spans < 2 THEN 0 WHEN spans < 3 THEN 1 WHEN spans < 11 THEN 2 WHEN spans < 31 THEN 3 WHEN spans < 101 THEN 4 WHEN spans < 301 THEN 5 WHEN spans < 1001 THEN 6 WHEN spans < 3001 THEN 7 WHEN spans < 10001 THEN 8 WHEN spans < 30001 THEN 9 WHEN spans < 100001 THEN 10 WHEN spans < 300001 THEN 11 WHEN spans < 1000001 THEN 12 ELSE 13 END AS ord, root_service FROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))),\ntop AS (SELECT root_service FROM t GROUP BY 1 QUALIFY row_number() OVER (ORDER BY count(*) DESC) <= least(greatest(coalesce(try_cast(${services_shown:sqlstring} AS BIGINT), 10), 1), 50)),\nx AS (SELECT ord, coalesce(CASE WHEN root_service IN (SELECT root_service FROM top) THEN root_service ELSE 'other' END, 'unknown') AS service FROM t),\np AS (PIVOT x ON service USING count(*) GROUP BY ord),\ntot AS (SELECT ord, count(*) AS n FROM x GROUP BY ord)\nSELECT bins.label || '  (' || format('{:,}', coalesce(tot.n, 0)) || ')' AS spans_in_trace, p.* EXCLUDE (ord) FROM bins LEFT JOIN p USING (ord) LEFT JOIN tot USING (ord) ORDER BY ord DESC",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "orientation": "horizontal",
+            "showValue": "never",
+            "stacking": "normal",
+            "barWidth": 0.8,
+            "groupWidth": 0.8,
+            "xTickLabelRotation": 0,
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "fillOpacity": 80,
+                "lineWidth": 1,
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                }
+              }
+            },
+            "overrides": []
+          }
+        }
+      ]
+    }
+    
+  trace.json: |
+    {
+      "schemaVersion": 41,
+      "editable": true,
+      "graphTooltip": 1,
+      "uid": "capture-trace",
+      "title": "Trace Breakdown",
+      "description": "One trace of a capture session: its size, its span tree and where its bytes go. The Download trace button at the top saves it as OTLP/JSON.",
+      "tags": [
+        "capture"
+      ],
+      "time": {
+        "from": "now-30m",
+        "to": "now"
+      },
+      "refresh": "",
+      "timepicker": {},
+      "annotations": {
+        "list": []
+      },
+      "links": [
+        {
+          "type": "link",
+          "title": "Download trace",
+          "url": "http://localhost:8765/trace/${trace_id}.jsonl.gz",
+          "targetBlank": true,
+          "icon": "doc",
+          "tooltip": "Downloads the trace as OTLP/JSON, gzip, one line for each span. Needs the port-forward to port 8765 of the session.",
+          "includeVars": false,
+          "keepTime": false
+        }
+      ],
+      "templating": {
+        "list": [
+          {
+            "name": "trace_id",
+            "label": "Trace ID",
+            "type": "custom",
+            "query": "00000000000000000000000000000000",
+            "current": {
+              "text": "00000000000000000000000000000000",
+              "value": "00000000000000000000000000000000",
+              "selected": true
+            },
+            "options": [
+              {
+                "selected": true,
+                "text": "00000000000000000000000000000000",
+                "value": "00000000000000000000000000000000"
+              }
+            ],
+            "multi": false,
+            "includeAll": false,
+            "allowCustomValue": true,
+            "description": "The trace to show: 32 hex characters. Paste a trace ID, or open a trace from the table of the Traces dashboard."
+          }
+        ]
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Size",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT coalesce(sum(span_bytes), 0)::BIGINT AS bytes FROM trace_spans(${trace_id:sqlstring})",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "decbytes",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "The size of the spans, an estimate from the text of their attributes, name and status."
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Spans",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 4,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT count(*) AS spans FROM trace_spans(${trace_id:sqlstring})",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "Duration",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 8,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT coalesce((max(start_ns + duration_ms * 1e6) - min(start_ns)) / 1e6, 0) AS duration_ms FROM trace_spans(${trace_id:sqlstring})",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ms",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "From the first span's start to the last span's end."
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Root spans",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 0,
+            "w": 3,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT count(*) FILTER (WHERE parent_span_id IS NULL) AS root_spans FROM trace_spans(${trace_id:sqlstring})",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Spans with no parent. A trace has one root at most. 0 means the root isn't in the capture, for example because a processor dropped it."
+        },
+        {
+          "id": 5,
+          "type": "stat",
+          "title": "Spans with a missing parent",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 15,
+            "y": 0,
+            "w": 5,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT count(*) FILTER (WHERE parent_missing) AS missing_parent_spans FROM trace_spans(${trace_id:sqlstring})",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "description": "Spans that have a parent span ID, but whose parent isn't in the capture: it was dropped by a processor, sent somewhere else, or lost. They are still part of this trace, because every span has its trace ID."
+        },
+        {
+          "id": 6,
+          "type": "stat",
+          "title": "Services",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 20,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT count(DISTINCT service_name) AS services FROM trace_spans(${trace_id:sqlstring})",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "id": 8,
+          "type": "heatmap",
+          "title": "Spans started by each service over the trace",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 4,
+            "w": 24,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT * RENAME (ms_since_start AS \"Since the trace began\") FROM (\n  PIVOT (FROM trace_timeline(${trace_id:sqlstring}))\n  ON service_name USING sum(spans)::BIGINT\n  GROUP BY ms_since_start ORDER BY ms_since_start\n)",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "calculate": false,
+            "rowsFrame": {
+              "layout": "unknown"
+            },
+            "yAxis": {
+              "axisPlacement": "left",
+              "reverse": true,
+              "axisLabel": "Service"
+            },
+            "color": {
+              "mode": "scheme",
+              "scheme": "Oranges",
+              "scale": "exponential",
+              "exponent": 0.4,
+              "steps": 64,
+              "reverse": false
+            },
+            "cellGap": 1,
+            "cellValues": {
+              "unit": "suffix: spans"
+            },
+            "filterValues": {
+              "le": 1e-09
+            },
+            "tooltip": {
+              "mode": "single",
+              "yHistogram": false,
+              "showColorScale": false
+            },
+            "legend": {
+              "show": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Since the trace began"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "ms"
+                  }
+                ]
+              }
+            ]
+          },
+          "description": "Across: the time since the trace's first span started, in milliseconds. Down: the service. Color: how many of the service's spans started in that step. The trace is split into about 150 steps, each at least 1 ms wide."
+        },
+        {
+          "id": 9,
+          "type": "flamegraph",
+          "title": "Span tree by bytes",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 12,
+            "w": 24,
+            "h": 17
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT * FROM trace_flame(${trace_id:sqlstring}, 'bytes')",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showFlameGraphOnly": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "decbytes"
+            },
+            "overrides": []
+          },
+          "description": "Each frame is '<service>: <span name>', and its children are its child spans. A frame's width is the size of those spans and everything under them. Look for one branch that takes most of the width: that is where the volume comes from. Spans whose parent isn't in the capture hang under '<missing parent>'."
+        },
+        {
+          "id": 10,
+          "type": "flamegraph",
+          "title": "Span tree by span count",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 29,
+            "w": 24,
+            "h": 17
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT * FROM trace_flame(${trace_id:sqlstring}, 'spans')",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showFlameGraphOnly": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "description": "The same tree, sized by the number of spans. Shows the fan-out. Look for a wide frame near the root: a loop that creates a span for every item."
+        },
+        {
+          "id": 11,
+          "type": "flamegraph",
+          "title": "Bytes by attribute",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 46,
+            "w": 24,
+            "h": 9
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "motherduck-duckdb-datasource",
+                "uid": "capture"
+              },
+              "rawSql": "SELECT * FROM attribute_flame(${trace_id:sqlstring})",
+              "format": 1,
+              "rawQuery": true,
+              "editorMode": "code"
+            }
+          ],
+          "options": {
+            "showFlameGraphOnly": true
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "decbytes"
+            },
+            "overrides": []
+          },
+          "description": "Service, then span name, then 'span attributes', then the attribute key. Widths are the sizes of the attribute values. 'other' is the rest of the spans: keys, IDs, timestamps and names. Look for one key that is much wider than the rest, such as a whole payload or a long query text."
+        }
+      ]
+    }

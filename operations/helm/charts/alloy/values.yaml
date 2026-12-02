@@ -607,6 +607,106 @@ ingress:
   #    hosts:
   #      - chart-example.local
 
+capture:
+  # -- Install the on-demand telemetry capture template, its Service and the
+  # permissions to use it. Nothing runs until you start a session with
+  # `kubectl create job my-session --from=cronjob/<release>-capture`.
+  # A session is a pod with DuckDB (which receives what the taps send), Grafana,
+  # and a small container that publishes the session file: a ConfigMap named
+  # `<release>-capture-tap`, with the address to send to and `processors`.
+  # To be tapped, an Alloy running the OTel engine (`alloy otel`) lists the `tap`
+  # extension, with `session: /etc/tap/session.yaml`, and mounts that ConfigMap
+  # (optional) at `/etc/tap`. See the documentation.
+  # A session stores a copy of the telemetry it receives, which may contain
+  # personal data or secrets. It has no authentication of its own, so reach it
+  # only with `kubectl port-forward svc/<release>-capture 3000:3000 8000:8000 8765:8765`.
+  enabled: false
+  # -- How long a session may run before it stops by itself, in seconds. Delete
+  # the Job to stop one sooner.
+  deadlineSeconds: 259200
+  # -- What every tap does with its copy before it sends it, with the settings
+  # of the collector's own processors (`filter` and `probabilistic_sampler`).
+  # A new session starts with this. Edit the `processors` in the session's
+  # ConfigMap, `<release>-capture-tap`, to change it while the session runs.
+  # The default records 0.001 percent of the traces, to show a little in DuckDB
+  # without sending much. Set `{}` to record everything. For example:
+  #
+  #   processors:
+  #     filter:
+  #       traces:
+  #         span: ['resource.attributes["service.name"] == "healthcheck"']
+  #     probabilistic_sampler:
+  #       sampling_percentage: 10
+  processors:
+    probabilistic_sampler:
+      sampling_percentage: 0.001
+  ingestBuffer:
+    # -- Disk for the files a session ingests. With `persistence.enabled`, the
+    # size of the volume that the session requests.
+    size: 1Gi
+    persistence:
+      # -- Keep the lake on a volume that Kubernetes creates for the session pod
+      # (a generic ephemeral volume), instead of an emptyDir. The volume is a
+      # PersistentVolumeClaim named `<pod>-data` that belongs to the pod, so it
+      # is deleted with the session, as the emptyDir is. To keep a recording,
+      # remove the owner of the claim while the session runs (see the
+      # documentation). Needs block storage that one node mounts
+      # (ReadWriteOnce): SQLite, which holds the catalog, doesn't work on
+      # NFS-like storage.
+      enabled: false
+      # -- StorageClass of the volume. Empty is the default class of the cluster.
+      storageClass: ""
+      # -- Access modes of the volume.
+      accessModes:
+        - ReadWriteOnce
+  queryBuffer:
+    # -- Disk DuckDB may use to spill big queries.
+    size: 1Gi
+  duckdb:
+    # -- Resources of the `duckdb` container of a session, which receives what
+    # the taps send and answers SQL. A trace of several hundred megabytes needs
+    # a bigger memory limit: as a rule of thumb, about twice `memoryLimit`.
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        memory: 1536Mi
+    # -- The `memory_limit` of DuckDB in that container, such as `1GB`. Keep it
+    # below the container's memory limit, with room for the OTLP receiver.
+    memoryLimit: 1GB
+  grafana:
+    # -- Resources of the `grafana` container of a session.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 1536Mi
+    # -- The `memory_limit` of the DuckDB inside Grafana's data source, which
+    # runs the queries of the dashboards.
+    memoryLimit: 600MB
+  export:
+    # -- Resources of the `export` container of a session, which downloads a
+    # trace as OTLP/JSON.
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 768Mi
+    # -- The `memory_limit` of the DuckDB in that container.
+    memoryLimit: 600MB
+  publish:
+    # -- Resources of the `publish` container of a session, which publishes the
+    # session file for the taps.
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
+
 # -- Extra k8s manifests to deploy
 extraObjects: []
 # - apiVersion: v1

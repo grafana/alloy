@@ -1,0 +1,8 @@
+# Test rendering of a capture session whose data is on a volume of its own.
+capture:
+  enabled: true
+  ingestBuffer:
+    size: 5Gi
+    persistence:
+      enabled: true
+      storageClass: standard

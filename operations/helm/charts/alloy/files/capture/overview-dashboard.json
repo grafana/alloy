@@ -1,0 +1,1515 @@
+{
+  "uid": "capture-overview",
+  "title": "Overview",
+  "description": "How the collectors, the processors and the capture session are doing, where the telemetry comes from, and how big, how long and how wide the traces of a capture are, by root service.",
+  "tags": [
+    "capture"
+  ],
+  "editable": true,
+  "schemaVersion": 41,
+  "graphTooltip": 2,
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "timepicker": {},
+  "links": [],
+  "templating": {
+    "list": [
+      {
+        "name": "service",
+        "label": "Root service",
+        "type": "query",
+        "datasource": {
+          "type": "motherduck-duckdb-datasource",
+          "uid": "capture"
+        },
+        "query": "SELECT DISTINCT root_service FROM trace_summary WHERE $__timeFilter(start_time) AND root_service IS NOT NULL AND position(chr(39) IN root_service) = 0 ORDER BY 1",
+        "definition": "root services of the traces in the time range",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": "'__all__'",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ],
+          "selected": true
+        },
+        "options": [],
+        "regex": "",
+        "allowCustomValue": false,
+        "description": "Shows only the traces of these root services in the Telemetry quality, Size, Duration and Span count rows, and only the spans of these services in Spans per second, by service. It does not filter the Collectors, Sampling and filtering, and Capture session rows, which have no service. Services whose name contains an apostrophe are left out of the list; they are in All. The All value is written with its quotes because Grafana inserts it as it is."
+      },
+      {
+        "name": "traces_to_list",
+        "label": "Traces to list",
+        "type": "textbox",
+        "query": "10",
+        "current": {
+          "text": "10",
+          "value": "10",
+          "selected": false
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "10",
+            "value": "10"
+          }
+        ],
+        "description": "How many traces each table lists: any number, 10 by default, at most 10,000. A table shows as many rows at once as fit its height and pages the rest; drag a panel taller to see more at once. Anything that is not a number lists 10."
+      },
+      {
+        "name": "services_shown",
+        "label": "Services per chart",
+        "type": "textbox",
+        "query": "10",
+        "current": {
+          "text": "10",
+          "value": "10",
+          "selected": false
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "10",
+            "value": "10"
+          }
+        ],
+        "description": "How many root services each chart splits its bars by: the services with the most traces, and the rest as other. Any number from 1 to 50, 10 by default. Anything that is not a number shows 10."
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Collectors",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "description": ""
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Collectors reporting",
+      "description": "How many collectors have a tap that reported in each minute. It should equal the number of collectors you expected to observe. A drop means a collector restarted, lost the session file, or can no longer reach the capture.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, count(DISTINCT instance) AS collectors\nFROM tap_stats WHERE $__timeFilter(time) GROUP BY 1 ORDER BY 1",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "MB received by the tap per second, by collector",
+      "description": "Size of the spans that reach each tap, before processing. Look for each collector sending about the same volume, which means the load is spread evenly; one collector far above the others is a hot spot, and one at zero may not be tapped or may be down. If spans are balanced but MB is not, some collectors carry larger spans.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH r AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance AS name, avg(bytes_received_per_s) AS v\n  FROM tap_rates WHERE $__timeFilter(time) GROUP BY ALL\n)\nPIVOT r ON name USING sum(v) GROUP BY time ORDER BY time",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Send queue size, by collector",
+      "description": "What each tap's exporter holds until the capture accepts it: batches, or bytes when queue_directory is set. Look for a queue that stays near zero. A queue that keeps growing means the capture is slow or away, and spans are lost when it is full (see Spans lost).",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH r AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance AS name, avg(queue_size) AS v\n  FROM tap_rates WHERE $__timeFilter(time) GROUP BY ALL\n)\nPIVOT r ON name USING sum(v) GROUP BY time ORDER BY time",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Spans received by the tap per second, by collector",
+      "description": "Spans that reach each tap, before the filter and sampler processors. Look for each collector sending about the same volume, which means the load is spread evenly; one collector far above the others is a hot spot, and one at zero may not be tapped or may be down.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH r AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance AS name, avg(spans_seen_per_s) AS v\n  FROM tap_rates WHERE $__timeFilter(time) GROUP BY ALL\n)\nPIVOT r ON name USING sum(v) GROUP BY time ORDER BY time",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Spans lost per second, by cause",
+      "description": "Spans that were received by a tap but not recorded. This should stay at zero. Tap buffer full: the tap receives faster than it can process, so it skipped the batch instead of blocking your pipeline. Exporter queue full: the queue of unsent spans was full, so it dropped them. Send failed: the capture was unreachable or rejected them after the retries.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 8,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH r AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance,\n         avg(spans_skipped_per_s) AS a, avg(spans_enqueue_failed_per_s) AS b, avg(spans_send_failed_per_s) AS c\n  FROM tap_rates WHERE $__timeFilter(time) GROUP BY ALL\n)\nSELECT time, sum(a) AS \"tap buffer full\", sum(b) AS \"exporter queue full\", sum(c) AS \"send failed\"\nFROM r GROUP BY time ORDER BY time",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 25,
+      "type": "row",
+      "title": "Sampling and filtering",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "description": ""
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Spans dropped by the filter per second",
+      "description": "Spans removed by the filter processor, from the processor's own metrics. This is what you asked for, not a failure. Look for the volume you expected: a filter that matches nothing, or one that drops everything, is a configuration mistake. Compare it with Spans received above.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH a AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance, avg(per_s) AS v\n  FROM tap_processor_rates WHERE $__timeFilter(time) AND metric LIKE '%filter_spans%' GROUP BY ALL\n)\nSELECT time, sum(v) AS \"dropped by the filter\" FROM a GROUP BY time ORDER BY time",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Spans not sampled per second",
+      "description": "Spans the probabilistic sampler did not sample, from its own metrics. This is what you asked for, not a failure. Look for the share you expected: with a sampling percentage of 1, about 99% of the spans received should show here.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 16,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH a AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance, avg(per_s) AS v\n  FROM tap_processor_rates WHERE $__timeFilter(time) AND metric LIKE '%sampler_count_spans_processed' AND sampled = 'false' GROUP BY ALL\n)\nSELECT time, sum(v) AS \"not sampled\" FROM a GROUP BY time ORDER BY time",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 26,
+      "type": "row",
+      "title": "Capture session (DuckDB)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "description": ""
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Lake size on disk, by table",
+      "description": "The Parquet data the session has stored, by table, added up over time (the catalog file is not counted). DuckLake keeps no history of its size, so each file counts from the time its newest data starts, and the line steps when a file is written or merged. Look for a total that approaches the size of the session's volume (capture.ingestBuffer.size): when the volume is full, the session stops accepting data. Traces should take most of it.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH f AS (SELECT table_name, time_bucket(INTERVAL 1 MINUTE, time) AS time, sum(bytes) AS bytes FROM lake_files() GROUP BY ALL),\ng AS (SELECT time, table_name, sum(bytes) OVER (PARTITION BY table_name ORDER BY time) AS bytes FROM f),\nx AS (SELECT time, table_name, bytes FROM g WHERE $__timeFilter(time))\nPIVOT x ON table_name USING sum(bytes) GROUP BY time ORDER BY time",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "Spans sent by the taps vs stored in the lake, per second",
+      "description": "The two lines should lie on top of each other. The taps' line counts the spans they sent, and the other counts the spans stored in the lake, by the time each span started. A stored line that stays below the sent line means the session received spans and did not keep them, or is falling behind. Spans that start long before they are sent, such as the spans of a trace that ran for hours, show up at their start time, so expect a difference for those.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 24,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH sent AS (\n  SELECT time, sum(v) AS sent FROM (\n    SELECT time_bucket(INTERVAL 1 MINUTE, time) AS time, instance, avg(spans_sent_per_s) AS v\n    FROM tap_rates WHERE $__timeFilter(time) GROUP BY ALL\n  ) GROUP BY time\n),\nstored AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, start_time) AS time, count(*) / 60.0 AS stored\n  FROM spans WHERE $__timeFilter(start_time) GROUP BY 1\n)\nSELECT sent.time, sent.sent AS \"sent by the taps\", stored.stored AS \"stored in the lake\"\nFROM sent LEFT JOIN stored USING (time) ORDER BY sent.time",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 15,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "Telemetry quality",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "description": ""
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "Span bytes per second, by service (top 10)",
+      "description": "Where the volume comes from, in bytes: the size of the spans by the service that created them, per second, as an estimate from the text of each span. The 10 services with the most bytes, and the rest as other. Look for: the service that takes most of the bytes (the first to give fewer spans or fewer attributes), and a service whose bytes grow while its spans per second do not (spans getting heavier). The Root service variable filters this chart.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 32,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH t AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, start_time) AS time, service_name AS name, size_bytes AS v\n  FROM spans WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], service_name))\n),\ntop AS (SELECT name FROM t GROUP BY name ORDER BY sum(v) DESC LIMIT 10),\nx AS (SELECT time, CASE WHEN name IN (SELECT name FROM top) THEN name ELSE 'other' END AS name, v FROM t)\nPIVOT x ON name USING sum(v) / 60.0 GROUP BY time ORDER BY time",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Traces containing an error, %",
+      "description": "With tail sampling that keeps only error traces, this share is what you would keep. Look for: a share near 100% (errors are probably not being marked correctly, or only failures reach this tap) or exactly 0% (errors are not being recorded as errors at all). The Root service variable filters this by the root service of each trace.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT time_bucket(INTERVAL 1 MINUTE, start_time) AS time, 100.0 * count(*) FILTER (WHERE has_error) / count(*) AS \"traces with an error\"\nFROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service)) GROUP BY 1 ORDER BY 1",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Spans per second, by service (top 10)",
+      "description": "Which services send the most spans. Consider fewer spans, or filtering some out in the collector (for example health checks). Look for: one service producing most of the volume (a chatty instrumentation), and an unexpected service that should not be sending at all. The Root service variable filters this by the service of each span.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 32,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH t AS (\n  SELECT time_bucket(INTERVAL 1 MINUTE, start_time) AS time, service_name AS name, 1 AS v\n  FROM spans WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], service_name))\n),\ntop AS (SELECT name FROM t GROUP BY name ORDER BY count(*) DESC LIMIT 10),\nx AS (SELECT time, CASE WHEN name IN (SELECT name FROM top) THEN name ELSE 'other' END AS name, v FROM t)\nPIVOT x ON name USING sum(v) / 60.0 GROUP BY time ORDER BY time",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "lineInterpolation": "linear",
+            "axisBorderShow": false,
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 50,
+      "type": "row",
+      "title": "Size",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 39,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "description": ""
+    },
+    {
+      "id": 31,
+      "type": "table",
+      "title": "Largest traces",
+      "description": "The traces with the most bytes in the time range, as an estimate from the text of their spans. Look for: a trace much bigger than the rest, the best candidate for fewer spans or dropped attributes. The table lists as many traces as the Traces to list variable says (10 by default, at most 10,000), as many to a page as fit the panel. Click a trace id to open it: its span tree, where its bytes go, and a download as OTLP/JSON. The Root service variable filters this by the root service of each trace.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 24,
+        "h": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT trace_id, spans, duration_ms, root_service, root_span, errors, size_bytes::BIGINT AS size, start_time\nFROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))\nQUALIFY row_number() OVER (ORDER BY size_bytes DESC) <= least(coalesce(try_cast(${traces_to_list:sqlstring} AS BIGINT), 10), 10000)\nORDER BY size_bytes DESC",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "enablePagination": true,
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "duration_ms"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "displayName",
+                "value": "duration"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "displayName",
+                "value": "size"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "trace_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open trace",
+                    "url": "/d/capture-trace/trace-breakdown?var-trace_id=${__value.raw}&${__url_time_range}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 320
+              },
+              {
+                "id": "displayName",
+                "value": "trace ID"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "root_service"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "root service"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "root_span"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "root span"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "start_time"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "start time"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 51,
+      "type": "row",
+      "title": "Duration",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 63,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "description": ""
+    },
+    {
+      "id": 32,
+      "type": "table",
+      "title": "Longest traces",
+      "description": "The traces that took the longest in the time range. Look for: traces that last hours (a span that never ends, or a trace that joins unrelated work). The table lists as many traces as the Traces to list variable says (10 by default, at most 10,000), as many to a page as fit the panel. Click a trace id to open it: its span tree, where its bytes go, and a download as OTLP/JSON. The Root service variable filters this by the root service of each trace.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 73,
+        "w": 24,
+        "h": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT trace_id, spans, duration_ms, root_service, root_span, errors, size_bytes::BIGINT AS size, start_time\nFROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))\nQUALIFY row_number() OVER (ORDER BY duration_ms DESC) <= least(coalesce(try_cast(${traces_to_list:sqlstring} AS BIGINT), 10), 10000)\nORDER BY duration_ms DESC",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "enablePagination": true,
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "duration_ms"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "displayName",
+                "value": "duration"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "displayName",
+                "value": "size"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "trace_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open trace",
+                    "url": "/d/capture-trace/trace-breakdown?var-trace_id=${__value.raw}&${__url_time_range}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 320
+              },
+              {
+                "id": "displayName",
+                "value": "trace ID"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "root_service"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "root service"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "root_span"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "root span"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "start_time"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "start time"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 52,
+      "type": "row",
+      "title": "Span count",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 87,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "description": ""
+    },
+    {
+      "id": 33,
+      "type": "table",
+      "title": "Traces with the most spans",
+      "description": "The traces with the most spans in the time range. Look for: traces with tens of thousands of spans (a loop that creates a span per item). The table lists as many traces as the Traces to list variable says (10 by default, at most 10,000), as many to a page as fit the panel. Click a trace id to open it: its span tree, where its bytes go, and a download as OTLP/JSON. The Root service variable filters this by the root service of each trace.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 97,
+        "w": 24,
+        "h": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT trace_id, spans, duration_ms, root_service, root_span, errors, size_bytes::BIGINT AS size, start_time\nFROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))\nQUALIFY row_number() OVER (ORDER BY spans DESC) <= least(coalesce(try_cast(${traces_to_list:sqlstring} AS BIGINT), 10), 10000)\nORDER BY spans DESC",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "enablePagination": true,
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "duration_ms"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "displayName",
+                "value": "duration"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "displayName",
+                "value": "size"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "trace_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open trace",
+                    "url": "/d/capture-trace/trace-breakdown?var-trace_id=${__value.raw}&${__url_time_range}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 320
+              },
+              {
+                "id": "displayName",
+                "value": "trace ID"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "root_service"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "root service"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "root_span"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "root span"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "start_time"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "start time"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 44,
+      "type": "barchart",
+      "title": "Trace size",
+      "description": "How many traces have each size, as captured so far, split by the root service of the trace: the services with the most traces (10 by default, set by Services per chart) get a colour, and the rest are other. The number in brackets is the total of the bucket. Hover a bar for the exact count of each service. The buckets are logarithmic: each is about three times the previous. Look for: which service owns the biggest buckets (the traces that cost the most), a long tail of very large values, and a pile at the smallest. A trace counts once, under the service of its root span, if its first captured span started inside the dashboard's time range. The Root service variable filters this chart.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH bins(ord, label) AS (VALUES (0, '<1 KB'), (1, '1-3 KB'), (2, '3-10 KB'), (3, '10-30 KB'), (4, '30-100 KB'), (5, '100-300 KB'), (6, '0.3-1 MB'), (7, '1-3 MB'), (8, '3-10 MB'), (9, '10-30 MB'), (10, '30-100 MB'), (11, '100-300 MB'), (12, '0.3-1 GB'), (13, '1-3 GB'), (14, '>3 GB')),\nt AS (SELECT CASE WHEN size_bytes < 1000 THEN 0 WHEN size_bytes < 3000 THEN 1 WHEN size_bytes < 10000 THEN 2 WHEN size_bytes < 30000 THEN 3 WHEN size_bytes < 100000 THEN 4 WHEN size_bytes < 300000 THEN 5 WHEN size_bytes < 1000000 THEN 6 WHEN size_bytes < 3000000 THEN 7 WHEN size_bytes < 10000000 THEN 8 WHEN size_bytes < 30000000 THEN 9 WHEN size_bytes < 100000000 THEN 10 WHEN size_bytes < 300000000 THEN 11 WHEN size_bytes < 1000000000 THEN 12 WHEN size_bytes < 3000000000 THEN 13 ELSE 14 END AS ord, root_service FROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))),\ntop AS (SELECT root_service FROM t GROUP BY 1 QUALIFY row_number() OVER (ORDER BY count(*) DESC) <= least(greatest(coalesce(try_cast(${services_shown:sqlstring} AS BIGINT), 10), 1), 50)),\nx AS (SELECT ord, coalesce(CASE WHEN root_service IN (SELECT root_service FROM top) THEN root_service ELSE 'other' END, 'unknown') AS service FROM t),\np AS (PIVOT x ON service USING count(*) GROUP BY ord),\ntot AS (SELECT ord, count(*) AS n FROM x GROUP BY ord)\nSELECT bins.label || '  (' || format('{:,}', coalesce(tot.n, 0)) || ')' AS trace_size, p.* EXCLUDE (ord) FROM bins LEFT JOIN p USING (ord) LEFT JOIN tot USING (ord) ORDER BY ord DESC",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "orientation": "horizontal",
+        "showValue": "never",
+        "stacking": "normal",
+        "barWidth": 0.8,
+        "groupWidth": 0.8,
+        "xTickLabelRotation": 0,
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 45,
+      "type": "barchart",
+      "title": "Trace duration",
+      "description": "How many traces have each duration, as captured so far, split by the root service of the trace: the services with the most traces (10 by default, set by Services per chart) get a colour, and the rest are other. The number in brackets is the total of the bucket. Hover a bar for the exact count of each service. The buckets are logarithmic: each is about three times the previous. Look for: which service owns the biggest buckets (the traces that cost the most), a long tail of very large values, and a pile at the smallest. A trace counts once, under the service of its root span, if its first captured span started inside the dashboard's time range. The Root service variable filters this chart.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH bins(ord, label) AS (VALUES (0, '<10 ms'), (1, '10-30 ms'), (2, '30-100 ms'), (3, '0.1-0.3 s'), (4, '0.3-1 s'), (5, '1-3 s'), (6, '3-10 s'), (7, '10-30 s'), (8, '30-60 s'), (9, '1-3 min'), (10, '3-10 min'), (11, '10-30 min'), (12, '30-60 min'), (13, '1-3 h'), (14, '3-10 h'), (15, '>10 h')),\nt AS (SELECT CASE WHEN duration_ms < 10 THEN 0 WHEN duration_ms < 30 THEN 1 WHEN duration_ms < 100 THEN 2 WHEN duration_ms < 300 THEN 3 WHEN duration_ms < 1000 THEN 4 WHEN duration_ms < 3000 THEN 5 WHEN duration_ms < 10000 THEN 6 WHEN duration_ms < 30000 THEN 7 WHEN duration_ms < 60000 THEN 8 WHEN duration_ms < 180000 THEN 9 WHEN duration_ms < 600000 THEN 10 WHEN duration_ms < 1800000 THEN 11 WHEN duration_ms < 3600000 THEN 12 WHEN duration_ms < 10800000 THEN 13 WHEN duration_ms < 36000000 THEN 14 ELSE 15 END AS ord, root_service FROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))),\ntop AS (SELECT root_service FROM t GROUP BY 1 QUALIFY row_number() OVER (ORDER BY count(*) DESC) <= least(greatest(coalesce(try_cast(${services_shown:sqlstring} AS BIGINT), 10), 1), 50)),\nx AS (SELECT ord, coalesce(CASE WHEN root_service IN (SELECT root_service FROM top) THEN root_service ELSE 'other' END, 'unknown') AS service FROM t),\np AS (PIVOT x ON service USING count(*) GROUP BY ord),\ntot AS (SELECT ord, count(*) AS n FROM x GROUP BY ord)\nSELECT bins.label || '  (' || format('{:,}', coalesce(tot.n, 0)) || ')' AS duration, p.* EXCLUDE (ord) FROM bins LEFT JOIN p USING (ord) LEFT JOIN tot USING (ord) ORDER BY ord DESC",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "orientation": "horizontal",
+        "showValue": "never",
+        "stacking": "normal",
+        "barWidth": 0.8,
+        "groupWidth": 0.8,
+        "xTickLabelRotation": 0,
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 46,
+      "type": "barchart",
+      "title": "Spans per trace",
+      "description": "How many traces have each number of spans, as captured so far, split by the root service of the trace: the services with the most traces (10 by default, set by Services per chart) get a colour, and the rest are other. The number in brackets is the total of the bucket. Hover a bar for the exact count of each service. The buckets are logarithmic: each is about three times the previous. Look for: which service owns the biggest buckets (the traces that cost the most), a long tail of very large values, and a pile at the smallest. A trace counts once, under the service of its root span, if its first captured span started inside the dashboard's time range. The Root service variable filters this chart.",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 88,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "WITH bins(ord, label) AS (VALUES (0, '1'), (1, '2'), (2, '3-10'), (3, '11-30'), (4, '31-100'), (5, '101-300'), (6, '301-1k'), (7, '1k-3k'), (8, '3k-10k'), (9, '10k-30k'), (10, '30k-100k'), (11, '100k-300k'), (12, '300k-1M'), (13, '>1M')),\nt AS (SELECT CASE WHEN spans < 2 THEN 0 WHEN spans < 3 THEN 1 WHEN spans < 11 THEN 2 WHEN spans < 31 THEN 3 WHEN spans < 101 THEN 4 WHEN spans < 301 THEN 5 WHEN spans < 1001 THEN 6 WHEN spans < 3001 THEN 7 WHEN spans < 10001 THEN 8 WHEN spans < 30001 THEN 9 WHEN spans < 100001 THEN 10 WHEN spans < 300001 THEN 11 WHEN spans < 1000001 THEN 12 ELSE 13 END AS ord, root_service FROM trace_summary WHERE $__timeFilter(start_time) AND (list_contains([${service:sqlstring}], '__all__') OR list_contains([${service:sqlstring}], root_service))),\ntop AS (SELECT root_service FROM t GROUP BY 1 QUALIFY row_number() OVER (ORDER BY count(*) DESC) <= least(greatest(coalesce(try_cast(${services_shown:sqlstring} AS BIGINT), 10), 1), 50)),\nx AS (SELECT ord, coalesce(CASE WHEN root_service IN (SELECT root_service FROM top) THEN root_service ELSE 'other' END, 'unknown') AS service FROM t),\np AS (PIVOT x ON service USING count(*) GROUP BY ord),\ntot AS (SELECT ord, count(*) AS n FROM x GROUP BY ord)\nSELECT bins.label || '  (' || format('{:,}', coalesce(tot.n, 0)) || ')' AS spans_in_trace, p.* EXCLUDE (ord) FROM bins LEFT JOIN p USING (ord) LEFT JOIN tot USING (ord) ORDER BY ord DESC",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "orientation": "horizontal",
+        "showValue": "never",
+        "stacking": "normal",
+        "barWidth": 0.8,
+        "groupWidth": 0.8,
+        "xTickLabelRotation": 0,
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

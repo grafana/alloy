@@ -10,6 +10,10 @@ internal API changes are not present.
 Unreleased
 ----------
 
+### Enhancements
+
+- Add `capture.enabled` to install a template for on-demand telemetry capture sessions: a suspended CronJob, a Service and RBAC. A session runs Alloy with the OTel engine (its `tap` extension tells the Alloy pods in the namespace that expose a `tap` port where to send), DuckDB (which receives their traces over OTLP) and Grafana. Disk is sized with `capture.ingestBuffer.size` and `capture.queryBuffer.size`. (@ptodev)
+
 1.15.0 (2026-10-29)
 ----------
 

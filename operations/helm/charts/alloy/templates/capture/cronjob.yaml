@@ -1,0 +1,462 @@
+{{- if .Values.capture.enabled }}
+{{- /*
+This CronJob is only a template. It is suspended and never runs on its own.
+A capture session is started by hand:
+
+  kubectl create job my-session --from=cronjob/<release>-capture
+
+The session's pods deliberately do not carry the app.kubernetes.io/name label.
+The main Alloy Service selects on name and instance, so pods with the name
+label would receive its traffic.
+*/ -}}
+{{- $session := printf "endpoint: http://%s-capture.%s.svc:4318\n" (include "alloy.fullname" .) (include "alloy.namespace" .) }}
+{{- with .Values.capture.processors }}
+{{- $session = printf "%sprocessors:\n%s\n" $session (toYaml . | indent 2) }}
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "alloy.fullname" . }}-capture
+  namespace: {{ include "alloy.namespace" . }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: capture
+spec:
+  suspend: true
+  # Never fires. The schedule is required by the API.
+  schedule: "0 0 1 1 *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 0
+  failedJobsHistoryLimit: 0
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: capture
+    spec:
+      # The safety net for a forgotten session.
+      activeDeadlineSeconds: {{ .Values.capture.deadlineSeconds }}
+      ttlSecondsAfterFinished: 3600
+      # A container that fails, such as Grafana when a query runs it out of
+      # memory, is restarted in place. After this many restarts, the session ends.
+      backoffLimit: 10
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/instance: {{ .Release.Name }}
+            app.kubernetes.io/component: capture
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: {{ include "alloy.fullname" . }}-capture
+          # The publish container needs the Kubernetes API.
+          automountServiceAccountToken: true
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            # Grafana's DuckDB data source is not signed, and not part of the
+            # Grafana image. Download a pinned version, and check it.
+            - name: fetch-grafana-plugin
+              image: ghcr.io/astral-sh/uv:0.9.0-python3.13-bookworm-slim
+              command: ["python3", "-c"]
+              args:
+                - |
+                  import hashlib, io, os, urllib.request, zipfile
+                  version = "0.4.5"
+                  sha256 = "156c6ab8caad03d6a8956dfae1f685697101d14a1f0921528d8c6258f03a3c40"
+                  url = f"https://github.com/motherduckdb/grafana-duckdb-datasource/releases/download/v{version}/motherduck-duckdb-datasource-{version}.zip"
+                  data = urllib.request.urlopen(url, timeout=300).read()
+                  if hashlib.sha256(data).hexdigest() != sha256:
+                      raise SystemExit("the Grafana DuckDB plugin does not match its pinned checksum")
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      for info in z.infolist():
+                          z.extract(info, "/plugins")
+                          mode = info.external_attr >> 16
+                          if mode:
+                              os.chmod(os.path.join("/plugins", info.filename), mode)
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+              volumeMounts:
+                - name: grafana-plugins
+                  mountPath: /plugins
+            # Creates the DuckLake and its tables, so that Grafana's DuckDB, which
+            # only reads, finds them at start-up. otlp_serve creates the tables, so
+            # the init container starts it for a moment on another port. It runs
+            # the DuckDB version of the MCP server, which writes the lake.
+            - name: init-lake
+              image: ghcr.io/astral-sh/uv:0.9.0-python3.13-bookworm-slim
+              command: ["sh", "-c"]
+              args:
+                - |
+                  uv run --no-project --with duckdb==1.5.6 python - <<'PY'
+                  import duckdb
+                  c = duckdb.connect()
+                  c.execute("INSTALL otlp FROM community; INSTALL ducklake; INSTALL sqlite")
+                  c.execute("LOAD otlp; LOAD ducklake; LOAD sqlite")
+                  c.execute("ATTACH 'ducklake:sqlite:/data/lake.sqlite' AS lake (DATA_PATH '/data/lake/')")
+                  c.execute("SELECT * FROM otlp_serve('otlp:127.0.0.1:4319', catalog := 'lake', disable_auth := true)")
+                  c.execute("SELECT * FROM otlp_stop('otlp:127.0.0.1:4319')")
+                  c.close()
+                  # The catalog is a SQLite file that otlp_serve writes while Grafana and
+                  # the export container read it. In SQLite's default journal mode, a
+                  # reader that arrives during a write fails with "database is locked",
+                  # and a stuck write fails every panel. The write-ahead log lets
+                  # readers and the writer work at the same time. The setting is kept
+                  # in the file.
+                  import sqlite3
+                  db = sqlite3.connect("/data/lake.sqlite")
+                  assert db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+                  db.close()
+                  PY
+                  # Readers in other containers, as other users, open the catalog too.
+                  # In WAL mode that includes writing its shared memory file, which
+                  # SQLite creates with the permissions of the catalog.
+                  chmod -R a+rwX /data
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+          containers:
+            # Tells the taps where to send, by creating a ConfigMap with the session
+            # file once DuckDB listens. The taps read it from a volume, so no
+            # collector is reloaded. The ConfigMap belongs to the Job: deleting the
+            # Job, or the Job's time to live, removes it. Creating it fails if
+            # another session of this release has one, so a second session does
+            # not start recording over the first.
+            - name: publish
+              image: ghcr.io/astral-sh/uv:0.9.0-python3.13-bookworm-slim
+              command: ["python3", "-c"]
+              args:
+                - |
+                  import json, os, signal, socket, ssl, time, urllib.error, urllib.request
+                  sa = "/var/run/secrets/kubernetes.io/serviceaccount"
+                  namespace = open(sa + "/namespace").read()
+                  token = open(sa + "/token").read()
+                  context = ssl.create_default_context(cafile=sa + "/ca.crt")
+                  name = os.environ["CONFIGMAP"]
+                  uid = os.environ["JOB_UID"]
+                  url = f"https://kubernetes.default.svc/api/v1/namespaces/{namespace}/configmaps"
+
+                  def call(method, path="", body=None):
+                      request = urllib.request.Request(
+                          url + path,
+                          method=method,
+                          data=json.dumps(body).encode() if body else None,
+                          headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                      )
+                      return json.load(urllib.request.urlopen(request, timeout=30, context=context))
+
+                  # The MCP server connects to DuckDB, and runs the init SQL that
+                  # starts the OTLP receiver, on its first query. Send one.
+                  def start_duckdb():
+                      mcp = "http://127.0.0.1:8000/mcp"
+                      headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+
+                      def post(body):
+                          request = urllib.request.Request(mcp, data=json.dumps(body).encode(), headers=headers, method="POST")
+                          return urllib.request.urlopen(request, timeout=120)
+
+                      response = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                          "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "publish", "version": "0"}}})
+                      headers["mcp-session-id"] = response.headers["mcp-session-id"]
+                      response.read()
+                      post({"jsonrpc": "2.0", "method": "notifications/initialized"}).read()
+                      post({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                          "name": "execute_query", "arguments": {"sql": "SELECT 1"}}}).read()
+
+                  while True:
+                      try:
+                          start_duckdb()
+                          socket.create_connection(("127.0.0.1", 4318), timeout=2).close()
+                          break
+                      except (OSError, urllib.error.URLError, KeyError):
+                          time.sleep(2)
+
+                  body = {
+                      "apiVersion": "v1",
+                      "kind": "ConfigMap",
+                      "metadata": {
+                          "name": name,
+                          "labels": {
+                              "app.kubernetes.io/instance": os.environ["RELEASE"],
+                              "app.kubernetes.io/component": "capture",
+                          },
+                          "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": os.environ["JOB_NAME"], "uid": uid}],
+                      },
+                      "data": {"session.yaml": os.environ["SESSION"]},
+                  }
+                  try:
+                      call("POST", body=body)
+                  except urllib.error.HTTPError as e:
+                      if e.code != 409:
+                          raise
+                      owners = call("GET", "/" + name)["metadata"].get("ownerReferences", [])
+                      if not any(o.get("uid") == uid for o in owners):
+                          raise SystemExit(f"another session of this release is running: the ConfigMap {name} exists. Delete its Job first")
+                  print(f"the ConfigMap {name} is published: the taps send to the session", flush=True)
+                  signal.pause()
+              env:
+                - name: CONFIGMAP
+                  value: {{ include "alloy.fullname" . }}-capture-tap
+                - name: RELEASE
+                  value: {{ .Release.Name }}
+                # The session file: where the taps send, and what they record.
+                - name: SESSION
+                  value: {{ $session | toJson }}
+                - name: JOB_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['job-name']
+                - name: JOB_UID
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['batch.kubernetes.io/controller-uid']
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                {{- include "alloy.capture.resources" .Values.capture.publish.resources | trim | nindent 16 }}
+            - name: duckdb
+              image: ghcr.io/astral-sh/uv:0.9.0-python3.13-bookworm-slim
+              command: ["uvx"]
+              args:
+                - mcp-server-motherduck==1.1.0
+                - --transport=http
+                - --host=0.0.0.0
+                - --port=8000
+                # Quoted, because YAML reads a plain value that ends in a colon
+                # as a mapping key.
+                - "--db-path=:memory:"
+                # DuckDB requires this for in-memory databases, and it writes
+                # the lake.
+                - --read-write
+                - --init-sql=/etc/capture/init.sql
+              ports:
+                - name: mcp
+                  containerPort: 8000
+                - name: otlp
+                  containerPort: 4318
+              readinessProbe:
+                tcpSocket:
+                  port: mcp
+                initialDelaySeconds: 10
+                failureThreshold: 30
+              resources:
+                {{- include "alloy.capture.resources" .Values.capture.duckdb.resources | trim | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/capture
+                  readOnly: true
+                # The lake: otlp_serve writes it here.
+                - name: data
+                  mountPath: /data
+                # Where DuckDB may spill big queries.
+                - name: duckdb-tmp
+                  mountPath: /duckdb-tmp
+            # Serves one trace as OTLP/JSON, to download from a browser or curl:
+            # GET /trace/<trace id>.jsonl.gz, or .jsonl without compression. One
+            # line for each span, written as it is read from the lake, so a trace
+            # of any size streams in constant memory. Reach it with
+            # `kubectl port-forward`, like Grafana.
+            - name: export
+              image: ghcr.io/astral-sh/uv:0.9.0-python3.13-bookworm-slim
+              command: ["uv", "run", "--no-project", "--with", "duckdb==1.5.6", "python", "-c"]
+              args:
+                - |
+                  import gzip, http.server, re, threading, duckdb
+
+                  db = duckdb.connect()
+                  with open("/etc/capture/export.sql") as f:
+                      db.execute(f.read())
+
+                  PATH = re.compile(r"^/trace/([0-9a-f]{32})\.jsonl(\.gz)?$")
+
+                  class Handler(http.server.BaseHTTPRequestHandler):
+                      # The response ends when the connection closes, so a line
+                      # is sent as soon as it is compressed.
+                      def do_GET(self):
+                          m = PATH.match(self.path)
+                          if not m:
+                              self.send_error(400, "GET /trace/<32 hex characters>.jsonl or .jsonl.gz")
+                              return
+                          trace_id, compressed = m.group(1), m.group(2) is not None
+                          cur = db.cursor()
+                          try:
+                              cur.execute("SELECT line FROM otlp_trace_jsonl(?)", [trace_id])
+                              rows = cur.fetchmany(2000)
+                              if not rows:
+                                  self.send_error(404, "no spans for this trace id")
+                                  return
+                              self.send_response(200)
+                              self.send_header("Content-Type", "application/gzip" if compressed else "application/x-ndjson")
+                              self.send_header("Content-Disposition", 'attachment; filename="trace-%s.jsonl%s"' % (trace_id, ".gz" if compressed else ""))
+                              self.end_headers()
+                              out = gzip.GzipFile(fileobj=self.wfile, mode="wb") if compressed else self.wfile
+                              while rows:
+                                  out.write(("\n".join(r[0] for r in rows) + "\n").encode())
+                                  rows = cur.fetchmany(2000)
+                              if compressed:
+                                  out.close()
+                          except BrokenPipeError:
+                              pass
+                          finally:
+                              cur.close()
+
+                      def log_message(self, fmt, *args):
+                          pass
+
+                  http.server.ThreadingHTTPServer(("0.0.0.0", 8765), Handler).serve_forever()
+              ports:
+                - name: export
+                  containerPort: 8765
+              readinessProbe:
+                tcpSocket:
+                  port: export
+                initialDelaySeconds: 10
+                failureThreshold: 30
+              resources:
+                {{- include "alloy.capture.resources" .Values.capture.export.resources | trim | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/capture
+                  readOnly: true
+                # Attached READ_ONLY, but not mounted so (see the Grafana container).
+                - name: data
+                  mountPath: /data
+                - name: duckdb-tmp
+                  mountPath: /duckdb-tmp
+            - name: grafana
+              # The DuckDB plugin needs glibc, so the image must be Ubuntu based.
+              image: grafana/grafana:12.3.0-ubuntu
+              env:
+                - name: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
+                  value: motherduck-duckdb-datasource
+                - name: GF_PLUGINS_PREINSTALL_DISABLED
+                  value: "true"
+                # No credentials are managed. Reach Grafana only through
+                # `kubectl port-forward`.
+                - name: GF_AUTH_ANONYMOUS_ENABLED
+                  value: "true"
+                - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+                  value: Admin
+                - name: GF_AUTH_DISABLE_LOGIN_FORM
+                  value: "true"
+                # Nothing leaves the cluster.
+                - name: GF_ANALYTICS_REPORTING_ENABLED
+                  value: "false"
+                - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+                  value: "false"
+                - name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES
+                  value: "false"
+                - name: GF_NEWS_NEWS_FEED_ENABLED
+                  value: "false"
+                - name: GF_USERS_DEFAULT_THEME
+                  value: dark
+                # The DuckDB in Grafana's data source reads big files into big
+                # buffers. glibc keeps such memory after a query by default, so the
+                # container's memory only grows. Fixed thresholds make it give the
+                # memory back.
+                - name: MALLOC_ARENA_MAX
+                  value: "2"
+                - name: MALLOC_MMAP_THRESHOLD_
+                  value: "262144"
+                - name: MALLOC_TRIM_THRESHOLD_
+                  value: "262144"
+              ports:
+                - name: grafana
+                  containerPort: 3000
+              readinessProbe:
+                httpGet:
+                  path: /api/health
+                  port: grafana
+                initialDelaySeconds: 10
+                failureThreshold: 30
+              # Grafana itself takes about 300Mi. By default, the DuckDB inside its
+              # data source is limited to 600MB (capture.grafana.memoryLimit), and
+              # the rest is headroom, so concurrent panel queries don't run the
+              # container out of memory.
+              resources:
+                {{- include "alloy.capture.resources" .Values.capture.grafana.resources | trim | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: grafana-plugins
+                  mountPath: /var/lib/grafana/plugins
+                  readOnly: true
+                - name: config
+                  mountPath: /etc/grafana/provisioning/datasources/datasource.yaml
+                  subPath: grafana-datasource.yaml
+                  readOnly: true
+                - name: config
+                  mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml
+                  subPath: grafana-dashboards.yaml
+                  readOnly: true
+                - name: config
+                  mountPath: /var/lib/grafana/dashboards/capture/overview.json
+                  subPath: overview.json
+                  readOnly: true
+                - name: config
+                  mountPath: /var/lib/grafana/dashboards/capture/trace.json
+                  subPath: trace.json
+                  readOnly: true
+                # The DuckDB plugin reads the lake itself. It attaches it READ_ONLY,
+                # but a reader of a WAL-mode SQLite catalog writes the file that its
+                # readers share, so the mount can't be read-only.
+                - name: data
+                  mountPath: /data
+                # Where a big query spills to, shared with the MCP server's DuckDB.
+                - name: duckdb-tmp
+                  mountPath: /duckdb-tmp
+          volumes:
+            - name: config
+              configMap:
+                name: {{ include "alloy.fullname" . }}-capture
+            - name: data
+              {{- if .Values.capture.ingestBuffer.persistence.enabled }}
+              # Kubernetes creates the claim `<pod>-data` for the pod and deletes it
+              # with the pod, unless its owner is removed.
+              ephemeral:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes:
+                      {{- toYaml .Values.capture.ingestBuffer.persistence.accessModes | nindent 22 }}
+                    {{- with .Values.capture.ingestBuffer.persistence.storageClass }}
+                    storageClassName: {{ . | quote }}
+                    {{- end }}
+                    resources:
+                      requests:
+                        storage: {{ .Values.capture.ingestBuffer.size }}
+              {{- else }}
+              emptyDir:
+                sizeLimit: {{ .Values.capture.ingestBuffer.size }}
+              {{- end }}
+            - name: duckdb-tmp
+              emptyDir:
+                sizeLimit: {{ .Values.capture.queryBuffer.size }}
+            - name: grafana-plugins
+              emptyDir: {}
+{{- end }}
