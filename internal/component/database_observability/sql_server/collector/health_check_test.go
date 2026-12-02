@@ -63,8 +63,33 @@ func TestHealthCheck(t *testing.T) {
 		return c
 	}
 
-	for _, state := range []string{"READ_WRITE", "READ_CAPTURE_SECONDARY"} {
-		t.Run("all checks pass with Query Store "+state, func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state string
+		// expectReplicaRole, when set, mocks the lookup of the secondary
+		// replica's role.
+		expectReplicaRole func(mock sqlmock.Sqlmock)
+		wantEnabled       bool
+	}{
+		{name: "read-write Query Store is enabled", state: "READ_WRITE", wantEnabled: true},
+		{
+			name:  "Query Store capturing on an identified secondary is enabled",
+			state: "READ_CAPTURE_SECONDARY",
+			expectReplicaRole: func(mock sqlmock.Sqlmock) {
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "GeneralPurpose", "READ_ONLY")
+				mockGeoSecondaryLinks(mock, 1)
+			},
+			wantEnabled: true,
+		},
+		{
+			name:  "Query Store capturing on a writable database is disabled",
+			state: "READ_CAPTURE_SECONDARY",
+			expectReplicaRole: func(mock sqlmock.Sqlmock) {
+				mockReplicaProperties(mock, 3, "READ_WRITE")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
@@ -77,7 +102,10 @@ func TestHealthCheck(t *testing.T) {
 			expectServerPermissions(mock, "VIEW SERVER STATE")
 			expectUseDatabase(mock, "some_db")
 			expectPermissions(mock, "VIEW DEFINITION", "VIEW DATABASE STATE")
-			expectQueryStoreState(mock, "some_db", state)
+			expectQueryStoreState(mock, "some_db", tc.state)
+			if tc.expectReplicaRole != nil {
+				tc.expectReplicaRole(mock)
+			}
 			expectQueryStoreHasRows(mock, true)
 
 			results, err := c.runPerDatabaseChecks(t.Context())
@@ -88,7 +116,7 @@ func TestHealthCheck(t *testing.T) {
 			require.NoError(t, byName["RequiredGrantsPresent"].err)
 			require.True(t, byName["RequiredGrantsPresent"].result)
 			require.NoError(t, byName["QueryStoreEnabled"].err)
-			require.True(t, byName["QueryStoreEnabled"].result)
+			require.Equal(t, tc.wantEnabled, byName["QueryStoreEnabled"].result)
 			require.NoError(t, byName["QueryStoreHasRows"].err)
 			require.True(t, byName["QueryStoreHasRows"].result)
 		})
