@@ -83,6 +83,7 @@ func TestConvertConfig(t *testing.T) {
 				ingest_delay = true
 				drop_delegated_projects = true
 				gcp_client_timeout = "1s"
+				universe_domain = "example.test"
 			`,
 			expectedArgs: func() Arguments {
 				args := DefaultArguments
@@ -103,6 +104,7 @@ func TestConvertConfig(t *testing.T) {
 				args.IngestDelay = true
 				args.DropDelegatedProjects = true
 				args.ClientTimeout = 1 * time.Second
+				args.UniverseDomain = "example.test"
 				return args
 			}(),
 			expectedUnmarshalError: "",
