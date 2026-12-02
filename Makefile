@@ -28,6 +28,7 @@
 ##
 ##   binaries        Compiles all binaries.
 ##   alloy           Compiles Alloy to $(ALLOY_BINARY) (auto-downloads Beyla if needed)
+##   alloy-darwin    Compiles release-ready macOS binaries to dist/ (macOS host only)
 ##   alloy-service   Compiles internal/cmd/alloy-service to $(SERVICE_BINARY)
 ##   download-beyla  Download Beyla binaries for embedding
 ##
@@ -41,8 +42,8 @@
 ##
 ## Targets for packaging:
 ##
-##   dist                 Produce release assets for everything.
-##   dist-alloy-binaries  Produce release-ready Alloy binaries.
+##   dist                 Produce release assets for everything except macOS.
+##   dist-alloy-binaries  Produce release-ready Alloy binaries (except macOS).
 ##   dist-alloy-packages  Produce release-ready DEB and RPM packages.
 ##   dist-alloy-installer Produce a Windows installer for Alloy.
 ##   dist-alloy-mixin-zip Produce release-ready Alloy mixin dashboard archive.
