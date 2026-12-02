@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -133,10 +132,11 @@ func (c *ExplainPlans) collect(ctx context.Context) error {
 		return nil
 	}
 
-	database, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
+	target, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
 	if !ok {
 		return nil
 	}
+	database := target.database
 
 	hashes := c.tracker.GetQueryHashes(database)
 	if len(hashes) == 0 {
@@ -145,7 +145,11 @@ func (c *ExplainPlans) collect(ctx context.Context) error {
 		return nil
 	}
 
-	query, args, err := buildExplainPlansStatement(hashes, c.excludeCurrentUser)
+	build := buildExplainPlansStatement
+	if target.mode == queryStoreModePlanCache {
+		build = buildPlanCacheExplainPlansStatement
+	}
+	query, args, err := build(hashes, c.excludeCurrentUser)
 	if err != nil {
 		return err
 	}
@@ -193,13 +197,17 @@ func (c *ExplainPlans) collect(ctx context.Context) error {
 	// Tracked hashes with no captured plan yet still get a gated skip
 	// emission, so the UI's "no explain plan available" reflects Query Store
 	// not having a plan yet rather than looking like a silent gap.
+	missingPlanReason := "no captured plan for this query in Query Store"
+	if target.mode == queryStoreModePlanCache {
+		missingPlanReason = "no cached plan for this query in the plan cache"
+	}
 	for _, hash := range hashes {
 		if _, ok := found[hash]; ok {
 			continue
 		}
 		key := queryMetricsKey{database: database, queryHash: hash}
 		seen[key] = struct{}{}
-		c.maybeEmitSkip(now, key, hash, database, "no captured plan for this query in Query Store")
+		c.maybeEmitSkip(now, key, hash, database, missingPlanReason)
 	}
 
 	c.pruneStale(seen)
@@ -355,22 +363,14 @@ func stripVolatileFields(node database_observability.ExplainPlanNode) database_o
 	return node
 }
 
-// buildExplainPlansStatement returns the hash-resolution statement plus its
-// named parameters, binding each 16-char hex hash back to its binary(8) form.
+// buildExplainPlansStatement returns the Query Store hash-resolution statement
+// plus its named parameters, binding each 16-char hex hash back to its binary(8) form.
 func buildExplainPlansStatement(hashes []string, excludeCurrentUser bool) (string, []any, error) {
-	placeholders := make([]string, 0, len(hashes))
-	args := make([]any, 0, len(hashes))
-	for i, h := range hashes {
-		raw, err := hex.DecodeString(h)
-		if err != nil {
-			return "", nil, fmt.Errorf("failed to decode tracked query hash %q: %w", h, err)
-		}
-		name := fmt.Sprintf("h%d", i)
-		placeholders = append(placeholders, "@"+name)
-		args = append(args, sql.Named(name, raw))
-	}
+	return buildTrackedHashesStatement(selectExplainPlansTemplate, hashes, excludeCurrentUser)
+}
 
-	args = append(args, sql.Named("exclude_current_user", excludeCurrentUser), sql.Named("collector_marker", QueryMarker))
-
-	return fmt.Sprintf(selectExplainPlansTemplate, strings.Join(placeholders, ", ")), args, nil
+// buildPlanCacheExplainPlansStatement returns the plan cache hash-resolution
+// statement plus its named parameters, for read-only replicas.
+func buildPlanCacheExplainPlansStatement(hashes []string, excludeCurrentUser bool) (string, []any, error) {
+	return buildTrackedHashesStatement(selectPlanCacheExplainPlansTemplate, hashes, excludeCurrentUser)
 }
