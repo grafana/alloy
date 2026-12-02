@@ -66,6 +66,16 @@ func TestCheckQueryStoreState(t *testing.T) {
 			wantOK: true,
 		},
 		{
+			name: "service tier reported with a space is matched to its tier",
+			expect: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "General Purpose", "READ_ONLY")
+				mockGeoSecondaryLinks(mock, 1)
+			},
+			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModeSecondary, roleType: replicaRoleGeoSecondary},
+			wantOK: true,
+		},
+		{
 			name: "general purpose read-only database without a geo link is skipped",
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")

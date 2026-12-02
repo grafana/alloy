@@ -232,13 +232,14 @@ func secondaryReplicaRole(ctx context.Context, q queryRowContexter, queryTimeout
 	if engineEdition != azureSQLDatabaseEngineEdition {
 		return 0, true, nil
 	}
-	if strings.EqualFold(edition.String, hyperscaleEdition) {
+	tier := normalizedAzureEdition(edition.String)
+	if strings.EqualFold(tier, hyperscaleEdition) {
 		roleType, err = hyperscaleReplicaRole(ctx, q, queryTimeout)
 		return roleType, true, err
 	}
 
-	readableHAReplicas := containsFold(azureEditionsWithReadableHAReplicas, edition.String)
-	if !readableHAReplicas && !containsFold(azureEditionsWithoutReadableHAReplicas, edition.String) {
+	readableHAReplicas := containsFold(azureEditionsWithReadableHAReplicas, tier)
+	if !readableHAReplicas && !containsFold(azureEditionsWithoutReadableHAReplicas, tier) {
 		return 0, true, nil
 	}
 
@@ -260,6 +261,14 @@ func secondaryReplicaRole(ctx context.Context, q queryRowContexter, queryTimeout
 	default:
 		return 0, true, nil
 	}
+}
+
+// normalizedAzureEdition returns edition without spaces, so a service tier
+// matches whether it's reported as GeneralPurpose, as Azure SQL Database
+// returns it, or as General Purpose, as the DATABASEPROPERTYEX reference
+// documents it.
+func normalizedAzureEdition(edition string) string {
+	return strings.ReplaceAll(edition, " ", "")
 }
 
 // containsFold reports whether values contains s, ignoring case.
