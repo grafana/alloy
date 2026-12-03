@@ -3,6 +3,7 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 
@@ -519,6 +520,10 @@ func (s *Scope) Lookup(name string) (any, bool) {
 	// Falls back to the stdlib.
 	if ident, ok := stdlib.Identifiers[name]; ok {
 		return ident, true
+	}
+
+	if name == "NaN" {
+		return math.NaN(), true
 	}
 	return nil, false
 }

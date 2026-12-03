@@ -150,3 +150,71 @@ func ExampleMarshalValue() {
 	// 	age  = 43,
 	// }
 }
+
+func ExampleUnmarshalValue_leadingZeros() {
+	inputs := []string{
+		"0",
+		"0007",
+		"08",
+		"09",
+		"10",
+		"010",
+		"0010",
+		"010.0",
+		"018",
+		"0100",
+	}
+
+	for _, input := range inputs {
+		var num float64
+		if err := syntax.UnmarshalValue([]byte(input), &num); err != nil {
+			panic(err)
+		}
+
+		fmt.Printf("%s = %v\n", input, num)
+	}
+
+	// Output:
+	// 0 = 0
+	// 0007 = 7
+	// 08 = 8
+	// 09 = 9
+	// 10 = 10
+	// 010 = 10
+	// 0010 = 10
+	// 010.0 = 10
+	// 018 = 18
+	// 0100 = 100
+}
+
+func ExampleUnmarshalValue_leadingZeroEquality() {
+	input := `010 == 010.0`
+
+	var result bool
+	if err := syntax.UnmarshalValue([]byte(input), &result); err != nil {
+		panic(err)
+	}
+
+	fmt.Println(result)
+	// Output: true
+}
+
+func ExampleUnmarshalValue_unsignedLeadingZeros() {
+	inputs := []string{
+		"09223372036854775808",
+		"018446744073709551615",
+	}
+
+	for _, input := range inputs {
+		var num uint64
+		if err := syntax.UnmarshalValue([]byte(input), &num); err != nil {
+			panic(err)
+		}
+
+		fmt.Printf("%s = %d\n", input, num)
+	}
+
+	// Output:
+	// 09223372036854775808 = 9223372036854775808
+	// 018446744073709551615 = 18446744073709551615
+}
