@@ -482,7 +482,7 @@ The `discovery` block configures the discovery for processes to instrument match
 `disabled_route_harvesters` accepts `dotnet`, `go`, `java`, `nodejs`, `php`, `python`, and `ruby`.
 Use it to disable automatic HTTP route harvesting for specific languages while retaining their instrumentation.
 
-`process_context_poll_interval` controls periodic reads of the OpenTelemetry SDK's `OTEL_CTX` shared-memory mapping for selected processes.
+`process_context_poll_interval` controls periodic reads of the `OTEL_CTX` shared-memory mapping provided by the OpenTelemetry SDK for selected processes.
 Set it to `"0s"` to disable periodic reads.
 With Kubernetes metadata disabled, service identity selectors also read this mapping once when an eligible process reaches `min_process_age`.
 
@@ -824,7 +824,7 @@ The `buffer_sizes` block configures protocol payload capture limits in bytes.
 | `postgres` | `number` | Payload buffer size for PostgreSQL messages. | `0` | no |
 | `tcp` | `number` | Payload buffer size for other TCP messages. | `0` | no |
 
-A value of `0` uses Beyla's default buffer sizing.
+A value of `0` uses the default Beyla buffer sizing.
 
 #### `context_propagation`
 
@@ -941,11 +941,11 @@ When enabled, Beyla parses supported retrieval HTTP payloads and can enrich trac
 
 ###### `ollama`
 
-The `ollama` block configures payload extraction for Ollama's native API.
+The **ollama** block configures payload extraction for the native **Ollama** API.
 
 | Name | Type | Description | Default | Required |
 |------|------|-------------|---------|----------|
-| `enabled` | `bool` | Enable Ollama payload extraction. | `false` | no |
+| `enabled` | `bool` | Enable **Ollama** payload extraction. | `false` | no |
 
 ###### `openai_compatible`
 
@@ -1354,7 +1354,7 @@ The `nodejs` block configures Node.js agent injection.
 
 ### `internal_metrics`
 
-The `internal_metrics` block configures Beyla's own metrics.
+The `internal_metrics` block configures Beyla internal metrics.
 
 | Name | Type | Description | Default | Required |
 |------|------|-------------|---------|----------|
