@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	otelcomponent "go.opentelemetry.io/collector/component"
 
+	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/scheduler"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/internal/util"
@@ -357,6 +358,64 @@ func TestScheduler_StuckPause(t *testing.T) {
 		<-runDone
 		require.True(t, triggered(stopped1), "the running component was not stopped")
 		require.False(t, triggered(started2), "the update should not be applied during shutdown")
+	})
+}
+
+// An update that waits for calls in flight makes the component unhealthy after a while, and
+// the component is healthy again once the update is applied.
+func TestScheduler_SlowPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			logger    = util.TestAlloyLogger(t)
+			host      = scheduler.NewHost()
+			slow      = &atomic.Bool{}
+			pauseGate = make(chan struct{})
+		)
+		cs := scheduler.NewWithPauseCallbacks(
+			logger.Slog(),
+			func(ctx context.Context) {
+				if slow.Load() {
+					select {
+					case <-pauseGate:
+					case <-ctx.Done():
+					}
+				}
+			},
+			func() {},
+		)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			require.NoError(t, cs.Run(ctx))
+		}()
+
+		component1, started1, _ := newTriggerComponent()
+		cs.Schedule(ctx, func() {}, host, component1)
+		synctest.Wait()
+		require.True(t, triggered(started1), "component did not start")
+		require.Equal(t, component.HealthTypeHealthy, cs.CurrentHealth().Health)
+
+		// The next update waits for the pause.
+		slow.Store(true)
+		component2, started2, _ := newTriggerComponent()
+		cs.Schedule(ctx, func() {}, host, component2)
+
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		require.Equal(t, component.HealthTypeHealthy, cs.CurrentHealth().Health, "a short wait should not be reported")
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		health := cs.CurrentHealth()
+		require.Equal(t, component.HealthTypeUnhealthy, health.Health)
+		require.Contains(t, health.Message, "config update pending")
+		require.False(t, triggered(started2), "the update should wait for the pause")
+
+		close(pauseGate)
+		synctest.Wait()
+		require.True(t, triggered(started2), "the update was not applied")
+		require.Equal(t, component.HealthTypeHealthy, cs.CurrentHealth().Health)
 	})
 }
 

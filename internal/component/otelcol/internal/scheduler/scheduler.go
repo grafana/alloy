@@ -197,7 +197,7 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 		// 1. Pause consumers
 		// This prevents them from accepting new data and waits for the data they
 		// already accepted, so nothing reaches the components while we shut them down.
-		cs.onPause(ctx)
+		cs.pause(ctx)
 		if ctx.Err() != nil {
 			// Shutting down before the calls in flight returned. Keep the update for
 			// the next Run, and leave the running components to the deferred shutdown.
@@ -233,6 +233,39 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 		}
 		first = false
 	}
+}
+
+// pause calls onPause and reports the component as unhealthy while it takes too long.
+// The next successful start of components reports it as healthy again.
+func (cs *Scheduler) pause(ctx context.Context) {
+	var (
+		done   = make(chan struct{})
+		exited = make(chan struct{})
+	)
+
+	go func() {
+		defer close(exited)
+
+		const slowPauseThreshold = 30 * time.Second
+		timer := time.NewTimer(slowPauseThreshold)
+		defer timer.Stop()
+
+		select {
+		case <-timer.C:
+			cs.setHealth(component.Health{
+				Health:     component.HealthTypeUnhealthy,
+				Message:    "config update pending: waiting for calls in flight to return",
+				UpdateTime: time.Now(),
+			})
+		case <-done:
+		}
+	}()
+
+	cs.onPause(ctx)
+	close(done)
+
+	// Wait, so a late unhealthy status can not replace the one set by the next start.
+	<-exited
 }
 
 // CurrentHealth implements component.HealthComponent. The component is
