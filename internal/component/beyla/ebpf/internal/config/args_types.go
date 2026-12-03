@@ -156,23 +156,35 @@ type SQLPPConfig struct {
 	EndpointPatterns []string `alloy:"endpoint_patterns,attr,optional"`
 }
 
+type OpenAICompatibleGateway struct {
+	Host     string `alloy:"host,attr" yaml:"host"`
+	Port     uint16 `alloy:"port,attr,optional" yaml:"port,omitempty"`
+	Provider string `alloy:"provider,attr,optional" yaml:"provider,omitempty"`
+}
+
+type OpenAICompatiblePayloadExtraction struct {
+	Enabled  bool                      `alloy:"enabled,attr,optional"`
+	Gateways []OpenAICompatibleGateway `alloy:"gateway,block,optional"`
+}
+
 type HTTPPayloadExtraction struct {
-	Aws           AWSConfig                  `alloy:"aws,block,optional"`
-	Elasticsearch ElasticsearchConfig        `alloy:"elasticsearch,block,optional"`
-	Enrichment    EnrichmentConfig           `alloy:"enrichment,block,optional"`
-	OpenAI        OpenAIPayloadExtraction    `alloy:"openai,block,optional"`
-	Anthropic     AnthropicPayloadExtraction `alloy:"anthropic,block,optional"`
-	Gemini        GeminiConfig               `alloy:"gemini,block,optional"`
-	Bedrock       BedrockConfig              `alloy:"bedrock,block,optional"`
-	Cohere        CohereConfig               `alloy:"cohere,block,optional"`
-	Embedding     EmbeddingProviderConfig    `alloy:"embedding,block,optional"`
-	Mcp           MCPConfig                  `alloy:"mcp,block,optional"`
-	Qwen          QwenConfig                 `alloy:"qwen,block,optional"`
-	Rerank        RerankConfig               `alloy:"rerank,block,optional"`
-	Retrieval     RetrievalConfig            `alloy:"retrieval,block,optional"`
-	Graphql       GraphQLConfig              `alloy:"graphql,block,optional"`
-	Jsonrpc       JSONRPCConfig              `alloy:"jsonrpc,block,optional"`
-	Sqlpp         SQLPPConfig                `alloy:"sqlpp,block,optional"`
+	OpenAICompatible OpenAICompatiblePayloadExtraction `alloy:"openai_compatible,block,optional"`
+	Aws              AWSConfig                         `alloy:"aws,block,optional"`
+	Elasticsearch    ElasticsearchConfig               `alloy:"elasticsearch,block,optional"`
+	Enrichment       EnrichmentConfig                  `alloy:"enrichment,block,optional"`
+	OpenAI           OpenAIPayloadExtraction           `alloy:"openai,block,optional"`
+	Anthropic        AnthropicPayloadExtraction        `alloy:"anthropic,block,optional"`
+	Gemini           GeminiConfig                      `alloy:"gemini,block,optional"`
+	Bedrock          BedrockConfig                     `alloy:"bedrock,block,optional"`
+	Cohere           CohereConfig                      `alloy:"cohere,block,optional"`
+	Embedding        EmbeddingProviderConfig           `alloy:"embedding,block,optional"`
+	Mcp              MCPConfig                         `alloy:"mcp,block,optional"`
+	Qwen             QwenConfig                        `alloy:"qwen,block,optional"`
+	Rerank           RerankConfig                      `alloy:"rerank,block,optional"`
+	Retrieval        RetrievalConfig                   `alloy:"retrieval,block,optional"`
+	Graphql          GraphQLConfig                     `alloy:"graphql,block,optional"`
+	Jsonrpc          JSONRPCConfig                     `alloy:"jsonrpc,block,optional"`
+	Sqlpp            SQLPPConfig                       `alloy:"sqlpp,block,optional"`
 }
 
 type PayloadExtraction struct {

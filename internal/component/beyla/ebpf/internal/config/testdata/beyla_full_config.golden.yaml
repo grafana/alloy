@@ -336,6 +336,12 @@ ebpf:
                     enabled: true
                 openai:
                     enabled: true
+                openai_compatible:
+                    enabled: true
+                    gateways:
+                        - host: x
+                          port: 1
+                          provider: x
                 qwen:
                     enabled: true
                 rerank:

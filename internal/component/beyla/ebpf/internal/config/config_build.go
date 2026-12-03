@@ -300,6 +300,13 @@ func (e EBPF) Convert() map[string]any {
 			}
 			{
 				m3 := make(map[string]any)
+				if gateway := e.PayloadExtraction.HTTP.OpenAICompatible; gateway.Enabled || len(gateway.Gateways) > 0 {
+					settings := map[string]any{"enabled": gateway.Enabled}
+					if len(gateway.Gateways) > 0 {
+						settings["gateways"] = gateway.Gateways
+					}
+					m3["openai_compatible"] = settings
+				}
 				{
 					m4 := make(map[string]any)
 					if e.PayloadExtraction.HTTP.OpenAI.Enabled {
