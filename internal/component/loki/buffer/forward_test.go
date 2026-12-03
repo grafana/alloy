@@ -42,8 +42,12 @@ func TestForwardSpoolOverflow(t *testing.T) {
 	tests := []struct {
 		name  string
 		block bool
+		// brokenSpool makes every write to the spool fail, like a failing
+		// disk would.
+		brokenSpool bool
 	}{
 		{name: "waits for space when block_on_overflow is set", block: true},
+		{name: "keeps entries in memory when the spool can't be written", block: true, brokenSpool: true},
 		{name: "drops entries when block_on_overflow isn't set", block: false},
 	}
 
@@ -56,8 +60,12 @@ func TestForwardSpoolOverflow(t *testing.T) {
 			c := h.component(t)
 			recv := h.ctrl.Exports().(Exports).Receiver
 
-			// With a paused receiver and a small spool, the spool fills up.
+			// With a paused receiver and a small or broken spool, the spool
+			// can't take every entry.
 			c.spool.maxBytes.Store(64 * 1024)
+			if tt.brokenSpool {
+				require.NoError(t, c.spool.p.close())
+			}
 			h.out.Pause()
 
 			total := defaultQueueSize + liveQueueSize + 3_000

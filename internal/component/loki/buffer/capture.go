@@ -126,8 +126,8 @@ func (c *Component) runWriter(ctx context.Context, receiverDone <-chan struct{})
 		case <-flushTicker.C:
 			locked(c.flushAll)
 
-		case <-c.spoolFreed:
-			locked(c.flushAll)
+		case <-c.roomFreed:
+			locked(c.flushWriterSpool)
 
 		case <-evictTicker.C:
 			locked(func(ws *writerState) {
@@ -207,10 +207,14 @@ func (c *Component) flush(ws *writerState, p *partition, b *batch) {
 	case errors.Is(err, errPartitionClosed):
 		// The partition was removed while the batch was pending.
 	case errors.Is(err, syscall.ENOSPC):
+		// These are lines a drop rule already removed, so dropping them only
+		// leaves a gap in what a later replay can send. Blocking instead would
+		// let a full disk stall the whole pipeline.
 		c.metrics.droppedEntries.WithLabelValues(p.name, reasonDiskFull).Add(float64(n))
+		c.warns.warn(c.opts.Logger, "partition-write:"+p.name, "dropping entries for partition: the disk is full", "partition", p.name, "err", err)
 	default:
 		c.metrics.droppedEntries.WithLabelValues(p.name, reasonWriteError).Add(float64(n))
-		c.opts.Logger.Warn("failed to write entries to partition", "partition", p.name, "err", err)
+		c.warns.warn(c.opts.Logger, "partition-write:"+p.name, "dropping entries for partition: failed to write them", "partition", p.name, "err", err)
 	}
 }
 

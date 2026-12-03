@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -68,8 +69,12 @@ type Component struct {
 	blockOnOverflow atomic.Bool
 	replaySignal    chan struct{}
 	spoolSignal     chan struct{}
-	// spoolFreed is signaled when the forwarder removes spool segments.
-	spoolFreed chan struct{}
+	// roomFreed is signaled when the forwarder makes room in the spool or the
+	// live queue for entries the writer holds.
+	roomFreed chan struct{}
+
+	// warns limits how often disk errors are logged.
+	warns warnLimiter
 
 	// receiverLeftover is an entry runReceiver couldn't queue before it
 	// stopped. The writer stores or forwards it in its final drain.
@@ -145,7 +150,7 @@ func newComponent(o component.Options, args Arguments, queueSize int) (*Componen
 		return nil, err
 	}
 	c.spoolSignal = make(chan struct{}, 1)
-	c.spoolFreed = make(chan struct{}, 1)
+	c.roomFreed = make(chan struct{}, 1)
 
 	if err := c.Update(args); err != nil {
 		c.closePartitions()
@@ -336,4 +341,30 @@ func (c *Component) closePartitionsLocked() {
 			c.opts.Logger.Warn("failed to close partition", "partition", p.name, "err", fmt.Errorf("close: %w", err))
 		}
 	}
+}
+
+// warnInterval is how often warnLimiter logs the same warning at most.
+const warnInterval = time.Minute
+
+// warnLimiter logs a warning at most once per warnInterval for each key, so a
+// failing disk doesn't log for every entry. The zero value is ready to use.
+type warnLimiter struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+func (w *warnLimiter) warn(logger *slog.Logger, key, msg string, args ...any) {
+	w.mu.Lock()
+	now := time.Now()
+	if last, ok := w.last[key]; ok && now.Sub(last) < warnInterval {
+		w.mu.Unlock()
+		return
+	}
+	if w.last == nil {
+		w.last = map[string]time.Time{}
+	}
+	w.last[key] = now
+	w.mu.Unlock()
+
+	logger.Warn(msg, args...)
 }

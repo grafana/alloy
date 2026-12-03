@@ -68,9 +68,11 @@ func (c *Component) forward(ws *writerState, partition string, lbls model.LabelS
 	}
 }
 
-// flushWriterSpool writes the writer's pending spool batch. If the spool is
-// full and block_on_overflow is set, the batch stays pending and the writer
-// stops taking entries until the forwarder frees space.
+// flushWriterSpool hands the writer's pending spool batch to the live queue
+// while it has room, and writes the rest to the spool. If the spool can't
+// take them, because it is full or writing fails, and block_on_overflow is
+// set, the entries stay pending in memory and the writer stops taking new
+// entries until the forwarder makes room.
 func (c *Component) flushWriterSpool(ws *writerState) {
 	mode := spoolDrop
 	switch {
@@ -79,7 +81,34 @@ func (c *Component) flushWriterSpool(ws *writerState) {
 	case c.blockOnOverflow.Load():
 		mode = spoolKeep
 	}
+	c.moveToLive(ws.spool)
 	c.spool.full.Store(!c.flushSpool(ws.spool, mode))
+}
+
+// moveToLive moves entries from b to the live queue while it has room.
+func (c *Component) moveToLive(b *batch) {
+	if b.len() == 0 || len(c.live) == cap(c.live) {
+		return
+	}
+
+	rest := newBatch()
+	full := false
+	for _, s := range b.streams {
+		partition := string(s.labels[spoolPartitionLabel])
+		lbls := withoutLabel(s.labels, spoolPartitionLabel)
+		for _, e := range s.entries {
+			if !full {
+				select {
+				case c.live <- liveEntry{partition: partition, entry: loki.NewEntry(lbls.Clone(), e)}:
+					continue
+				default:
+					full = true
+				}
+			}
+			rest.add(s.labels, e)
+		}
+	}
+	*b = *rest
 }
 
 func spoolLabels(lbls model.LabelSet, partition string) model.LabelSet {
@@ -89,7 +118,7 @@ func spoolLabels(lbls model.LabelSet, partition string) model.LabelSet {
 }
 
 // flushSpool appends b to the spool and resets it. It returns false if the
-// spool is full and mode is spoolKeep, in which case b is kept as it is.
+// spool can't take b and mode is spoolKeep, in which case b is kept as it is.
 func (c *Component) flushSpool(b *batch, mode spoolMode) bool {
 	if b.len() == 0 {
 		return true
@@ -97,7 +126,10 @@ func (c *Component) flushSpool(b *batch, mode spoolMode) bool {
 
 	counts := entriesByPartition(b)
 	err := c.spool.append(b, mode == spoolForce)
-	if errors.Is(err, errSpoolFull) && mode == spoolKeep {
+	if err != nil && mode == spoolKeep {
+		if !errors.Is(err, errSpoolFull) {
+			c.warns.warn(c.opts.Logger, "spool-write", "failed to write entries to the forward spool, keeping them in memory", "err", err)
+		}
 		return false
 	}
 	defer b.reset()
@@ -117,9 +149,10 @@ func (c *Component) flushSpool(b *batch, mode spoolMode) bool {
 		reason = reasonSpoolFull
 	case errors.Is(err, syscall.ENOSPC):
 		reason = reasonDiskFull
+		c.warns.warn(c.opts.Logger, "spool-drop", "dropping entries to forward: the disk is full", "err", err)
 	default:
 		reason = reasonWriteError
-		c.opts.Logger.Warn("failed to write entries to the forward spool", "err", err)
+		c.warns.warn(c.opts.Logger, "spool-drop", "dropping entries to forward: failed to write them to the forward spool", "err", err)
 	}
 	for partition, n := range counts {
 		c.metrics.droppedEntries.WithLabelValues(partition, reason).Add(float64(n))
@@ -162,6 +195,13 @@ func (c *Component) runForwarder(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case le := <-c.live:
+			if c.spool.full.Load() {
+				// The writer is waiting for room for entries it holds.
+				select {
+				case c.roomFreed <- struct{}{}:
+				default:
+				}
+			}
 			// NOTE: the only error we can get is context.Canceled.
 			if err := c.fanout.Send(ctx, le.entry); err != nil {
 				// Keep the entry for the next run. A receiver that got it
@@ -187,21 +227,24 @@ func (c *Component) countForwarded(partition string, e loki.Entry) {
 // returns an error when ctx is canceled.
 func (c *Component) forwardSpooled(ctx context.Context) error {
 	s := c.spool
-	if !s.pending.Swap(false) {
+	if time.Now().Before(s.retryAt) || !s.pending.Swap(false) {
 		return nil
 	}
 
+	failed := func(err error) error {
+		// Try again later rather than for every forwarded entry.
+		s.pending.Store(true)
+		s.retryAt = time.Now().Add(flushInterval)
+		c.warns.warn(c.opts.Logger, "spool-read", "failed to read the forward spool", "err", err)
+		return nil
+	}
 	cut, err := s.p.snapshot()
 	if err != nil {
-		s.pending.Store(true)
-		c.opts.Logger.Warn("failed to read the forward spool", "err", err)
-		return nil
+		return failed(err)
 	}
 	segs, err := s.p.segments()
 	if err != nil {
-		s.pending.Store(true)
-		c.opts.Logger.Warn("failed to read the forward spool", "err", err)
-		return nil
+		return failed(err)
 	}
 
 	for _, seg := range segs {
@@ -241,16 +284,16 @@ func (c *Component) forwardSpooled(ctx context.Context) error {
 			s.pending.Store(true)
 			return ctx.Err()
 		case err != nil && !errors.Is(err, os.ErrNotExist):
-			c.opts.Logger.Warn("skipping the unreadable rest of a forward spool segment", "segment", seg.index, "err", err)
+			c.warns.warn(c.opts.Logger, "spool-corrupt", "skipping the unreadable rest of a forward spool segment", "segment", seg.index, "err", err)
 		}
 
 		s.cursor = spoolCursor{Segment: seg.index + 1}
 		s.saveCursor(c.opts.Logger, true)
 		if err := s.p.truncate(seg.index + 1); err != nil {
-			c.opts.Logger.Warn("failed to remove forwarded spool segments", "err", err)
+			c.warns.warn(c.opts.Logger, "spool-truncate", "failed to remove forwarded spool segments", "err", err)
 		}
 		select {
-		case c.spoolFreed <- struct{}{}:
+		case c.roomFreed <- struct{}{}:
 		default:
 		}
 	}
@@ -267,15 +310,17 @@ type spool struct {
 	// pending is set when the spool may hold entries that weren't sent.
 	pending uatomic.Bool
 
-	// full is set while the writer holds entries that didn't fit.
+	// full is set while the writer holds entries that fit neither the live
+	// queue nor the spool.
 	full uatomic.Bool
 
 	// maxBytes bounds the size of the spool on disk.
 	maxBytes uatomic.Int64
 
-	// cursor and lastSave are owned by the forwarder while it runs.
+	// cursor, lastSave and retryAt are owned by the forwarder while it runs.
 	cursor   spoolCursor
 	lastSave time.Time
+	retryAt  time.Time
 }
 
 // spoolCursor points at the next spooled record to send.
