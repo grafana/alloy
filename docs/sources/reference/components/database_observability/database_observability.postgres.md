@@ -316,6 +316,9 @@ If `include_users` only lists the user that `exclude_current_user` excludes, the
 If you add `stat_database` or `locks` to `enabled_collectors`, those collectors apply the top-level `exclude_databases` and `include_databases` lists, the same lists the component's own collectors use.
 They don't apply the nested `autodiscovery` lists.
 
+The embedded `database` collector skips every database in `autodiscovery > database_denylist`, which includes the default exclusions, so it doesn't report `pg_database_size_bytes` or `pg_database_connection_limit` for them.
+This includes the `template0` and `template1` template databases.
+
 Refer to [`prometheus.exporter.postgres`](../../prometheus/prometheus.exporter.postgres/) docs for the full list of supported arguments and sub-blocks.
 
 ## `logs` collector
