@@ -49,8 +49,10 @@ type Scheduler struct {
 	// Schedule doesn't wait for Run.
 	wake chan struct{}
 
-	// onPause is called when scheduler is making changes to running components.
-	onPause func()
+	// onPause is called before the scheduler stops running components. It must
+	// not return until data already handed to the components has been processed, unless
+	// ctx is done.
+	onPause func(ctx context.Context)
 	// onResume is called when scheduler is done making changes to running components.
 	onResume func()
 }
@@ -66,15 +68,15 @@ type scheduled struct {
 // New creates a new unstarted Scheduler. Call Run to start it, and call
 // Schedule to schedule components to run.
 func New(l *slog.Logger) *Scheduler {
-	return NewWithPauseCallbacks(l, func() {}, func() {})
+	return NewWithPauseCallbacks(l, func(context.Context) {}, func() {})
 }
 
 // NewWithPauseCallbacks is like New, but allows to specify onPause() and onResume() callbacks.
 // The callbacks are a useful way of pausing and resuming the ingestion of data by the components:
-// * onPause() is called before the scheduler stops the components.
+// * onPause() is called before the scheduler stops the components, including on shutdown.
 // * onResume() is called after the scheduler starts the components.
 // The callbacks are used by the Run() function.
-func NewWithPauseCallbacks(l *slog.Logger, onPause func(), onResume func()) *Scheduler {
+func NewWithPauseCallbacks(l *slog.Logger, onPause func(context.Context), onResume func()) *Scheduler {
 	return &Scheduler{
 		log:      l,
 		wake:     make(chan struct{}, 1),
@@ -126,14 +128,21 @@ func (cs *Scheduler) takePending() *scheduled {
 	return s
 }
 
-// restorePending gives s back to the next Run, unless Schedule has given newer
-// components.
+// restorePending gives s back to the next Run. If Schedule has given newer
+// components, nothing will start s, so it shuts the components of s down.
 func (cs *Scheduler) restorePending(s *scheduled) {
 	cs.pendingMut.Lock()
 	defer cs.pendingMut.Unlock()
 	if cs.pending == nil {
 		cs.pending = s
+		return
 	}
+
+	// Schedule gave newer components, so nothing will start s.
+	// OpenTelemetry requires Shutdown to be safe without Start, and the
+	// components may hold resources from their factory. Shut them down in
+	// the background, so that Run never waits for them.
+	go stopComponents(context.Background(), cs.log, s.components...)
 }
 
 // Run starts the Scheduler and stops the components when the context is cancelled.
@@ -143,10 +152,14 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 
 	// Make sure we terminate all of our running components on shutdown.
 	defer func() {
+		// Pause so no data reaches the components while they stop, which can lose
+		// data or panic. The consumer is left paused, since resuming would send
+		// blocked callers into the stopped components. Run's ctx is already done, so
+		// the wait for calls in flight is bounded by a new one.
+		pauseCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cs.onPause(pauseCtx)
 		stopComponents(context.Background(), cs.log, running...)
-		// this Resume call should not be needed but is added for robustness to ensure that
-		// it does not ever exit in "paused" state.
-		cs.onResume()
 	}()
 
 	first := true
@@ -182,8 +195,15 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 		// that ctx is canceled.
 
 		// 1. Pause consumers
-		// This prevents them from accepting new data while we're shutting them down.
-		cs.onPause()
+		// This prevents them from accepting new data and waits for the data they
+		// already accepted, so nothing reaches the components while we shut them down.
+		cs.onPause(ctx)
+		if ctx.Err() != nil {
+			// Shutting down before the calls in flight returned. Keep the update for
+			// the next Run, and leave the running components to the deferred shutdown.
+			cs.restorePending(s)
+			continue
+		}
 
 		// 2. Stop the old components
 		stopComponents(s.ctx, cs.log, running...)

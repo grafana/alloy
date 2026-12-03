@@ -3,6 +3,7 @@ package scheduler_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.uber.org/atomic"
@@ -69,7 +70,9 @@ func TestScheduler(t *testing.T) {
 			l           = util.TestAlloyLogger(t)
 			cs          = scheduler.NewWithPauseCallbacks(
 				l.Slog(),
-				func() { pauseCalls.Inc() },
+				func(context.Context) {
+					pauseCalls.Inc()
+				},
 				func() { resumeCalls.Inc() },
 			)
 			h = scheduler.NewHost()
@@ -110,8 +113,8 @@ func TestScheduler(t *testing.T) {
 		cancel()
 
 		require.EventuallyWithT(t, func(t *assert.CollectT) {
-			assert.Equal(t, 2, toInt(pauseCalls), "pause callback should not be called on shutdown")
-			assert.Equal(t, 3, toInt(resumeCalls), "resume callback should be called on shutdown")
+			assert.Equal(t, 3, toInt(pauseCalls), "pause callback should be called on shutdown")
+			assert.Equal(t, 2, toInt(resumeCalls), "resume callback should not be called on shutdown")
 		}, 5*time.Second, 10*time.Millisecond, "pause/resume callbacks not called correctly")
 	})
 
@@ -305,6 +308,56 @@ func newBlockingShutdownComponent(release <-chan struct{}) (component otelcompon
 	}
 
 	return
+}
+
+// Shutdown while an update waits for calls in flight does not wait for them. The running
+// components are stopped and the update is left for the next Run.
+func TestScheduler_StuckPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			logger = util.TestAlloyLogger(t)
+			host   = scheduler.NewHost()
+			stuck  = &atomic.Bool{}
+		)
+		cs := scheduler.NewWithPauseCallbacks(
+			logger.Slog(),
+			func(ctx context.Context) {
+				if stuck.Load() {
+					<-ctx.Done()
+				}
+			},
+			func() {},
+		)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		runDone := make(chan struct{})
+		go func() {
+			defer close(runDone)
+			require.NoError(t, cs.Run(ctx))
+		}()
+
+		component1, started1, stopped1 := newTriggerComponent()
+		cs.Schedule(ctx, func() {}, host, component1)
+		synctest.Wait()
+		require.True(t, triggered(started1), "component did not start")
+
+		// The next pause never finishes, so the update waits for it.
+		stuck.Store(true)
+		component2, started2, _ := newTriggerComponent()
+		cs.Schedule(ctx, func() {}, host, component2)
+		synctest.Wait()
+		require.False(t, triggered(started2), "the update should wait for the pause")
+		require.False(t, triggered(stopped1), "the running component should not stop")
+
+		cancel()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		<-runDone
+		require.True(t, triggered(stopped1), "the running component was not stopped")
+		require.False(t, triggered(started2), "the update should not be applied during shutdown")
+	})
 }
 
 func newTriggerComponent() (component otelcomponent.Component, started, stopped *util.WaitTrigger) {

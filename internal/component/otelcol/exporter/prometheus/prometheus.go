@@ -113,7 +113,7 @@ func New(o component.Options, c Arguments) (*Component, error) {
 	// Construct a consumer based on our converter and export it. This will
 	// remain the same throughout the component's lifetime, so we do this during
 	// component construction.
-	export := lazyconsumer.New(context.Background(), o.ID)
+	export := lazyconsumer.New(context.Background(), o.ID, o.Logger)
 	export.SetConsumers(nil, converter, nil)
 	o.OnStateChange(otelcol.ConsumerExports{Input: export})
 
