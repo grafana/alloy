@@ -679,11 +679,15 @@ func (w *Storage) Truncate(mint int64) error {
 
 	w.metrics.checkpointCreationTotal.Inc()
 
-	// Pass false to disable Prometheus start-timestamp (ST) native storage, an
-	// experimental, off-by-default upstream feature. TODO: expose it as config,
-	// matching how upstream documents the feature flag:
+	// Start-timestamp (ST) native storage is an experimental, off-by-default
+	// upstream feature. TODO: expose it as config, matching how upstream
+	// documents the feature flag:
 	// https://prometheus.io/docs/prometheus/latest/feature_flags/#start-timestamp-st-native-storage
-	if _, err = wlog.Checkpoint(w.logger, w.wal, first, last, keep, mint, false); err != nil {
+	const enableSTStorage = false
+	// Alloy does not read the min valid time record, so skip writing it.
+	const writeMinValidTime = false
+
+	if _, err = wlog.Checkpoint(w.logger, w.wal, first, last, keep, mint, enableSTStorage, writeMinValidTime); err != nil {
 		w.metrics.checkpointCreationFail.Inc()
 		var cerr *wlog.CorruptionErr
 		if errors.As(err, &cerr) {
@@ -844,10 +848,15 @@ func (a *appender) getOrCreate(l labels.Labels) (*memSeries, error) {
 	return series, nil
 }
 
-func (a *appender) AppendExemplar(ref storage.SeriesRef, _ labels.Labels, e exemplar.Exemplar) (storage.SeriesRef, error) {
+func (a *appender) AppendExemplar(ref storage.SeriesRef, l labels.Labels, e exemplar.Exemplar) (storage.SeriesRef, error) {
 	readRef := chunks.HeadSeriesRef(ref)
 
 	s := a.w.series.GetByID(readRef)
+	if s == nil && ref == 0 && !l.IsEmpty() {
+		// Some callers, such as the Remote Write 2.0 receiver, send exemplars
+		// without a series ref. Find the series by its labels instead.
+		s = a.w.series.GetByHash(l.Hash(), l)
+	}
 	if s == nil {
 		return 0, fmt.Errorf("unknown series ref when trying to add exemplar: %d", readRef)
 	}
@@ -891,7 +900,7 @@ func (a *appender) AppendExemplar(ref storage.SeriesRef, _ labels.Labels, e exem
 	a.w.series.SetLatestExemplar(s.ref, &e)
 
 	a.pendingExamplars = append(a.pendingExamplars, record.RefExemplar{
-		Ref:    readRef,
+		Ref:    s.ref,
 		T:      e.Ts,
 		V:      e.Value,
 		Labels: e.Labels,

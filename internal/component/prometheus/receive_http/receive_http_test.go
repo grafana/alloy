@@ -22,6 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/metadata"
 	"github.com/prometheus/prometheus/prompb"
@@ -654,8 +655,9 @@ func TestRemoteWriteV2(t *testing.T) {
 				// http_requests_total{method="GET", status="200"}
 				LabelsRefs: []uint32{1, 2, 3, 4, 5, 6}, // __name__=http_requests_total, method=GET, status=200
 				Samples: []writev2.Sample{
-					{Timestamp: timestamp, Value: 100},
-					{Timestamp: timestamp + 1, Value: 150},
+					// The start timestamp must not create an extra zero sample.
+					{StartTimestamp: timestamp - 10, Timestamp: timestamp, Value: 100},
+					{StartTimestamp: timestamp - 10, Timestamp: timestamp + 1, Value: 150},
 				},
 				Metadata: writev2.Metadata{
 					Type:    writev2.Metadata_METRIC_TYPE_COUNTER,
@@ -838,6 +840,99 @@ func TestRemoteWriteV2(t *testing.T) {
 	}
 }
 
+func TestForwardsExemplars(t *testing.T) {
+	timestamp := time.Now().Add(time.Second).UnixMilli()
+	series := labels.FromStrings("__name__", "test_metric", "foo", "bar")
+	wantExemplar := exemplar.Exemplar{
+		Labels: labels.FromStrings("trace_id", "abc"),
+		Value:  7,
+		Ts:     timestamp,
+		HasTs:  true,
+	}
+
+	tests := []struct {
+		name    string
+		message remote.WriteMessageType
+		send    func(ctx context.Context, endpoint string) error
+	}{
+		{
+			name:    "remote write 1.0",
+			message: remote.WriteV1MessageType,
+			send: func(ctx context.Context, endpoint string) error {
+				return request(ctx, endpoint, &prompb.WriteRequest{Timeseries: []prompb.TimeSeries{{
+					Labels:    []prompb.Label{{Name: "__name__", Value: "test_metric"}, {Name: "foo", Value: "bar"}},
+					Samples:   []prompb.Sample{{Timestamp: timestamp, Value: 1}},
+					Exemplars: []prompb.Exemplar{{Labels: []prompb.Label{{Name: "trace_id", Value: "abc"}}, Value: 7, Timestamp: timestamp}},
+				}}})
+			},
+		},
+		{
+			name:    "remote write 2.0",
+			message: remote.WriteV2MessageType,
+			send: func(ctx context.Context, endpoint string) error {
+				return requestV2(ctx, endpoint, &writev2.Request{
+					Symbols: []string{"", "__name__", "test_metric", "foo", "bar", "trace_id", "abc"},
+					Timeseries: []writev2.TimeSeries{{
+						LabelsRefs: []uint32{1, 2, 3, 4},
+						Samples:    []writev2.Sample{{Timestamp: timestamp, Value: 1}},
+						Exemplars:  []writev2.Exemplar{{LabelsRefs: []uint32{5, 6}, Value: 7, Timestamp: timestamp}},
+					}},
+				})
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			samples := make(chan testSample, 10)
+			exemplars := make(chan exemplar.Exemplar, 10)
+			exemplarHook := func(ref storage.SeriesRef, l labels.Labels, e exemplar.Exemplar, next storage.Appender) (storage.SeriesRef, error) {
+				exemplars <- e
+				return ref, nil
+			}
+			appendHook := func(ref storage.SeriesRef, l labels.Labels, ts int64, val float64, next storage.Appender) (storage.SeriesRef, error) {
+				samples <- testSample{ts: ts, val: val, l: l}
+				return ref, nil
+			}
+
+			comp, err := New(testOptions(t), Arguments{
+				Server: &fnet.ServerConfig{
+					HTTP: &fnet.HTTPConfig{ListenAddress: "localhost", ListenPort: 0},
+					GRPC: testGRPCConfig(),
+				},
+				AcceptedRemoteWriteProtobufMessages: []string{string(remote.WriteV1MessageType), string(remote.WriteV2MessageType)},
+				ForwardTo: []storage.AppendableV2{alloyprom.NewInterceptor(nil,
+					alloyprom.WithAppendHook(appendHook),
+					alloyprom.WithExemplarHook(exemplarHook),
+				)},
+			})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			go func() {
+				require.NoError(t, comp.Run(ctx))
+			}()
+
+			addr := comp.server.HTTPListenAddr()
+			waitForServerToBeReady(t, addr, nil)
+			require.NoError(t, tc.send(ctx, fmt.Sprintf("http://%s/api/v1/metrics/write", addr)))
+
+			select {
+			case got := <-samples:
+				require.Equal(t, testSample{ts: timestamp, val: 1, l: series}, got)
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for the sample")
+			}
+			select {
+			case got := <-exemplars:
+				require.True(t, exemplar.Exemplar.Equals(got, wantExemplar), "got %+v", got)
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for the exemplar")
+			}
+		})
+	}
+}
+
 type testMetadata struct {
 	metricName string
 	metricType string
@@ -875,10 +970,24 @@ func testAppendableWithMetadata(actualSamples chan testSample, actualMetadata ch
 		return ref, nil
 	}
 
+	// A start timestamp zero sample is reported as a sample with a zero value.
+	// The test fails on it because it is not in the expected samples.
+	stZeroHook := func(
+		ref storage.SeriesRef,
+		l labels.Labels,
+		_, st int64,
+		next storage.Appender,
+	) (storage.SeriesRef, error) {
+
+		actualSamples <- testSample{ts: st, val: 0, l: l}
+		return ref, nil
+	}
+
 	return []storage.AppendableV2{alloyprom.NewInterceptor(
 		nil,
 		alloyprom.WithAppendHook(appendHook),
 		alloyprom.WithMetadataHook(metadataHook),
+		alloyprom.WithSTZeroSampleHook(stZeroHook),
 	)}
 }
 
