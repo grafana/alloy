@@ -207,7 +207,7 @@ func TestScheduler_Async(t *testing.T) {
 		require.False(t, triggered(skippedStarted), "a replaced set of components was started")
 	})
 
-	t.Run("Components scheduled while Run exits are started by the next Run", func(t *testing.T) {
+	t.Run("Components scheduled while Run exits are shut down", func(t *testing.T) {
 		var (
 			l  = util.TestAlloyLogger(t)
 			cs = scheduler.New(l.Slog())
@@ -228,7 +228,7 @@ func TestScheduler_Async(t *testing.T) {
 		require.NoError(t, oldStopped.Wait(timeout), "old component was not stopped")
 
 		// Schedule while Run exits, then let Run exit.
-		next, nextStarted, _ := newTriggerComponent()
+		next, nextStarted, nextStopped := newTriggerComponent()
 		requireReturns(t, timeout, func() { cs.Schedule(t.Context(), func() {}, h, next) })
 		close(release)
 		select {
@@ -238,10 +238,7 @@ func TestScheduler_Async(t *testing.T) {
 			require.FailNow(t, "Run did not exit")
 		}
 		require.False(t, triggered(nextStarted), "component started after Run exited")
-
-		// The next Run starts the latest components.
-		componenttest.RunInBackground(t, cs.Run)
-		require.NoError(t, nextStarted.Wait(timeout), "new component did not start")
+		require.True(t, triggered(nextStopped), "pending component was not shut down")
 	})
 
 	t.Run("Run with a canceled context does not start components", func(t *testing.T) {
@@ -251,7 +248,7 @@ func TestScheduler_Async(t *testing.T) {
 			h  = scheduler.NewHost()
 		)
 
-		c, started, _ := newTriggerComponent()
+		c, started, stopped := newTriggerComponent()
 		cs.Schedule(t.Context(), func() {}, h, c)
 
 		// select picks at random when both cases are ready, so try many times.
@@ -261,10 +258,7 @@ func TestScheduler_Async(t *testing.T) {
 			require.NoError(t, cs.Run(canceled))
 		}
 		require.False(t, triggered(started), "component started after the context was canceled")
-
-		// The next Run starts the components.
-		componenttest.RunInBackground(t, cs.Run)
-		require.NoError(t, started.Wait(timeout), "component did not start")
+		require.True(t, triggered(stopped), "pending component was not shut down")
 	})
 }
 
@@ -312,7 +306,7 @@ func newBlockingShutdownComponent(release <-chan struct{}) (component otelcompon
 }
 
 // Shutdown while an update waits for calls in flight does not wait for them. The running
-// components are stopped and the update is left for the next Run.
+// components are stopped, and the update is shut down without being started.
 func TestScheduler_StuckPause(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var (
@@ -345,7 +339,7 @@ func TestScheduler_StuckPause(t *testing.T) {
 
 		// The next pause never finishes, so the update waits for it.
 		stuck.Store(true)
-		component2, started2, _ := newTriggerComponent()
+		component2, started2, stopped2 := newTriggerComponent()
 		cs.Schedule(ctx, func() {}, host, component2)
 		synctest.Wait()
 		require.False(t, triggered(started2), "the update should wait for the pause")
@@ -358,6 +352,7 @@ func TestScheduler_StuckPause(t *testing.T) {
 		<-runDone
 		require.True(t, triggered(stopped1), "the running component was not stopped")
 		require.False(t, triggered(started2), "the update should not be applied during shutdown")
+		require.True(t, triggered(stopped2), "the update that was never applied was not shut down")
 	})
 }
 

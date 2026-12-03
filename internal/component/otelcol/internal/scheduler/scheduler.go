@@ -160,12 +160,20 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 		defer cancel()
 		cs.onPause(pauseCtx)
 		stopComponents(context.Background(), cs.log, running...)
+
+		// Run is not called again after its ctx is canceled, so nothing will start
+		// the pending components. Take them after stopping the running ones, so a
+		// Schedule while those stop is shut down too.
+		if ctx.Err() != nil {
+			if s := cs.takePending(); s != nil {
+				stopComponents(context.Background(), cs.log, s.components...)
+			}
+		}
 	}()
 
 	first := true
 	for {
 		if ctx.Err() != nil {
-			// Leave any pending components for the next Run.
 			return nil
 		}
 
@@ -199,8 +207,8 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 		// already accepted, so nothing reaches the components while we shut them down.
 		cs.pause(ctx)
 		if ctx.Err() != nil {
-			// Shutting down before the calls in flight returned. Keep the update for
-			// the next Run, and leave the running components to the deferred shutdown.
+			// Shutting down before the calls in flight returned. The deferred shutdown
+			// stops the running components and the pending ones.
 			cs.restorePending(s)
 			continue
 		}
