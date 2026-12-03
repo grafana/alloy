@@ -162,12 +162,11 @@ components:
       further details.
     expires: 2027-02-11
   - name: otelcol.receiver.awsecscontainermetrics
-    stability: experimental
+    stability: public-preview
     reason: |-
       Upstream OpenTelemetry Collector component awsecscontainermetricsreceiver
-      is beta. This does not match the current experimental level; review
-      whether it should be public-preview. Added to Alloy in v1.11.0
-      (2025-09-30). Reason awaiting human review for further details.
+      is beta. Promoted to public preview in #7766. Added to Alloy in v1.11.0
+      (2025-09-30).
     expires: 2027-03-08
   - name: otelcol.receiver.awss3
     stability: experimental
@@ -313,7 +312,7 @@ features:
       Experimental feature gated by the minimum stability level. Added to Alloy
       before v1.0.0 (not recorded in the changelog). Reason awaiting human
       review for further details.
-    expires: 2026-12-03
+    expires: 2027-06-03
   - name: foreach block
     stability: experimental
     reason: |-
