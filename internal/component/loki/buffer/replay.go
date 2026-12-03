@@ -69,7 +69,8 @@ func (c *Component) replay(ctx context.Context, key string) error {
 			lastSave = time.Now()
 		}
 		if err := c.store.update(key, r, persist); err != nil {
-			c.opts.Logger.Warn("failed to save replay progress", "replay", key, "err", err)
+			c.noteDiskError(err)
+			c.warns.warn(c.opts.Logger, "replay-save", "failed to save replay progress", "replay", key, "err", err)
 		}
 	}
 

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
+	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
 )
 
@@ -86,6 +87,9 @@ func TestForwardSpoolOverflow(t *testing.T) {
 
 			if tt.block {
 				require.Never(t, func() bool { return sent.Load() == int64(total) }, 500*time.Millisecond, 10*time.Millisecond)
+				if tt.brokenSpool {
+					require.Equal(t, component.HealthTypeUnhealthy, c.CurrentHealth().Health)
+				}
 				h.out.Resume()
 				waitClosed(t, done)
 				requireForwardedOnce(t, h, total)

@@ -124,10 +124,15 @@ func (c *Component) flushSpool(b *batch, mode spoolMode) bool {
 		return true
 	}
 
+	// Entries to forward matter more than buffered history, so they may take
+	// space from any partition.
+	c.makeRoom(c.spool.p.dir, c.spool.p.segmentSize, c.partitionList())
+
 	counts := entriesByPartition(b)
 	err := c.spool.append(b, mode == spoolForce)
 	if err != nil && mode == spoolKeep {
 		if !errors.Is(err, errSpoolFull) {
+			c.noteDiskError(err)
 			c.warns.warn(c.opts.Logger, "spool-write", "failed to write entries to the forward spool, keeping them in memory", "err", err)
 		}
 		return false
@@ -149,9 +154,11 @@ func (c *Component) flushSpool(b *batch, mode spoolMode) bool {
 		reason = reasonSpoolFull
 	case errors.Is(err, syscall.ENOSPC):
 		reason = reasonDiskFull
+		c.noteDiskError(err)
 		c.warns.warn(c.opts.Logger, "spool-drop", "dropping entries to forward: the disk is full", "err", err)
 	default:
 		reason = reasonWriteError
+		c.noteDiskError(err)
 		c.warns.warn(c.opts.Logger, "spool-drop", "dropping entries to forward: failed to write them to the forward spool", "err", err)
 	}
 	for partition, n := range counts {
@@ -235,6 +242,7 @@ func (c *Component) forwardSpooled(ctx context.Context) error {
 		// Try again later rather than for every forwarded entry.
 		s.pending.Store(true)
 		s.retryAt = time.Now().Add(flushInterval)
+		c.noteDiskError(err)
 		c.warns.warn(c.opts.Logger, "spool-read", "failed to read the forward spool", "err", err)
 		return nil
 	}

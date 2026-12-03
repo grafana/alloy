@@ -25,7 +25,9 @@ An entry goes to the partition named by the value of its partition label, `__buf
 `loki.buffer` queues up to 10,000 entries for writing to disk.
 When the queue is full, it waits for space by default, which slows down the components that send to it, like `loki.write` does.
 Set `block_on_overflow` to `false` to drop entries instead.
-When writing an entry to its partition fails, for example because the disk is full, `loki.buffer` drops the entry and logs a warning.
+When the disk is almost full, `loki.buffer` removes the oldest entries of a partition to make room for new ones, so a full disk shortens how far back the partition reaches instead of stopping new entries.
+It keeps two segments of free space, at most 8 MiB per partition.
+If it can't make room, or writing fails for another reason, `loki.buffer` drops the entry and logs a warning.
 Those entries are ones your pipeline already chose not to send, so a failed write only leaves a gap in what a later replay can send, and doesn't stall the rest of the pipeline.
 `loki.buffer` counts dropped entries in the `loki_buffer_dropped_entries_total` metric.
 
@@ -104,7 +106,8 @@ Each entry that matches an activation is either replayed or forwarded, never bot
 When a receiver is slow, further entries wait on disk in the data directory, so a slow receiver doesn't slow down storing other entries.
 When Alloy stops, `loki.buffer` writes the entries that are still waiting to disk and forwards them after it starts again.
 Entries waiting on disk can use up to 256 MiB.
-When that space is full, or writing to it fails, `loki.buffer` keeps the entries in memory and stops taking new entries until the receivers catch up.
+Entries to forward come before stored entries: when the disk is almost full, `loki.buffer` removes the oldest stored entries of any partition to make room for them.
+When the spool is still full, or writing to it fails, `loki.buffer` keeps the entries in memory and stops taking new entries until the receivers catch up.
 If `block_on_overflow` is `false`, it drops those entries instead.
 Forwarded entries don't count towards `replay_max_bytes` or `replay_rate_limit`.
 
@@ -146,7 +149,8 @@ The following fields are exported and can be referenced by other components:
 
 ## Component health
 
-`loki.buffer` is only reported as unhealthy if given an invalid configuration.
+`loki.buffer` is reported as unhealthy if given an invalid configuration, and for one minute after an operation on its data directory fails, for example writing an entry, the spool or the activation state.
+The health message names the error.
 
 ## Debug information
 

@@ -230,6 +230,26 @@ func (p *partition) evict(now time.Time) (int64, error) {
 	return total, nil
 }
 
+// oldestClosed returns the oldest segment that isn't being written to.
+func (p *partition) oldestClosed() (segmentInfo, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return segmentInfo{}, false
+	}
+	segs, err := p.segments()
+	if err != nil || len(segs) < 2 {
+		return segmentInfo{}, false
+	}
+	return segs[0], true
+}
+
+// dropThrough removes segment k and every segment before it. Segment k must
+// be closed.
+func (p *partition) dropThrough(k int) error {
+	return p.truncate(k + 1)
+}
+
 // truncate removes the segments below index before.
 func (p *partition) truncate(before int) error {
 	p.mu.Lock()

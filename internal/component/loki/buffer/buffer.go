@@ -51,7 +51,10 @@ const (
 	partitionsDir = "partitions"
 )
 
-var _ component.Component = (*Component)(nil)
+var (
+	_ component.Component       = (*Component)(nil)
+	_ component.HealthComponent = (*Component)(nil)
+)
 
 // Component implements the loki.buffer component.
 type Component struct {
@@ -75,6 +78,10 @@ type Component struct {
 
 	// warns limits how often disk errors are logged.
 	warns warnLimiter
+
+	// diskFree reads free disk space. Tests replace it.
+	diskFree diskFreeFunc
+	health   diskHealth
 
 	// receiverLeftover is an entry runReceiver couldn't queue before it
 	// stopped. The writer stores or forwards it in its final drain.
@@ -139,6 +146,7 @@ func newComponent(o component.Options, args Arguments, queueSize int) (*Componen
 		limiter:      rate.NewLimiter(rate.Limit(args.ReplayRateLimit), int(args.ReplayRateLimit)),
 		replaySignal: make(chan struct{}, 1),
 		ws:           newWriterState(),
+		diskFree:     freeBytes,
 		partitions:   map[string]*partition{},
 	}
 
@@ -298,6 +306,7 @@ func (c *Component) Update(args component.Arguments) error {
 	if err != nil {
 		// The generations are applied in memory. Failing to persist them only
 		// matters if Alloy restarts before the next successful write.
+		c.noteDiskError(err)
 		c.opts.Logger.Warn("failed to save activation state", "err", err)
 	}
 
