@@ -73,9 +73,11 @@ type Component struct {
 	opts       component.Options
 	pipelineV2 bool
 
+	// stopCtx is cancelled when the component stops.
+	stopCtx context.Context
+	stop    context.CancelFunc
+
 	mut      sync.RWMutex
-	stopped  bool
-	stopCh   chan struct{} // closed when Run exits
 	receiver loki.LogsReceiver
 	logsSink consumer.Logs
 	retry    otelcol.ConsumerRetryArguments
@@ -85,12 +87,12 @@ type Component struct {
 
 var (
 	_ component.Component     = (*Component)(nil)
-	_ loki.Consumer           = (*Component)(nil)
 	_ component.LiveDebugging = (*Component)(nil)
+	_ loki.Consumer           = (*Component)(nil)
 )
 
 // New creates a new otelcol.receiver.loki component.
-func New(o component.Options, c Arguments) (*Component, error) {
+func New(o component.Options, args Arguments) (*Component, error) {
 	debugDataPublisher, err := o.GetServiceData(livedebugging.ServiceName)
 	if err != nil {
 		return nil, err
@@ -103,36 +105,34 @@ func New(o component.Options, c Arguments) (*Component, error) {
 
 	// TODO(@tpaschalis) Create a metrics struct to count
 	// total/successful/errored log entries?
-	res := &Component{
+	c := &Component{
 		opts:               o,
-		stopCh:             make(chan struct{}),
 		pipelineV2:         lokiSvc.(lokipipelinev2.Data).PipelineV2Enabled(),
 		debugDataPublisher: debugDataPublisher.(livedebugging.DebugDataPublisher),
 	}
 
-	// Create and immediately export the receiver which remains the same for
-	// the component's lifetime.
-	if res.pipelineV2 {
-		res.receiver = loki.NewLogsReceiverV2(res, o.ID)
+	c.stopCtx, c.stop = context.WithCancel(context.Background())
+	if c.pipelineV2 {
+		c.receiver = loki.NewLogsReceiverV2(c, o.ID)
 	} else {
-		res.receiver = loki.NewLogsReceiver(loki.WithComponentID(o.ID))
+		c.receiver = loki.NewLogsReceiver(loki.WithComponentID(o.ID))
 	}
-	o.OnStateChange(Exports{Receiver: res.receiver})
 
-	if err := res.Update(c); err != nil {
+	// Export when New returns, also on failure. A failed New exports a stopped
+	// receiver, so dependents retry until the component is rebuilt.
+	defer o.OnStateChange(Exports{Receiver: c.receiver})
+
+	if err := c.Update(args); err != nil {
+		c.stop()
 		return nil, err
 	}
-	return res, nil
+
+	return c, nil
 }
 
 // Run implements Component.
 func (c *Component) Run(ctx context.Context) error {
-	defer func() {
-		c.mut.Lock()
-		defer c.mut.Unlock()
-		c.stopped = true
-		close(c.stopCh)
-	}()
+	defer c.stop()
 
 	if c.pipelineV2 {
 		<-ctx.Done()
@@ -205,13 +205,13 @@ func (c *Component) consumeLogs(ctx context.Context, logs plog.Logs) error {
 		deadline time.Time
 	)
 	for {
-		c.mut.RLock()
-		stopped, sink, retry := c.stopped, c.logsSink, c.retry
-		c.mut.RUnlock()
-
-		if stopped {
+		if c.stopCtx.Err() != nil {
 			return fmt.Errorf("%s: %w", c.opts.ID, loki.ErrConsumerStopped)
 		}
+
+		c.mut.RLock()
+		sink, retry := c.logsSink, c.retry
+		c.mut.RUnlock()
 
 		err := sink.ConsumeLogs(ctx, logs)
 		if err == nil || !retry.Enabled || consumererror.IsPermanent(err) {
@@ -235,7 +235,7 @@ func (c *Component) consumeLogs(ctx context.Context, logs plog.Logs) error {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("context is cancelled or timed out: %w", err)
-		case <-c.stopCh:
+		case <-c.stopCtx.Done():
 			return fmt.Errorf("%s: %w", c.opts.ID, loki.ErrConsumerStopped)
 		case <-time.After(delay):
 		}
