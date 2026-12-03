@@ -167,7 +167,6 @@ func (e *Exporter) Update(args component.Arguments) error {
 	)
 
 	reg := prometheus.NewRegistry()
-	e.collector.Set(reg)
 
 	promExporter, err := sdkprometheus.New(sdkprometheus.WithRegisterer(reg), sdkprometheus.WithoutTargetInfo())
 	if err != nil {
@@ -241,6 +240,9 @@ func (e *Exporter) Update(args component.Arguments) error {
 	}
 
 	updateConsumersFunc := func() {
+		// Publish the new metrics together with the switch, so the components that are
+		// still running keep their metrics visible until they are replaced.
+		e.collector.Set(reg)
 		e.consumer.SetConsumers(tracesExporter, metricsExporter, logsExporter)
 	}
 
