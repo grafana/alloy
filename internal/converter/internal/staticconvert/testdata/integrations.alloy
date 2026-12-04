@@ -578,8 +578,14 @@ prometheus.scrape "integrations_process_exporter" {
 }
 
 prometheus.exporter.redis "integrations_redis_exporter" {
-	redis_addr        = "redis-2:6379"
-	export_key_values = false
+	redis_addr                   = "redis-2:6379"
+	export_key_values            = false
+	tls_server_name              = "redis.example.com"
+	exclude_slowlog_metrics      = true
+	exclude_commandlog_metrics   = true
+	incl_keysizes_metrics        = true
+	incl_cluster_slot_stats      = true
+	export_client_idle_threshold = 90
 }
 
 discovery.relabel "integrations_redis_exporter" {
