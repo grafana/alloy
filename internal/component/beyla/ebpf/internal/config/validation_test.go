@@ -129,93 +129,93 @@ func TestArguments_UnmarshalSyntax(t *testing.T) {
 	require.NoError(t, syntax.Unmarshal([]byte(in), &args))
 
 	// Verify routes
-	require.Equal(t, "wildcard", args.Routes.Unmatch)
-	require.Equal(t, []string{"/api/v1/*"}, args.Routes.Patterns)
-	require.Equal(t, []string{"/api/v1/health"}, args.Routes.IgnorePatterns)
-	require.Equal(t, "all", args.Routes.IgnoredEvents)
-	require.Equal(t, "*", args.Routes.WildcardChar)
+	require.Equal(t, "wildcard", args.Config.Routes.Unmatch)
+	require.Equal(t, []string{"/api/v1/*"}, args.Config.Routes.Patterns)
+	require.Equal(t, []string{"/api/v1/health"}, args.Config.Routes.IgnorePatterns)
+	require.Equal(t, "all", args.Config.Routes.IgnoredEvents)
+	require.Equal(t, "*", args.Config.Routes.WildcardChar)
 
 	// Verify kubernetes attributes
-	require.Equal(t, "true", args.Attributes.Kubernetes.Enable)
-	require.Equal(t, 15*time.Second, args.Attributes.Kubernetes.InformersSyncTimeout)
-	require.Equal(t, 30*time.Minute, args.Attributes.Kubernetes.InformersResyncPeriod)
-	require.Equal(t, "test", args.Attributes.Kubernetes.ClusterName)
-	require.Equal(t, []string{"node"}, args.Attributes.Kubernetes.DisableInformers)
-	require.True(t, args.Attributes.Kubernetes.MetaRestrictLocalNode)
-	require.Equal(t, "localhost:9090", args.Attributes.Kubernetes.MetaCacheAddress)
+	require.Equal(t, "true", args.Config.Attributes.Kubernetes.Enable)
+	require.Equal(t, 15*time.Second, args.Config.Attributes.Kubernetes.InformersSyncTimeout)
+	require.Equal(t, 30*time.Minute, args.Config.Attributes.Kubernetes.InformersResyncPeriod)
+	require.Equal(t, "test", args.Config.Attributes.Kubernetes.ClusterName)
+	require.Equal(t, []string{"node"}, args.Config.Attributes.Kubernetes.DisableInformers)
+	require.True(t, args.Config.Attributes.Kubernetes.MetaRestrictLocalNode)
+	require.Equal(t, "localhost:9090", args.Config.Attributes.Kubernetes.MetaCacheAddress)
 
 	// Verify select attributes
-	require.Len(t, args.Attributes.Select, 1)
-	require.Equal(t, "sql_client_duration", args.Attributes.Select[0].Section)
-	require.Equal(t, []string{"*"}, args.Attributes.Select[0].Include)
-	require.Equal(t, []string{"db_statement"}, args.Attributes.Select[0].Exclude)
+	require.Len(t, args.Config.Attributes.Select, 1)
+	require.Equal(t, "sql_client_duration", args.Config.Attributes.Select[0].Section)
+	require.Equal(t, []string{"*"}, args.Config.Attributes.Select[0].Include)
+	require.Equal(t, []string{"db_statement"}, args.Config.Attributes.Select[0].Exclude)
 
 	// Verify network
-	require.Equal(t, "0.0.0.0", args.Metrics.Network.AgentIP)
-	require.Equal(t, []string{"eth0"}, args.Metrics.Network.Interfaces)
-	require.Equal(t, []string{"TCP", "UDP"}, args.Metrics.Network.Protocols)
-	require.Equal(t, []string{"ICMP"}, args.Metrics.Network.ExcludeProtocols)
-	require.Equal(t, 1, args.Metrics.Network.Sampling)
-	require.Equal(t, "10.0.0.0/8", args.Metrics.Network.CIDRs[0])
-	require.Equal(t, 8000, args.Metrics.Network.CacheMaxFlows)
-	require.Equal(t, 10*time.Second, args.Metrics.Network.CacheActiveTimeout)
-	require.Equal(t, "ingress", args.Metrics.Network.Direction)
-	require.Equal(t, "local", args.Metrics.Network.AgentIPIface)
-	require.Equal(t, "ipv4", args.Metrics.Network.AgentIPType)
-	require.Empty(t, args.Metrics.Network.ExcludeInterfaces)
+	require.Equal(t, "0.0.0.0", args.Config.Metrics.Network.AgentIP)
+	require.Equal(t, []string{"eth0"}, args.Config.Metrics.Network.Interfaces)
+	require.Equal(t, []string{"TCP", "UDP"}, args.Config.Metrics.Network.Protocols)
+	require.Equal(t, []string{"ICMP"}, args.Config.Metrics.Network.ExcludeProtocols)
+	require.Equal(t, 1, args.Config.Metrics.Network.Sampling)
+	require.Equal(t, "10.0.0.0/8", args.Config.Metrics.Network.CIDRs[0])
+	require.Equal(t, 8000, args.Config.Metrics.Network.CacheMaxFlows)
+	require.Equal(t, 10*time.Second, args.Config.Metrics.Network.CacheActiveTimeout)
+	require.Equal(t, "ingress", args.Config.Metrics.Network.Direction)
+	require.Equal(t, "local", args.Config.Metrics.Network.AgentIPIface)
+	require.Equal(t, "ipv4", args.Config.Metrics.Network.AgentIPType)
+	require.Empty(t, args.Config.Metrics.Network.ExcludeInterfaces)
 
 	// Verify discovery
-	require.Len(t, args.Discovery.Instrument, 2)
-	require.Equal(t, "test", args.Discovery.Instrument[0].Name)
-	require.Equal(t, "default", args.Discovery.Instrument[0].Namespace)
-	require.Equal(t, "80,443", args.Discovery.Instrument[0].OpenPorts)
-	require.Equal(t, "/usr/bin/app*", args.Discovery.Instrument[0].Path)
-	require.Equal(t, []string{"metrics", "traces"}, args.Discovery.Instrument[0].ExportModes)
-	require.Equal(t, "traceidratio", args.Discovery.Instrument[0].Sampler.Name)
-	require.Equal(t, "0.5", args.Discovery.Instrument[0].Sampler.Arg)
+	require.Len(t, args.Config.Discovery.Instrument, 2)
+	require.Equal(t, "test", args.Config.Discovery.Instrument[0].Name)
+	require.Equal(t, "default", args.Config.Discovery.Instrument[0].Namespace)
+	require.Equal(t, "80,443", args.Config.Discovery.Instrument[0].OpenPorts)
+	require.Equal(t, "/usr/bin/app*", args.Config.Discovery.Instrument[0].Path)
+	require.Equal(t, []string{"metrics", "traces"}, args.Config.Discovery.Instrument[0].ExportModes)
+	require.Equal(t, "traceidratio", args.Config.Discovery.Instrument[0].Sampler.Name)
+	require.Equal(t, "0.5", args.Config.Discovery.Instrument[0].Sampler.Arg)
 
-	require.Len(t, args.Discovery.ExcludeInstrument, 1)
-	require.Equal(t, "/usr/bin/test*", args.Discovery.ExcludeInstrument[0].Path)
-	require.Equal(t, "default", args.Discovery.ExcludeInstrument[0].Namespace)
+	require.Len(t, args.Config.Discovery.ExcludeInstrument, 1)
+	require.Equal(t, "/usr/bin/test*", args.Config.Discovery.ExcludeInstrument[0].Path)
+	require.Equal(t, "default", args.Config.Discovery.ExcludeInstrument[0].Namespace)
 
-	require.Len(t, args.Discovery.Survey, 1)
-	require.Equal(t, "/app/microservice-*", args.Discovery.Survey[0].Service.Path)
-	require.Equal(t, "microservice", args.Discovery.Survey[0].Service.Name)
+	require.Len(t, args.Config.Discovery.Survey, 1)
+	require.Equal(t, "/app/microservice-*", args.Config.Discovery.Survey[0].Service.Path)
+	require.Equal(t, "microservice", args.Config.Discovery.Survey[0].Service.Name)
 
 	// Verify metrics
-	require.Equal(t, []string{"application", "network"}, args.Metrics.Features)
-	require.Equal(t, []string{"redis", "sql", "gpu", "mongo"}, args.Metrics.Instrumentations)
+	require.Equal(t, []string{"application", "network"}, args.Config.Metrics.Features)
+	require.Equal(t, []string{"redis", "sql", "gpu", "mongo"}, args.Config.Metrics.Instrumentations)
 
 	// Verify eBPF
-	require.True(t, args.EnforceSysCaps)
-	require.Equal(t, 10, args.EBPF.WakeupLen)
-	require.True(t, args.EBPF.TrackRequestHeaders)
-	require.Equal(t, "ip", args.EBPF.ContextPropagation)
-	require.Equal(t, 10*time.Second, args.EBPF.HTTPRequestTimeout)
-	require.True(t, args.EBPF.HighRequestVolume)
-	require.True(t, args.EBPF.HeuristicSQLDetect)
-	require.False(t, args.EBPF.BpfDebug)
-	require.False(t, args.EBPF.ProtocolDebug)
+	require.True(t, args.Config.EnforceSysCaps)
+	require.Equal(t, 10, args.Config.EBPF.WakeupLen)
+	require.True(t, args.Config.EBPF.TrackRequestHeaders)
+	require.Equal(t, "ip", args.Config.EBPF.ContextPropagation)
+	require.Equal(t, 10*time.Second, args.Config.EBPF.HTTPRequestTimeout)
+	require.True(t, args.Config.EBPF.HighRequestVolume)
+	require.True(t, args.Config.EBPF.HeuristicSQLDetect)
+	require.False(t, args.Config.EBPF.BpfDebug)
+	require.False(t, args.Config.EBPF.ProtocolDebug)
 
 	// Verify filters
-	require.Len(t, args.Filters.Application, 1)
-	require.Len(t, args.Filters.Network, 1)
-	require.Equal(t, "transport", args.Filters.Application[0].Attr)
-	require.Equal(t, "UDP", args.Filters.Application[0].NotMatch)
-	require.Equal(t, "dst_port", args.Filters.Network[0].Attr)
-	require.Equal(t, "53", args.Filters.Network[0].Match)
+	require.Len(t, args.Config.Filters.Application, 1)
+	require.Len(t, args.Config.Filters.Network, 1)
+	require.Equal(t, "transport", args.Config.Filters.Application[0].Attr)
+	require.Equal(t, "UDP", args.Config.Filters.Application[0].NotMatch)
+	require.Equal(t, "dst_port", args.Config.Filters.Network[0].Attr)
+	require.Equal(t, "53", args.Config.Filters.Network[0].Match)
 
 	// Verify trace printer
-	require.Equal(t, "json", args.TracePrinter)
+	require.Equal(t, "json", args.Config.TracePrinter)
 
 	// Verify traces
-	require.Equal(t, []string{"http", "grpc", "kafka"}, args.Traces.Instrumentations)
-	require.Equal(t, "traceidratio", args.Traces.Sampler.Name)
-	require.Equal(t, "0.1", args.Traces.Sampler.Arg)
+	require.Equal(t, []string{"http", "grpc", "kafka"}, args.Config.Traces.Instrumentations)
+	require.Equal(t, "traceidratio", args.Config.Traces.Sampler.Name)
+	require.Equal(t, "0.1", args.Config.Traces.Sampler.Arg)
 
 	// Verify validation passes
-	require.NoError(t, args.Discovery.Instrument.Validate())
-	require.NoError(t, args.Discovery.Survey.Validate())
+	require.NoError(t, args.Config.Discovery.Instrument.Validate())
+	require.NoError(t, args.Config.Discovery.Survey.Validate())
 }
 
 func TestServices_Validate(t *testing.T) {
@@ -408,125 +408,95 @@ func TestArguments_Validate(t *testing.T) {
 		},
 		{
 			name: "valid network-only configuration",
-			args: Arguments{
-				Metrics: Metrics{
-					Features: []string{"network"},
-				},
-			},
+			args: Arguments{Config: Config{Metrics: Metrics{
+				Features: []string{"network"},
+			}}},
 		},
 		{
 			name: "application feature with empty services",
-			args: Arguments{
-				Metrics: Metrics{
-					Features: []string{"application"},
-				},
-				Discovery: Discovery{
-					Instrument: Services{},
-					Survey:     SurveyServices{},
-				},
-			},
+			args: Arguments{Config: Config{Metrics: Metrics{
+				Features: []string{"application"},
+			}, Discovery: Discovery{
+				Instrument: Services{},
+				Survey:     SurveyServices{},
+			}}},
 			wantErr: "discovery.services, discovery.instrument, discovery.survey, or discovery.instrument_all_local is required when application features are enabled",
 		},
 		{
 			name:    "RED feature requires discovery",
-			args:    Arguments{Metrics: Metrics{Features: []string{"application_red"}}},
+			args:    Arguments{Config: Config{Metrics: Metrics{Features: []string{"application_red"}}}},
 			wantErr: "discovery.services, discovery.instrument, discovery.survey, or discovery.instrument_all_local is required when application features are enabled",
 		},
 		{
 			name: "valid application configuration",
-			args: Arguments{
-				Discovery: Discovery{
-					Instrument: Services{
-						{
-							OpenPorts: "80",
-						},
+			args: Arguments{Config: Config{Discovery: Discovery{
+				Instrument: Services{
+					{
+						OpenPorts: "80",
 					},
 				},
-				Metrics: Metrics{
-					Features: []string{"application"},
-				},
-			},
+			}, Metrics: Metrics{
+				Features: []string{"application"},
+			}}},
 		},
 		{
-			name: "wildcard '*' feature requires discovery",
-			args: Arguments{
-				Metrics: Metrics{Features: []string{"*"}},
-			},
+			name:    "wildcard '*' feature requires discovery",
+			args:    Arguments{Config: Config{Metrics: Metrics{Features: []string{"*"}}}},
 			wantErr: "discovery.services, discovery.instrument, discovery.survey, or discovery.instrument_all_local is required when application features are enabled",
 		},
 		{
-			name: "'all' feature requires discovery",
-			args: Arguments{
-				Metrics: Metrics{Features: []string{"all"}},
-			},
+			name:    "'all' feature requires discovery",
+			args:    Arguments{Config: Config{Metrics: Metrics{Features: []string{"all"}}}},
 			wantErr: "discovery.services, discovery.instrument, discovery.survey, or discovery.instrument_all_local is required when application features are enabled",
 		},
 		{
 			name: "cmd_args-only instrument with application feature",
-			args: Arguments{
-				Discovery: Discovery{
-					Instrument: Services{
-						{CmdArgs: "--serve*"},
-					},
+			args: Arguments{Config: Config{Discovery: Discovery{
+				Instrument: Services{
+					{CmdArgs: "--serve*"},
 				},
-				Metrics: Metrics{Features: []string{"application"}},
-			},
+			}, Metrics: Metrics{Features: []string{"application"}}}},
 		},
 		{
 			name: "invalid service configuration with application feature",
-			args: Arguments{
-				Discovery: Discovery{
-					Services: Services{
-						{},
-					},
+			args: Arguments{Config: Config{Discovery: Discovery{
+				Services: Services{
+					{},
 				},
-				Metrics: Metrics{
-					Features: []string{"application"},
-				},
-			},
+			}, Metrics: Metrics{
+				Features: []string{"application"},
+			}}},
 			wantErr: "must define at least one of: open_ports, exe_path, cmd_args, service_name, service_namespace, or kubernetes configuration",
 		},
 		{
 			name: "invalid metrics configuration",
-			args: Arguments{
-				Metrics: Metrics{
-					Features: []string{"invalid"},
-				},
-			},
+			args: Arguments{Config: Config{Metrics: Metrics{
+				Features: []string{"invalid"},
+			}}},
 			wantErr: "metrics.features: invalid value \"invalid\"",
 		},
 		{
 			name: "valid trace printer",
-			args: Arguments{
-				TracePrinter: "json",
-				Metrics: Metrics{
-					Features: []string{"network"},
-				},
-			},
+			args: Arguments{Config: Config{TracePrinter: "json", Metrics: Metrics{
+				Features: []string{"network"},
+			}}},
 		},
 		{
 			name: "empty trace printer is valid",
-			args: Arguments{
-				Metrics: Metrics{
-					Features: []string{"network"},
-				},
-			},
+			args: Arguments{Config: Config{Metrics: Metrics{
+				Features: []string{"network"},
+			}}},
 		},
 		{
 			name: "invalid trace printer",
-			args: Arguments{
-				TracePrinter: "invalid",
-				Metrics: Metrics{
-					Features: []string{"network"},
-				},
-			},
+			args: Arguments{Config: Config{TracePrinter: "invalid", Metrics: Metrics{
+				Features: []string{"network"},
+			}}},
 			wantErr: `trace_printer: invalid value "invalid". Valid values are: counter, disabled, json, json_indent, text`,
 		},
 		{
 			name: "valid tracing-only configuration with trace_printer",
-			args: Arguments{
-				TracePrinter: "json",
-			},
+			args: Arguments{Config: Config{TracePrinter: "json"}},
 		},
 		{
 			name: "valid tracing-only configuration with output section",
@@ -538,33 +508,28 @@ func TestArguments_Validate(t *testing.T) {
 		},
 		{
 			name: "invalid global sampler configuration",
-			args: Arguments{
-				Traces: Traces{
-					Sampler: SamplerConfig{
-						Name: "invalid_sampler",
-					},
+			args: Arguments{Config: Config{Traces: Traces{
+				Sampler: SamplerConfig{
+					Name: "invalid_sampler",
 				},
-			},
+			}}},
 			wantErr: "invalid global sampler configuration: invalid sampler name",
 		},
 		{
 			name: "invalid service sampler configuration",
-			args: Arguments{
-				Discovery: Discovery{
-					Services: Services{
-						{
-							OpenPorts: "80",
-							Sampler: SamplerConfig{
-								Name: "traceidratio",
-								// Missing required Arg
-							},
+			args: Arguments{Config: Config{Discovery: Discovery{
+				Services: Services{
+					{
+						OpenPorts: "80",
+						Sampler: SamplerConfig{
+							Name: "traceidratio",
+							// Missing required Arg
 						},
 					},
 				},
-				Metrics: Metrics{
-					Features: []string{"application"},
-				},
-			},
+			}, Metrics: Metrics{
+				Features: []string{"application"},
+			}}},
 			wantErr: "invalid sampler configuration in discovery.services[0]: sampler \"traceidratio\" requires an arg parameter",
 		},
 	}
@@ -711,38 +676,29 @@ func TestArguments_Validate_TracesOutputRequired(t *testing.T) {
 	}{
 		{
 			name: "traces with instrumentations but no output",
-			args: Arguments{
-				Traces: Traces{
-					Instrumentations: []string{"http"},
-				},
-			},
+			args: Arguments{Config: Config{Traces: Traces{
+				Instrumentations: []string{"http"},
+			}}},
 			wantErr: "traces block is defined but output section is missing",
 		},
 		{
 			name: "traces with sampler but no output",
-			args: Arguments{
-				Traces: Traces{
-					Sampler: SamplerConfig{
-						Name: "always_on",
-					},
+			args: Arguments{Config: Config{Traces: Traces{
+				Sampler: SamplerConfig{
+					Name: "always_on",
 				},
-			},
+			}}},
 			wantErr: "traces block is defined but output section is missing",
 		},
 		{
 			name: "traces with output is valid",
-			args: Arguments{
-				Traces: Traces{
-					Instrumentations: []string{"http"},
-				},
-				Output: &otelcol.ConsumerArguments{},
-			},
+			args: Arguments{Config: Config{Traces: Traces{
+				Instrumentations: []string{"http"},
+			}}, Output: &otelcol.ConsumerArguments{}},
 		},
 		{
 			name: "empty traces block is valid without output",
-			args: Arguments{
-				Traces: Traces{},
-			},
+			args: Arguments{Config: Config{Traces: Traces{}}},
 		},
 	}
 
@@ -766,15 +722,15 @@ func TestArguments_Validate_Beyla338Options(t *testing.T) {
 		wantErr string
 	}{
 		{"defaults", Arguments{}, ""},
-		{"resolver aliases", Arguments{NameResolver: NameResolver{Sources: []string{"dns", "ecs", "k8s", "kube", "kubernetes", "rdns"}}}, ""},
-		{"unknown resolver", Arguments{NameResolver: NameResolver{Sources: []string{"invalid"}}}, "name_resolver.sources"},
-		{"negative cache length", Arguments{NameResolver: NameResolver{CacheLen: -1}}, "name_resolver.cache_len"},
-		{"negative cache expiry", Arguments{NameResolver: NameResolver{CacheExpiry: -time.Second}}, "name_resolver.cache_expiry"},
-		{"negative ECS interval", Arguments{NameResolver: NameResolver{ECS: ECSNameResolver{RefreshInterval: -time.Second}}}, "name_resolver.ecs.refresh_interval"},
-		{"negative .NET interval", Arguments{DotnetRuntimeMetrics: DotnetRuntimeMetrics{SamplingInterval: -time.Second}}, "dotnet_runtime_metrics.sampling_interval"},
-		{"negative .NET timeout", Arguments{DotnetRuntimeMetrics: DotnetRuntimeMetrics{Timeout: -time.Second}}, "dotnet_runtime_metrics.timeout"},
-		{"negative Kafka cache", Arguments{EBPF: EBPF{KafkaConsumerGroupCacheSize: -1}}, "ebpf.kafka_consumer_group_cache_size"},
-		{"negative Kafka TTL", Arguments{EBPF: EBPF{KafkaConsumerGroupTTL: -time.Second}}, "ebpf.kafka_consumer_group_ttl"},
+		{"resolver aliases", Arguments{Config: Config{NameResolver: NameResolver{Sources: []string{"dns", "ecs", "k8s", "kube", "kubernetes", "rdns"}}}}, ""},
+		{"unknown resolver", Arguments{Config: Config{NameResolver: NameResolver{Sources: []string{"invalid"}}}}, "name_resolver.sources"},
+		{"negative cache length", Arguments{Config: Config{NameResolver: NameResolver{CacheLen: -1}}}, "name_resolver.cache_len"},
+		{"negative cache expiry", Arguments{Config: Config{NameResolver: NameResolver{CacheExpiry: -time.Second}}}, "name_resolver.cache_expiry"},
+		{"negative ECS interval", Arguments{Config: Config{NameResolver: NameResolver{ECS: ECSNameResolver{RefreshInterval: -time.Second}}}}, "name_resolver.ecs.refresh_interval"},
+		{"negative .NET interval", Arguments{Config: Config{DotnetRuntimeMetrics: DotnetRuntimeMetrics{SamplingInterval: -time.Second}}}, "dotnet_runtime_metrics.sampling_interval"},
+		{"negative .NET timeout", Arguments{Config: Config{DotnetRuntimeMetrics: DotnetRuntimeMetrics{Timeout: -time.Second}}}, "dotnet_runtime_metrics.timeout"},
+		{"negative Kafka cache", Arguments{Config: Config{EBPF: EBPF{KafkaConsumerGroupCacheSize: -1}}}, "ebpf.kafka_consumer_group_cache_size"},
+		{"negative Kafka TTL", Arguments{Config: Config{EBPF: EBPF{KafkaConsumerGroupTTL: -time.Second}}}, "ebpf.kafka_consumer_group_ttl"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -795,59 +751,24 @@ func TestArguments_Validate_Beyla341Options(t *testing.T) {
 		args    Arguments
 		wantErr string
 	}{
-		{"cloud resolvers", Arguments{NameResolver: NameResolver{Sources: []string{"azure", "gce", "route53"}}}, ""},
-		{"connection info feature", Arguments{
-			Metrics:   Metrics{Features: []string{"application_service_graph_connection_info"}},
-			Discovery: Discovery{Instrument: Services{{OpenPorts: "80"}}},
-		}, ""},
-		{"connection info feature requires discovery", Arguments{
-			Metrics: Metrics{Features: []string{"application_service_graph_connection_info"}},
-		}, "is required when application features are enabled"},
-		{"negative cloud refresh interval", Arguments{CloudMetadata: CloudMetadata{RefreshInterval: -time.Second}}, "cloud_metadata.refresh_interval"},
-		{"negative Route53 refresh interval", Arguments{CloudMetadata: CloudMetadata{Route53: Route53Metadata{RefreshInterval: -time.Second}}}, "cloud_metadata.route53.refresh_interval"},
-		{"blank Route53 zone", Arguments{CloudMetadata: CloudMetadata{Route53: Route53Metadata{HostedZoneIDs: []string{"Z1", "/hostedzone/ "}}}}, "cloud_metadata.route53.hosted_zone_ids[1]"},
-		{"deprecated ECS interval alone", Arguments{NameResolver: NameResolver{ECS: ECSNameResolver{RefreshInterval: time.Minute}}}, ""},
-		{"deprecated ECS interval with cloud interval", Arguments{
-			NameResolver:  NameResolver{ECS: ECSNameResolver{RefreshInterval: time.Minute}},
-			CloudMetadata: CloudMetadata{RefreshInterval: time.Minute},
-		}, "set only cloud_metadata.refresh_interval"},
-		{"instrument_all_local satisfies application features", Arguments{
-			Metrics:   appFeatures,
-			Discovery: Discovery{InstrumentAllLocal: true},
-		}, ""},
-		{"instrument_all_local with instrument", Arguments{
-			Discovery: Discovery{InstrumentAllLocal: true, Instrument: Services{{OpenPorts: "80"}}},
-		}, "discovery.instrument_all_local can't be combined"},
-		{"instrument_all_local with services", Arguments{
-			Discovery: Discovery{InstrumentAllLocal: true, Services: Services{{OpenPorts: "80"}}},
-		}, "discovery.instrument_all_local can't be combined"},
-		{"instrument_all_local with open_port", Arguments{
-			Port:      "80",
-			Discovery: Discovery{InstrumentAllLocal: true},
-		}, "discovery.instrument_all_local can't be combined"},
-		{"instrument_all_local with executable_name", Arguments{
-			ExecutableName: "app",
-			Discovery:      Discovery{InstrumentAllLocal: true},
-		}, "discovery.instrument_all_local can't be combined"},
-		{"instrument_all_local with survey", Arguments{
-			Metrics:   appFeatures,
-			Discovery: Discovery{InstrumentAllLocal: true, Survey: SurveyServices{{Service: Service{Path: "*"}}}},
-		}, ""},
-		{"survey socket_apps alone", Arguments{
-			Metrics:   appFeatures,
-			Discovery: Discovery{Survey: SurveyServices{{SocketApps: SocketApps{Enabled: true, NonRoot: true}}}},
-		}, ""},
-		{"survey non_root requires enabled", Arguments{
-			Metrics:   appFeatures,
-			Discovery: Discovery{Survey: SurveyServices{{Service: Service{Path: "*"}, SocketApps: SocketApps{NonRoot: true}}}},
-		}, "socket_apps.non_root requires socket_apps.enabled"},
-		{"survey entry without criteria", Arguments{
-			Metrics:   appFeatures,
-			Discovery: Discovery{Survey: SurveyServices{{Service: Service{Name: "svc"}}}},
-		}, "discovery.survey[0] must define at least one of"},
-		{"survey is validated without application features", Arguments{
-			Discovery: Discovery{Survey: SurveyServices{{Service: Service{Name: "svc"}}}},
-		}, "discovery.survey[0] must define at least one of"},
+		{"cloud resolvers", Arguments{Config: Config{NameResolver: NameResolver{Sources: []string{"azure", "gce", "route53"}}}}, ""},
+		{"connection info feature", Arguments{Config: Config{Metrics: Metrics{Features: []string{"application_service_graph_connection_info"}}, Discovery: Discovery{Instrument: Services{{OpenPorts: "80"}}}}}, ""},
+		{"connection info feature requires discovery", Arguments{Config: Config{Metrics: Metrics{Features: []string{"application_service_graph_connection_info"}}}}, "is required when application features are enabled"},
+		{"negative cloud refresh interval", Arguments{Config: Config{CloudMetadata: CloudMetadata{RefreshInterval: -time.Second}}}, "cloud_metadata.refresh_interval"},
+		{"negative Route53 refresh interval", Arguments{Config: Config{CloudMetadata: CloudMetadata{Route53: Route53Metadata{RefreshInterval: -time.Second}}}}, "cloud_metadata.route53.refresh_interval"},
+		{"blank Route53 zone", Arguments{Config: Config{CloudMetadata: CloudMetadata{Route53: Route53Metadata{HostedZoneIDs: []string{"Z1", "/hostedzone/ "}}}}}, "cloud_metadata.route53.hosted_zone_ids[1]"},
+		{"deprecated ECS interval alone", Arguments{Config: Config{NameResolver: NameResolver{ECS: ECSNameResolver{RefreshInterval: time.Minute}}}}, ""},
+		{"deprecated ECS interval with cloud interval", Arguments{Config: Config{NameResolver: NameResolver{ECS: ECSNameResolver{RefreshInterval: time.Minute}}, CloudMetadata: CloudMetadata{RefreshInterval: time.Minute}}}, "set only cloud_metadata.refresh_interval"},
+		{"instrument_all_local satisfies application features", Arguments{Config: Config{Metrics: appFeatures, Discovery: Discovery{InstrumentAllLocal: true}}}, ""},
+		{"instrument_all_local with instrument", Arguments{Config: Config{Discovery: Discovery{InstrumentAllLocal: true, Instrument: Services{{OpenPorts: "80"}}}}}, "discovery.instrument_all_local can't be combined"},
+		{"instrument_all_local with services", Arguments{Config: Config{Discovery: Discovery{InstrumentAllLocal: true, Services: Services{{OpenPorts: "80"}}}}}, "discovery.instrument_all_local can't be combined"},
+		{"instrument_all_local with open_port", Arguments{Config: Config{Discovery: Discovery{InstrumentAllLocal: true}}, Port: "80"}, "discovery.instrument_all_local can't be combined"},
+		{"instrument_all_local with executable_name", Arguments{Config: Config{Discovery: Discovery{InstrumentAllLocal: true}}, ExecutableName: "app"}, "discovery.instrument_all_local can't be combined"},
+		{"instrument_all_local with survey", Arguments{Config: Config{Metrics: appFeatures, Discovery: Discovery{InstrumentAllLocal: true, Survey: SurveyServices{{Service: Service{Path: "*"}}}}}}, ""},
+		{"survey socket_apps alone", Arguments{Config: Config{Metrics: appFeatures, Discovery: Discovery{Survey: SurveyServices{{SocketApps: SocketApps{Enabled: true, NonRoot: true}}}}}}, ""},
+		{"survey non_root requires enabled", Arguments{Config: Config{Metrics: appFeatures, Discovery: Discovery{Survey: SurveyServices{{Service: Service{Path: "*"}, SocketApps: SocketApps{NonRoot: true}}}}}}, "socket_apps.non_root requires socket_apps.enabled"},
+		{"survey entry without criteria", Arguments{Config: Config{Metrics: appFeatures, Discovery: Discovery{Survey: SurveyServices{{Service: Service{Name: "svc"}}}}}}, "discovery.survey[0] must define at least one of"},
+		{"survey is validated without application features", Arguments{Config: Config{Discovery: Discovery{Survey: SurveyServices{{Service: Service{Name: "svc"}}}}}}, "discovery.survey[0] must define at least one of"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -893,7 +814,7 @@ func TestPeerMetadata_Validate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := (&Arguments{PeerMetadata: tt.args}).Validate()
+			err := (&Arguments{Config: Config{PeerMetadata: tt.args}}).Validate()
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 			} else {

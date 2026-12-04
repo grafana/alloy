@@ -6,36 +6,50 @@ import (
 	"github.com/grafana/alloy/internal/component/otelcol"
 )
 
+// Config is the configuration of Beyla that can be split across beyla.config
+// components and merged by beyla.ebpf. It has everything of Arguments except the
+// attributes that only make sense on beyla.ebpf and the deprecated top-level ones.
+type Config struct {
+	Exceptions           *Exceptions          `alloy:"exceptions,block,optional"`
+	LogLevel             string               `alloy:"log_level,attr,optional"`
+	TracePrinter         string               `alloy:"trace_printer,attr,optional"`
+	EnforceSysCaps       bool                 `alloy:"enforce_sys_caps,attr,optional"`
+	Routes               Routes               `alloy:"routes,block,optional"`
+	Attributes           Attributes           `alloy:"attributes,block,optional"`
+	Discovery            Discovery            `alloy:"discovery,block,optional"`
+	Metrics              Metrics              `alloy:"metrics,block,optional"`
+	Traces               Traces               `alloy:"traces,block,optional"`
+	EBPF                 EBPF                 `alloy:"ebpf,block,optional"`
+	Filters              Filters              `alloy:"filters,block,optional"`
+	Injector             Injector             `alloy:"injector,block,optional"`
+	Stats                Stats                `alloy:"stats,block,optional"`
+	InternalMetrics      InternalMetrics      `alloy:"internal_metrics,block,optional"`
+	Javaagent            Javaagent            `alloy:"javaagent,block,optional"`
+	Nodejs               Nodejs               `alloy:"nodejs,block,optional"`
+	Rust                 Rust                 `alloy:"rust,block,optional"`
+	JVMRuntimeMetrics    JVMRuntimeMetrics    `alloy:"jvm_runtime_metrics,block,optional"`
+	DotnetRuntimeMetrics DotnetRuntimeMetrics `alloy:"dotnet_runtime_metrics,block,optional"`
+	CloudMetadata        CloudMetadata        `alloy:"cloud_metadata,block,optional"`
+	NameResolver         NameResolver         `alloy:"name_resolver,block,optional"`
+	PeerMetadata         PeerMetadata         `alloy:"peer_metadata,block,optional"`
+}
+
 // Arguments configures the Beyla component.
 type Arguments struct {
-	Exceptions *Exceptions `alloy:"exceptions,block,optional"`
+	Config Config `alloy:",squash"`
+
+	Output *otelcol.ConsumerArguments `alloy:"output,block,optional"`
+
+	// Configs holds configs from beyla.config components, merged in order and
+	// then with the configuration set inline. Experimental.
+	Configs []Fragment `alloy:"configs,attr,optional"`
+
 	// Deprecated: Use discovery.services instead.
 	Port string `alloy:"open_port,attr,optional"`
 	// Deprecated: Use discovery.services instead.
-	ExecutableName       string                     `alloy:"executable_name,attr,optional"`
-	Debug                bool                       `alloy:"debug,attr,optional"`
-	LogLevel             string                     `alloy:"log_level,attr,optional"`
-	TracePrinter         string                     `alloy:"trace_printer,attr,optional"`
-	EnforceSysCaps       bool                       `alloy:"enforce_sys_caps,attr,optional"`
-	Routes               Routes                     `alloy:"routes,block,optional"`
-	Attributes           Attributes                 `alloy:"attributes,block,optional"`
-	Discovery            Discovery                  `alloy:"discovery,block,optional"`
-	Metrics              Metrics                    `alloy:"metrics,block,optional"`
-	Traces               Traces                     `alloy:"traces,block,optional"`
-	EBPF                 EBPF                       `alloy:"ebpf,block,optional"`
-	Filters              Filters                    `alloy:"filters,block,optional"`
-	Output               *otelcol.ConsumerArguments `alloy:"output,block,optional"`
-	Injector             Injector                   `alloy:"injector,block,optional"`
-	Stats                Stats                      `alloy:"stats,block,optional"`
-	InternalMetrics      InternalMetrics            `alloy:"internal_metrics,block,optional"`
-	Javaagent            Javaagent                  `alloy:"javaagent,block,optional"`
-	Nodejs               Nodejs                     `alloy:"nodejs,block,optional"`
-	Rust                 Rust                       `alloy:"rust,block,optional"`
-	JVMRuntimeMetrics    JVMRuntimeMetrics          `alloy:"jvm_runtime_metrics,block,optional"`
-	DotnetRuntimeMetrics DotnetRuntimeMetrics       `alloy:"dotnet_runtime_metrics,block,optional"`
-	CloudMetadata        CloudMetadata              `alloy:"cloud_metadata,block,optional"`
-	NameResolver         NameResolver               `alloy:"name_resolver,block,optional"`
-	PeerMetadata         PeerMetadata               `alloy:"peer_metadata,block,optional"`
+	ExecutableName string `alloy:"executable_name,attr,optional"`
+	// Deprecated: Use log_level = "debug" instead.
+	Debug bool `alloy:"debug,attr,optional"`
 }
 
 type Attributes struct {
