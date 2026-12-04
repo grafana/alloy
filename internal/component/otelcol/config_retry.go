@@ -11,12 +11,12 @@ import (
 // RetryArguments holds shared settings for components which can retry
 // requests.
 type RetryArguments struct {
-	Enabled             bool          `alloy:"enabled,attr,optional"`
-	InitialInterval     time.Duration `alloy:"initial_interval,attr,optional"`
-	RandomizationFactor float64       `alloy:"randomization_factor,attr,optional"`
-	Multiplier          float64       `alloy:"multiplier,attr,optional"`
-	MaxInterval         time.Duration `alloy:"max_interval,attr,optional"`
-	MaxElapsedTime      time.Duration `alloy:"max_elapsed_time,attr,optional"`
+	Enabled             bool          `mapstructure:"enabled"`
+	InitialInterval     time.Duration `mapstructure:"initial_interval"`
+	RandomizationFactor float64       `mapstructure:"randomization_factor"`
+	Multiplier          float64       `mapstructure:"multiplier"`
+	MaxInterval         time.Duration `mapstructure:"max_interval"`
+	MaxElapsedTime      time.Duration `mapstructure:"max_elapsed_time"`
 }
 
 var (

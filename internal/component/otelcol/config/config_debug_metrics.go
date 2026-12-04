@@ -55,9 +55,9 @@ func (l *Level) UnmarshalText(text []byte) error {
 
 // DebugMetricsArguments configures internal metrics of the components
 type DebugMetricsArguments struct {
-	DisableHighCardinalityMetrics bool `alloy:"disable_high_cardinality_metrics,attr,optional"`
+	DisableHighCardinalityMetrics bool `mapstructure:"disable_high_cardinality_metrics"`
 	// Deprecated: the level cannot be set per component anymore. The field is kept as a no-op to avoid breaking changes.
-	Level Level `alloy:"level,attr,optional"`
+	Level Level `mapstructure:"level"`
 }
 
 // SetToDefault implements syntax.Defaulter.

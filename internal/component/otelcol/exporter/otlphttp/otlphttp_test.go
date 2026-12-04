@@ -10,8 +10,17 @@ import (
 
 	"github.com/grafana/dskit/backoff"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/config/configcompression"
+	"go.opentelemetry.io/collector/config/confighttp"
+	"go.opentelemetry.io/collector/config/configopaque"
+	"go.opentelemetry.io/collector/config/configoptional"
+	"go.opentelemetry.io/collector/config/configretry"
+	"go.opentelemetry.io/collector/config/configtls"
+	"go.opentelemetry.io/collector/exporter/exporterhelper"
+	"go.opentelemetry.io/collector/exporter/otlphttpexporter"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	"github.com/grafana/alloy/internal/component/componenttest/configtest"
 	"github.com/grafana/alloy/internal/component/otelcol"
 	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
 	"github.com/grafana/alloy/internal/component/otelcol/exporter/otlphttp"
@@ -116,81 +125,6 @@ func createTestTraces() ptrace.Traces {
 	return data
 }
 
-func TestQueueBatchConfig(t *testing.T) {
-	tests := []struct {
-		testName string
-		alloyCfg string
-		expected otelcol.QueueArguments
-	}{
-		{
-			testName: "default",
-			alloyCfg: `
-			client {
-				endpoint = "http://tempo:4317"
-			}
-			sending_queue {
-				batch {}
-			}
-			`,
-			expected: otelcol.QueueArguments{
-				Enabled:      true,
-				NumConsumers: 10,
-				QueueSize:    1000,
-				Sizer:        "requests",
-				Batch: &otelcol.BatchConfig{
-					FlushTimeout: 200 * time.Millisecond,
-					MinSize:      2000,
-					MaxSize:      3000,
-					Sizer:        "items",
-				},
-			},
-		},
-		{
-			testName: "explicit_batch",
-			alloyCfg: `
-			client {
-				endpoint = "http://tempo:4317"
-			}
-			sending_queue {
-				batch {
-					flush_timeout = "100ms"
-					min_size      = 4096
-					max_size      = 16384
-					sizer         = "bytes"
-				}
-			}
-			`,
-			expected: otelcol.QueueArguments{
-				Enabled:      true,
-				NumConsumers: 10,
-				QueueSize:    1000,
-				Sizer:        "requests",
-				Batch: &otelcol.BatchConfig{
-					FlushTimeout: 100 * time.Millisecond,
-					MinSize:      4096,
-					MaxSize:      16384,
-					Sizer:        "bytes",
-				},
-			},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.testName, func(t *testing.T) {
-			var args otlphttp.Arguments
-			require.NoError(t, syntax.Unmarshal([]byte(tc.alloyCfg), &args))
-			_, err := args.Convert()
-			require.NoError(t, err)
-
-			require.Equal(t, tc.expected.Enabled, args.Queue.Enabled)
-			require.Equal(t, tc.expected.NumConsumers, args.Queue.NumConsumers)
-			require.Equal(t, tc.expected.QueueSize, args.Queue.QueueSize)
-			require.Equal(t, tc.expected.Sizer, args.Queue.Sizer)
-			require.Equal(t, tc.expected.Batch, args.Queue.Batch)
-		})
-	}
-}
-
 func TestDebugMetricsConfig(t *testing.T) {
 	tests := []struct {
 		testName string
@@ -248,4 +182,222 @@ func TestDebugMetricsConfig(t *testing.T) {
 			require.Equal(t, tc.expected, args.DebugMetricsConfig())
 		})
 	}
+}
+
+// TestConfig checks the files in testdata, in Alloy syntax and against
+// upstream's otlphttp exporter, which the OTel Engine runs.
+func TestConfig(t *testing.T) {
+	// TODO: make HTTPClientArguments.Convert move the deprecated settings into
+	// keepalive, the way upstream does, so these settings can be compared.
+	const keepalive = "Upstream moves the deprecated idle_conn_timeout, max_idle_conns, " +
+		"max_idle_conns_per_host and disable_keep_alives into keepalive, and defaults keepalive. " +
+		"Alloy keeps setting the deprecated fields, with its own defaults, even next to a keepalive block."
+	configtest.Run(t, "testdata", configtest.Upstream[otlphttp.Arguments](otlphttpexporter.NewFactory()),
+		configtest.Expect("defaults", &otlphttpexporter.Config{
+			ClientConfig: confighttp.ClientConfig{
+				Endpoint:          "http://tempo:4318",
+				WriteBufferSize:   524288,
+				Timeout:           30 * time.Second,
+				Headers:           configopaque.MapList{}, // Upstream leaves headers nil, which means the same.
+				Compression:       "gzip",
+				HTTP2PingTimeout:  15 * time.Second, // Upstream leaves it at 0, so that Go picks its default.
+				ForceAttemptHTTP2: true,
+				Keepalive: configoptional.Some(confighttp.KeepaliveClientConfig{
+					IdleConnTimeout: 90 * time.Second,
+					MaxIdleConns:    100,
+				}),
+			},
+			QueueConfig: configoptional.Some(exporterhelper.QueueBatchConfig{
+				Sizer:        exporterhelper.RequestSizerTypeRequests,
+				QueueSize:    1000,
+				NumConsumers: 10,
+				Batch: configoptional.Default(exporterhelper.BatchConfig{
+					FlushTimeout: 200 * time.Millisecond,
+					Sizer:        exporterhelper.RequestSizerTypeItems,
+					MinSize:      8192,
+					Partition: exporterhelper.PartitionConfig{
+						CacheSize:   10000,
+						IdleTimeout: 90 * time.Second,
+					},
+				}),
+			}),
+			RetryConfig: configretry.BackOffConfig{
+				Enabled:             true,
+				InitialInterval:     5 * time.Second,
+				MaxElapsedTime:      5 * time.Minute,
+				MaxInterval:         30 * time.Second,
+				Multiplier:          1.5,
+				RandomizationFactor: 0.5,
+			},
+			Encoding: "proto",
+		}),
+		configtest.Expect("every_setting", &otlphttpexporter.Config{
+			ClientConfig: confighttp.ClientConfig{
+				Endpoint: "http://tempo:4318",
+				ProxyURL: "http://proxy:8080",
+				TLS: configtls.ClientConfig{
+					Insecure:           true,
+					InsecureSkipVerify: true,
+					ServerName:         "tempo",
+					Config: configtls.Config{
+						CAFile:                      "/ca.pem",
+						CertFile:                    "/cert.pem",
+						CipherSuites:                []string{"TLS_AES_128_GCM_SHA256"},
+						IncludeInsecureCipherSuites: true,
+						CurvePreferences:            []string{"X25519"},
+						IncludeSystemCACertsPool:    true,
+						KeyFile:                     "/key.pem",
+						MaxVersion:                  "1.3",
+						MinVersion:                  "1.2",
+						ReloadInterval:              1 * time.Hour,
+						TPMConfig: configtls.TPMConfig{
+							Auth:      "auth",
+							Enabled:   true,
+							OwnerAuth: "owner",
+							Path:      "/dev/tpmrm0",
+						},
+					},
+				},
+				ReadBufferSize:  1024,
+				WriteBufferSize: 2048,
+				Timeout:         10 * time.Second,
+				Headers: configopaque.MapList{configopaque.Pair{
+					Name:  "X-Scope-OrgID",
+					Value: "t",
+				}},
+				Compression: "zstd",
+				CompressionParams: configcompression.CompressionParams{
+					Level: 3,
+				},
+				MaxConnsPerHost:      3,
+				HTTP2ReadIdleTimeout: 5 * time.Second,
+				HTTP2PingTimeout:     6 * time.Second,
+				Cookies:              configoptional.Some(confighttp.CookiesConfig{}),
+				Keepalive: configoptional.Some(confighttp.KeepaliveClientConfig{
+					IdleConnTimeout:     7 * time.Second,
+					MaxIdleConns:        8,
+					MaxIdleConnsPerHost: 9,
+				}),
+			},
+			QueueConfig: configoptional.Some(exporterhelper.QueueBatchConfig{
+				WaitForResult:   true,
+				Sizer:           exporterhelper.RequestSizerTypeItems,
+				QueueSize:       5000,
+				BlockOnOverflow: true,
+				NumConsumers:    2,
+				Batch: configoptional.Some(exporterhelper.BatchConfig{
+					FlushTimeout: 1 * time.Second,
+					Sizer:        exporterhelper.RequestSizerTypeItems,
+					MinSize:      10,
+					MaxSize:      20,
+					Partition: exporterhelper.PartitionConfig{
+						MetadataKeys: []string{"tenant"},
+						CacheSize:    5,
+						IdleTimeout:  2 * time.Minute,
+					},
+				}),
+			}),
+			RetryConfig: configretry.BackOffConfig{
+				InitialInterval:     1 * time.Second,
+				MaxElapsedTime:      1 * time.Minute,
+				MaxInterval:         10 * time.Second,
+				Multiplier:          2,
+				RandomizationFactor: 0.1,
+			},
+			TracesEndpoint:  "http://tempo:4318/traces",
+			MetricsEndpoint: "http://tempo:4318/metrics",
+			LogsEndpoint:    "http://tempo:4318/logs",
+			Encoding:        "json",
+		}),
+		configtest.Expect("tls_pem", &otlphttpexporter.Config{
+			ClientConfig: confighttp.ClientConfig{
+				Endpoint: "http://tempo:4318",
+				TLS: configtls.ClientConfig{
+					Config: configtls.Config{
+						CAPem:   "ca",
+						CertPem: "cert",
+						KeyPem:  "key",
+					},
+				},
+				WriteBufferSize:   524288,
+				Timeout:           30 * time.Second,
+				Headers:           configopaque.MapList{},
+				Compression:       "gzip",
+				HTTP2PingTimeout:  15 * time.Second,
+				ForceAttemptHTTP2: true,
+				Keepalive: configoptional.Some(confighttp.KeepaliveClientConfig{
+					IdleConnTimeout: 90 * time.Second,
+					MaxIdleConns:    100,
+				}),
+			},
+			QueueConfig: configoptional.Some(exporterhelper.QueueBatchConfig{
+				Sizer:        exporterhelper.RequestSizerTypeRequests,
+				QueueSize:    1000,
+				NumConsumers: 10,
+				Batch: configoptional.Default(exporterhelper.BatchConfig{
+					FlushTimeout: 200 * time.Millisecond,
+					Sizer:        exporterhelper.RequestSizerTypeItems,
+					MinSize:      8192,
+					Partition: exporterhelper.PartitionConfig{
+						CacheSize:   10000,
+						IdleTimeout: 90 * time.Second,
+					},
+				}),
+			}),
+			RetryConfig: configretry.BackOffConfig{
+				Enabled:             true,
+				InitialInterval:     5 * time.Second,
+				MaxElapsedTime:      5 * time.Minute,
+				MaxInterval:         30 * time.Second,
+				Multiplier:          1.5,
+				RandomizationFactor: 0.5,
+			},
+			Encoding: "proto",
+		}),
+		configtest.Expect("deprecated_keepalive", &otlphttpexporter.Config{
+			ClientConfig: confighttp.ClientConfig{
+				Endpoint:          "http://tempo:4318",
+				WriteBufferSize:   524288,
+				Timeout:           30 * time.Second,
+				Headers:           configopaque.MapList{},
+				Compression:       "gzip",
+				HTTP2PingTimeout:  15 * time.Second,
+				ForceAttemptHTTP2: true,
+				Keepalive: configoptional.Some(confighttp.KeepaliveClientConfig{
+					IdleConnTimeout:     4 * time.Second,
+					MaxIdleConns:        1,
+					MaxIdleConnsPerHost: 2,
+				}),
+			},
+			QueueConfig: configoptional.Some(exporterhelper.QueueBatchConfig{
+				Sizer:        exporterhelper.RequestSizerTypeRequests,
+				QueueSize:    1000,
+				NumConsumers: 10,
+				Batch: configoptional.Default(exporterhelper.BatchConfig{
+					FlushTimeout: 200 * time.Millisecond,
+					Sizer:        exporterhelper.RequestSizerTypeItems,
+					MinSize:      8192,
+					Partition: exporterhelper.PartitionConfig{
+						CacheSize:   10000,
+						IdleTimeout: 90 * time.Second,
+					},
+				}),
+			}),
+			RetryConfig: configretry.BackOffConfig{
+				Enabled:             true,
+				InitialInterval:     5 * time.Second,
+				MaxElapsedTime:      5 * time.Minute,
+				MaxInterval:         30 * time.Second,
+				Multiplier:          1.5,
+				RandomizationFactor: 0.5,
+			},
+			Encoding: "proto",
+		}),
+		configtest.NotInAlloy("profiles_endpoint", "TODO: Alloy can't send profiles yet"),
+		configtest.Ignore("ClientConfig.Keepalive", keepalive),
+		configtest.Ignore("ClientConfig.IdleConnTimeout", keepalive),
+		configtest.Ignore("ClientConfig.MaxIdleConns", keepalive),
+		configtest.Ignore("ClientConfig.MaxIdleConnsPerHost", keepalive),
+		configtest.Ignore("ClientConfig.DisableKeepAlives", keepalive),
+	)
 }

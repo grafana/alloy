@@ -1,0 +1,8 @@
+Alloy requires the client block, with its endpoint. Upstream only requires one
+of the endpoints.
+-- alloy --
+traces_endpoint = "http://tempo:4318/v1/traces"
+-- otel --
+traces_endpoint: http://tempo:4318/v1/traces
+-- output/error/alloy --
+missing required block "client"

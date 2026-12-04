@@ -189,46 +189,49 @@ func (args *CORSArguments) Convert() configoptional.Optional[otelconfighttp.CORS
 // HTTPClientArguments holds shared HTTP settings for components which launch
 // HTTP clients.
 type HTTPClientArguments struct {
-	Endpoint string `alloy:"endpoint,attr"`
+	Endpoint string `mapstructure:"endpoint"`
 
-	ProxyUrl string `alloy:"proxy_url,attr,optional"`
+	ProxyUrl string `mapstructure:"proxy_url"`
 
-	Compression       CompressionType    `alloy:"compression,attr,optional"`
-	CompressionParams *CompressionParams `alloy:"compression_params,block,optional"`
+	Compression       CompressionType    `mapstructure:"compression"`
+	CompressionParams *CompressionParams `mapstructure:"compression_params"`
 
-	TLS TLSClientArguments `alloy:"tls,block,optional"`
+	TLS TLSClientArguments `mapstructure:"tls"`
 
-	ReadBufferSize       units.Base2Bytes  `alloy:"read_buffer_size,attr,optional"`
-	WriteBufferSize      units.Base2Bytes  `alloy:"write_buffer_size,attr,optional"`
-	Timeout              time.Duration     `alloy:"timeout,attr,optional"`
-	Headers              map[string]string `alloy:"headers,attr,optional"`
-	MaxIdleConns         int               `alloy:"max_idle_conns,attr,optional"`
-	MaxIdleConnsPerHost  int               `alloy:"max_idle_conns_per_host,attr,optional"`
-	MaxConnsPerHost      int               `alloy:"max_conns_per_host,attr,optional"`
-	IdleConnTimeout      time.Duration     `alloy:"idle_conn_timeout,attr,optional"`
-	DisableKeepAlives    bool              `alloy:"disable_keep_alives,attr,optional"`
-	HTTP2ReadIdleTimeout time.Duration     `alloy:"http2_read_idle_timeout,attr,optional"`
-	HTTP2PingTimeout     time.Duration     `alloy:"http2_ping_timeout,attr,optional"`
-	ForceAttemptHTTP2    bool              `alloy:"force_attempt_http2,attr,optional"`
+	ReadBufferSize       units.Base2Bytes  `mapstructure:"read_buffer_size"`
+	WriteBufferSize      units.Base2Bytes  `mapstructure:"write_buffer_size"`
+	Timeout              time.Duration     `mapstructure:"timeout"`
+	Headers              map[string]string `mapstructure:"headers"`
+	MaxIdleConns         int               `mapstructure:"max_idle_conns"`
+	MaxIdleConnsPerHost  int               `mapstructure:"max_idle_conns_per_host"`
+	MaxConnsPerHost      int               `mapstructure:"max_conns_per_host"`
+	IdleConnTimeout      time.Duration     `mapstructure:"idle_conn_timeout"`
+	DisableKeepAlives    bool              `mapstructure:"disable_keep_alives"`
+	HTTP2ReadIdleTimeout time.Duration     `mapstructure:"http2_read_idle_timeout"`
+	HTTP2PingTimeout     time.Duration     `mapstructure:"http2_ping_timeout"`
+	ForceAttemptHTTP2    bool              `mapstructure:"force_attempt_http2"`
 
 	// Auth is a binding to an otelcol.auth.* component extension which handles
 	// authentication.
 	// alloy name is auth instead of authentication to not break user interface compatibility.
-	Authentication *auth.Handler `alloy:"auth,attr,optional"`
+	Authentication *auth.Handler `mapstructure:"auth"`
 
-	Cookies *Cookies `alloy:"cookies,block,optional"`
+	Cookies *Cookies `mapstructure:"cookies"`
 
 	// Keepalive configures HTTP keep-alive settings. When set, it takes
 	// precedence over the deprecated idle_conn_timeout, max_idle_conns, and
 	// max_idle_conns_per_host attributes above.
-	Keepalive *KeepaliveArguments `alloy:"keepalive,block,optional"`
+	Keepalive *KeepaliveArguments `mapstructure:"keepalive"`
 }
+
+// RequiredFields implements syntax.RequiredFielder.
+func (HTTPClientArguments) RequiredFields() []string { return []string{"endpoint"} }
 
 // KeepaliveArguments configures HTTP keep-alive settings for an HTTP client.
 type KeepaliveArguments struct {
-	IdleConnTimeout     time.Duration `alloy:"idle_conn_timeout,attr,optional"`
-	MaxIdleConns        int           `alloy:"max_idle_conns,attr,optional"`
-	MaxIdleConnsPerHost int           `alloy:"max_idle_conns_per_host,attr,optional"`
+	IdleConnTimeout     time.Duration `mapstructure:"idle_conn_timeout"`
+	MaxIdleConns        int           `mapstructure:"max_idle_conns"`
+	MaxIdleConnsPerHost int           `mapstructure:"max_idle_conns_per_host"`
 }
 
 var _ syntax.Defaulter = (*KeepaliveArguments)(nil)
@@ -348,7 +351,7 @@ func (args *HTTPClientArguments) LogDeprecations(logger *slog.Logger) {
 }
 
 type Cookies struct {
-	Enabled *bool `alloy:"enabled,attr,optional"` // Deprecated: no-op, upstream turns cookies on whenever the block is present.
+	Enabled *bool `mapstructure:"enabled"` // Deprecated: no-op, upstream turns cookies on whenever the block is present.
 }
 
 func (c *Cookies) Convert() configoptional.Optional[otelconfighttp.CookiesConfig] {
@@ -362,6 +365,9 @@ func (c *Cookies) Convert() configoptional.Optional[otelconfighttp.CookiesConfig
 type CompressionParams struct {
 	Level int `alloy:"level,attr"`
 }
+
+// RequiredFields implements syntax.RequiredFielder.
+func (CompressionParams) RequiredFields() []string { return []string{"level"} }
 
 func (c *CompressionParams) Convert() *configcompression.CompressionParams {
 	if c == nil {

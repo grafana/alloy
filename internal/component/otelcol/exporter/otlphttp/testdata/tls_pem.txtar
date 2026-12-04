@@ -1,0 +1,18 @@
+PEM-encoded TLS certificates, instead of files.
+-- alloy --
+client {
+	endpoint = "http://tempo:4318"
+	tls {
+		ca_pem   = "ca"
+		cert_pem = "cert"
+		key_pem  = "key"
+	}
+}
+-- otel --
+endpoint: http://tempo:4318
+headers: {}
+http2_ping_timeout: 15s
+tls:
+  ca_pem: ca
+  cert_pem: cert
+  key_pem: key

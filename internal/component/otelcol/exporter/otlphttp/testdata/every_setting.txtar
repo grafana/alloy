@@ -1,0 +1,165 @@
+Every setting, in both syntaxes. auth and storage refer to other components,
+so they are null here, and auth is left out of the otel section. The deprecated
+keepalive settings are in deprecated_keepalive.txtar, and the PEM-encoded TLS
+settings in tls_pem.txtar.
+-- alloy --
+client {
+	endpoint                = "http://tempo:4318"
+	proxy_url               = "http://proxy:8080"
+	compression             = "zstd"
+	read_buffer_size        = "1KiB"
+	write_buffer_size       = "2KiB"
+	timeout                 = "10s"
+	headers                 = { "X-Scope-OrgID" = "t" }
+	max_conns_per_host      = 3
+	http2_read_idle_timeout = "5s"
+	http2_ping_timeout      = "6s"
+	force_attempt_http2     = false
+	// Capsules need a component to reference, so only the names are
+	// checked here.
+	auth = null
+
+	compression_params {
+		level = 3
+	}
+
+	tls {
+		ca_file                        = "/ca.pem"
+		cert_file                      = "/cert.pem"
+		key_file                       = "/key.pem"
+		min_version                    = "1.2"
+		max_version                    = "1.3"
+		reload_interval                = "1h"
+		cipher_suites                  = ["TLS_AES_128_GCM_SHA256"]
+		include_insecure_cipher_suites = true
+		include_system_ca_certs_pool   = true
+		curve_preferences              = ["X25519"]
+		insecure                       = true
+		insecure_skip_verify           = true
+		server_name                    = "tempo"
+
+		tpm {
+			enabled    = true
+			path       = "/dev/tpmrm0"
+			owner_auth = "owner"
+			auth       = "auth"
+		}
+	}
+
+	cookies {
+		enabled = true
+	}
+
+	keepalive {
+		idle_conn_timeout       = "7s"
+		max_idle_conns          = 8
+		max_idle_conns_per_host = 9
+	}
+}
+
+sending_queue {
+	enabled           = true
+	num_consumers     = 2
+	queue_size        = 5000
+	block_on_overflow = true
+	sizer             = "items"
+	wait_for_result   = true
+	storage           = null
+
+	batch {
+		flush_timeout = "1s"
+		min_size      = 10
+		max_size      = 20
+		sizer         = "items"
+
+		partition {
+			metadata_keys = ["tenant"]
+			cache_size    = 5
+			idle_timeout  = "2m"
+		}
+	}
+}
+
+retry_on_failure {
+	enabled              = false
+	initial_interval     = "1s"
+	randomization_factor = 0.1
+	multiplier           = 2
+	max_interval         = "10s"
+	max_elapsed_time     = "1m"
+}
+
+debug_metrics {
+	disable_high_cardinality_metrics = false
+	level                            = "basic"
+}
+
+traces_endpoint  = "http://tempo:4318/traces"
+metrics_endpoint = "http://tempo:4318/metrics"
+logs_endpoint    = "http://tempo:4318/logs"
+encoding         = "json"
+-- otel --
+endpoint: http://tempo:4318
+proxy_url: http://proxy:8080
+compression: zstd
+compression_params: {level: 3}
+read_buffer_size: 1024
+write_buffer_size: 2048
+timeout: 10s
+headers: {X-Scope-OrgID: t}
+max_conns_per_host: 3
+http2_read_idle_timeout: 5s
+http2_ping_timeout: 6s
+force_attempt_http2: false
+tls:
+  ca_file: /ca.pem
+  cert_file: /cert.pem
+  key_file: /key.pem
+  min_version: "1.2"
+  max_version: "1.3"
+  reload_interval: 1h
+  cipher_suites: [TLS_AES_128_GCM_SHA256]
+  include_insecure_cipher_suites: true
+  include_system_ca_certs_pool: true
+  curve_preferences: [X25519]
+  insecure: true
+  insecure_skip_verify: true
+  server_name_override: tempo
+  tpm:
+    enabled: true
+    path: /dev/tpmrm0
+    owner_auth: owner
+    auth: auth
+cookies: {}
+keepalive:
+  idle_conn_timeout: 7s
+  max_idle_conns: 8
+  max_idle_conns_per_host: 9
+sending_queue:
+  enabled: true
+  storage: null
+  num_consumers: 2
+  queue_size: 5000
+  block_on_overflow: true
+  sizer: items
+  wait_for_result: true
+  batch:
+    flush_timeout: 1s
+    min_size: 10
+    max_size: 20
+    sizer: items
+    partition:
+      metadata_keys: [tenant]
+      cache_size: 5
+      idle_timeout: 2m
+retry_on_failure:
+  enabled: false
+  initial_interval: 1s
+  randomization_factor: 0.1
+  multiplier: 2
+  max_interval: 10s
+  max_elapsed_time: 1m
+traces_endpoint: http://tempo:4318/traces
+metrics_endpoint: http://tempo:4318/metrics
+logs_endpoint: http://tempo:4318/logs
+encoding: json
