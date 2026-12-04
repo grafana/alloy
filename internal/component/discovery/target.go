@@ -301,6 +301,11 @@ func (t Target) EqualsTarget(other *Target) bool {
 	return finished
 }
 
+// HasSameLabelSets reports whether the individual and group labels match separately.
+func (t Target) HasSameLabelSets(other Target) bool {
+	return maps.Equal(t.own, other.own) && maps.Equal(t.group, other.group)
+}
+
 func (t Target) NonMetaLabelsHash() uint64 {
 	return t.HashLabelsWithPredicate(func(key string) bool {
 		return !strings.HasPrefix(key, commonlabels.MetaLabelPrefix)

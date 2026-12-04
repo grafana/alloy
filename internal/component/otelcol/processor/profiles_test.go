@@ -80,7 +80,15 @@ func TestProcessorProfilesUpdate(t *testing.T) {
 		}
 	}
 	consume(first)
+	c, err := ctrl.GetComponent()
+	require.NoError(t, err)
+	healthComponent := c.(component.HealthComponent)
+	beforeUpdate := time.Now()
 	require.NoError(t, ctrl.Update(output(second)))
+	require.Eventually(t, func() bool {
+		health := healthComponent.CurrentHealth()
+		return health.Health == component.HealthTypeHealthy && health.UpdateTime.After(beforeUpdate)
+	}, 5*time.Second, 10*time.Millisecond, "updated processor did not start")
 	require.Same(t, input, ctrl.Exports().(otelcol.ConsumerExports).Input)
 	consume(second)
 	select {

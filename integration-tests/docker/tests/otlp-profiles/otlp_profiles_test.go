@@ -84,7 +84,7 @@ func TestProfilesRequireExperimental(t *testing.T) {
 				"compose", "-f", "docker-compose.yaml", "-p", "test-otlp-profiles",
 				"run", "--rm", "--no-deps", "-T", "--name", containerName,
 				"alloy", "run", "/etc/alloy/config.alloy", "--disable-reporting",
-				"--storage.path=/tmp/profiles-stability", "--server.http.listen-addr=127.0.0.1:0",
+				"--storage.path=/tmp/profiles-stability", "--server.http.listen-addr=127.0.0.1:12345",
 			}
 			if level != "default" {
 				args = append(args, "--stability.level="+level)
