@@ -2,6 +2,7 @@ package scheduler_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,8 +12,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	otelcomponent "go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/grafana/alloy/internal/component"
+	"github.com/grafana/alloy/internal/component/otelcol/internal/fakeconsumer"
+	"github.com/grafana/alloy/internal/component/otelcol/internal/lazyconsumer"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/scheduler"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/internal/util"
@@ -415,6 +419,181 @@ func TestScheduler_SlowPause(t *testing.T) {
 	})
 }
 
+func TestScheduler_FailedStart(t *testing.T) {
+	// A failed start keeps Run running, stops the new components and reports the failure. A later
+	// Schedule then starts the component.
+	t.Run("A later Schedule recovers from a failed start", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var (
+				l  = util.TestAlloyLogger(t)
+				cs = scheduler.New(l.Slog())
+				h  = scheduler.NewHost()
+			)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			runDone := make(chan struct{})
+			go func() {
+				defer close(runDone)
+				require.NoError(t, cs.Run(ctx))
+			}()
+
+			var (
+				failedStarted = &atomic.Bool{}
+				failedFailed  = &atomic.Bool{}
+				failedStopped = &atomic.Bool{}
+			)
+			failing := &fakeComponent{
+				StartFunc: func(context.Context, otelcomponent.Host) error {
+					return errors.New("start failed")
+				},
+				ShutdownFunc: func(context.Context) error {
+					failedStopped.Store(true)
+					return nil
+				},
+			}
+			cs.Schedule(ctx, func() { failedStarted.Store(true) }, func() { failedFailed.Store(true) }, h, failing)
+			synctest.Wait()
+
+			require.False(t, failedStarted.Load(), "onStarted was called for a failed start")
+			require.True(t, failedFailed.Load(), "onFailed was not called")
+			require.True(t, failedStopped.Load(), "the component that failed to start was not shut down")
+			require.Equal(t, component.HealthTypeUnhealthy, cs.CurrentHealth().Health)
+			select {
+			case <-runDone:
+				t.Fatal("Run returned after a failed start")
+			default:
+			}
+
+			recovered := &atomic.Bool{}
+			next, nextStarted, _ := newTriggerComponent()
+			cs.Schedule(ctx, func() { recovered.Store(true) }, func() {}, h, next)
+			synctest.Wait()
+
+			require.True(t, triggered(nextStarted), "the later component did not start")
+			require.True(t, recovered.Load(), "onStarted was not called")
+			require.Equal(t, component.HealthTypeHealthy, cs.CurrentHealth().Health)
+
+			cancel()
+			<-runDone
+		})
+	})
+
+	// When one of the new components fails to start, the ones that did start are stopped too.
+	t.Run("A partial start stops the components that started", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var (
+				l  = util.TestAlloyLogger(t)
+				cs = scheduler.New(l.Slog())
+				h  = scheduler.NewHost()
+			)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			runDone := make(chan struct{})
+			go func() {
+				defer close(runDone)
+				require.NoError(t, cs.Run(ctx))
+			}()
+
+			good, goodStarted, goodStopped := newTriggerComponent()
+			failing := &fakeComponent{
+				StartFunc: func(context.Context, otelcomponent.Host) error {
+					return errors.New("start failed")
+				},
+			}
+			onStarted := &atomic.Bool{}
+			onFailed := &atomic.Bool{}
+			cs.Schedule(ctx, func() { onStarted.Store(true) }, func() { onFailed.Store(true) }, h, good, failing)
+			synctest.Wait()
+
+			require.True(t, triggered(goodStarted), "the good component did not start")
+			require.True(t, triggered(goodStopped), "the good component was not stopped after the failed start")
+			require.False(t, onStarted.Load(), "onStarted was called for a partial start")
+			require.True(t, onFailed.Load(), "onFailed was not called")
+
+			cancel()
+			<-runDone
+		})
+	})
+}
+
+// A reload with a real lazyconsumer waits for the call in flight before the old component is
+// stopped, so no data reaches a stopped component.
+func TestScheduler_ReloadWithLazyConsumer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			l        = util.TestAlloyLogger(t)
+			h        = scheduler.NewHost()
+			consumer = lazyconsumer.NewPaused(t.Context(), "test_component", l.Slog())
+			cs       = scheduler.NewWithPauseCallbacks(l.Slog(), consumer.Pause, consumer.Resume)
+		)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		runDone := make(chan struct{})
+		go func() {
+			defer close(runDone)
+			require.NoError(t, cs.Run(ctx))
+		}()
+
+		var (
+			oldStopped        = &atomic.Bool{}
+			consumedAfterStop = &atomic.Bool{}
+			newCalls          = &atomic.Int32{}
+			inCall            = make(chan struct{})
+			release           = make(chan struct{})
+		)
+		oldComponent := &fakeComponent{
+			ShutdownFunc: func(context.Context) error {
+				oldStopped.Store(true)
+				return nil
+			},
+		}
+		oldConsumer := &fakeconsumer.Consumer{ConsumeTracesFunc: func(context.Context, ptrace.Traces) error {
+			close(inCall)
+			<-release
+			consumedAfterStop.Store(oldStopped.Load())
+			return nil
+		}}
+		newConsumer := &fakeconsumer.Consumer{ConsumeTracesFunc: func(context.Context, ptrace.Traces) error {
+			newCalls.Inc()
+			return nil
+		}}
+
+		cs.Schedule(ctx, func() { consumer.SetConsumers(oldConsumer, nil, nil) }, func() {}, h, oldComponent)
+		synctest.Wait()
+
+		callDone := make(chan struct{})
+		go func() {
+			defer close(callDone)
+			require.NoError(t, consumer.ConsumeTraces(t.Context(), ptrace.NewTraces()))
+		}()
+		<-inCall
+
+		// The reload waits for the call in flight, so the old component keeps running.
+		newComponent, newStarted, _ := newTriggerComponent()
+		cs.Schedule(ctx, func() { consumer.SetConsumers(newConsumer, nil, nil) }, func() {}, h, newComponent)
+		synctest.Wait()
+		require.False(t, oldStopped.Load(), "the old component was stopped with a call in flight")
+		require.False(t, triggered(newStarted), "the new component started with a call in flight")
+
+		close(release)
+		<-callDone
+		synctest.Wait()
+
+		require.False(t, consumedAfterStop.Load(), "the call in flight reached a stopped component")
+		require.True(t, oldStopped.Load(), "the old component was not stopped")
+		require.True(t, triggered(newStarted), "the new component did not start")
+
+		require.NoError(t, consumer.ConsumeTraces(t.Context(), ptrace.NewTraces()))
+		require.Equal(t, int32(1), newCalls.Load())
+
+		cancel()
+		<-runDone
+	})
+}
+
 func newTriggerComponent() (component otelcomponent.Component, started, stopped *util.WaitTrigger) {
 	started = util.NewWaitTrigger()
 	stopped = util.NewWaitTrigger()
@@ -442,7 +621,7 @@ var _ otelcomponent.Component = (*fakeComponent)(nil)
 
 func (fc *fakeComponent) Start(ctx context.Context, host otelcomponent.Host) error {
 	if fc.StartFunc != nil {
-		fc.StartFunc(ctx, host)
+		return fc.StartFunc(ctx, host)
 	}
 	return nil
 }
