@@ -95,6 +95,48 @@ func TestTailerRestart(t *testing.T) {
 	}, time.Second, 20*time.Millisecond)
 }
 
+func TestTailerResumesAfterTargetRemoval(t *testing.T) {
+	base := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	server := dockertest.NewServer(t)
+	server.AddContainer("flog")
+	server.Log("flog", base, "old line")
+	server.Log("flog", base.Add(time.Second), "last line")
+
+	handler := loki.NewCollectingHandler()
+	reader := newTestTailer(t, server.URL, handler.Receiver())
+	t.Cleanup(reader.positions.Stop)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var readers sync.WaitGroup
+	readers.Go(func() { reader.Run(ctx, t.Context()) })
+	require.Eventually(t, func() bool {
+		checkpoint, err := reader.positions.Get(positions.CursorKey(reader.containerID), reader.labelsStr)
+		return err == nil && checkpoint == base.Add(time.Second).Unix() && len(handler.Received()) == 2
+	}, time.Second, 10*time.Millisecond)
+
+	server.Stop("flog", base.Add(2*time.Second))
+	cancel()
+	readers.Wait()
+	checkpoint, err := reader.positions.Get(positions.CursorKey(reader.containerID), reader.labelsStr)
+	require.NoError(t, err)
+	assert.Equal(t, base.Add(time.Second).Unix(), checkpoint, "removing a stopped container from targets should keep its checkpoint")
+
+	handler.Clear()
+	server.Start("flog")
+	server.Log("flog", base.Add(3*time.Second), "new line")
+	resumed, err := newTailer(reader.metrics, reader.logger, handler.Receiver(), reader.positions,
+		reader.containerID, reader.labels, reader.relabelConfig, reader.client, testRestartBackoff)
+	require.NoError(t, err)
+	ctx, cancel = context.WithCancel(t.Context())
+	readers.Go(func() { resumed.Run(ctx, t.Context()) })
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		// Docker includes the last read second in its response.
+		assert.Equal(c, []string{"last line", "new line"}, entryLines(handler.Received()))
+	}, time.Second, 10*time.Millisecond)
+	cancel()
+	readers.Wait()
+}
+
 func TestTailerNeverStarted(t *testing.T) {
 	base := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 

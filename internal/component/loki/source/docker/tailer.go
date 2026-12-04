@@ -84,14 +84,6 @@ func newTailer(
 }
 
 func (t *tailer) Run(ctx, stop context.Context) {
-	defer func() {
-		// stop is only canceled on shutdown or reset. Otherwise the target or
-		// container is gone and its position is no longer needed.
-		if stop.Err() == nil {
-			t.positions.Remove(positions.CursorKey(t.containerID), t.labelsStr)
-		}
-	}()
-
 	bo := backoff.New(ctx, t.restartBackoff)
 
 	for bo.Ongoing() {
