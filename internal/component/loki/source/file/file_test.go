@@ -20,103 +20,48 @@ import (
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/common/loki/lokitest"
+	"github.com/grafana/alloy/internal/component/componenttest/configtest"
 	"github.com/grafana/alloy/internal/component/discovery"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
-	"github.com/grafana/alloy/syntax"
 )
 
+// Test_UnmarshalConfig checks the files in testdata, in Alloy syntax and as
+// the OTel Engine decodes them.
 func Test_UnmarshalConfig(t *testing.T) {
-	tests := []struct {
-		name     string
-		config   string
-		expected Arguments
-	}{
-		{
-			name: "default",
-			config: `
-				forward_to = []
-				targets = []`,
-			expected: Arguments{
-				FileWatch: FileWatch{
-					MinPollFrequency: 250 * time.Millisecond,
-					MaxPollFrequency: 250 * time.Millisecond,
-				},
-				FileMatch: FileMatch{
-					Enabled:    false,
-					SyncPeriod: 10 * time.Second,
-				},
-				OnPositionsFileError: OnPositionsFileErrorRestartBeginning,
-				ForwardTo:            []loki.LogsReceiver{},
-				Targets:              []discovery.Target{},
-			},
+	defaults := Config{
+		Targets: []discovery.Target{},
+		FileWatch: FileWatch{
+			MinPollFrequency: 250 * time.Millisecond,
+			MaxPollFrequency: 250 * time.Millisecond,
 		},
-		{
-			name: "file_match",
-			config: `
-				forward_to = []
-				targets = [
-					{__path__ = "/tmp/*.log"},
-				]
-				file_match {
-					enabled = true
-					sync_period = "14s"
-				}`,
-			expected: Arguments{
-				FileWatch: FileWatch{
-					MinPollFrequency: 250 * time.Millisecond,
-					MaxPollFrequency: 250 * time.Millisecond,
-				},
-				FileMatch: FileMatch{
-					Enabled:    true,
-					SyncPeriod: 14 * time.Second,
-				},
-				OnPositionsFileError: OnPositionsFileErrorRestartBeginning,
-				ForwardTo:            []loki.LogsReceiver{},
-				Targets: []discovery.Target{
-					discovery.NewTargetFromMap(map[string]string{
-						"__path__": "/tmp/*.log",
-					}),
-				},
-			},
-		},
-		{
-			name: "file_match quoted path",
-			config: `
-				forward_to = []
-				targets = [
-					{"__path__" = "/tmp/*.log"},
-				]
-				file_match {
-					enabled = true
-					sync_period = "14s"
-				}`,
-			expected: Arguments{
-				FileWatch: FileWatch{
-					MinPollFrequency: 250 * time.Millisecond,
-					MaxPollFrequency: 250 * time.Millisecond,
-				},
-				FileMatch: FileMatch{
-					Enabled:    true,
-					SyncPeriod: 14 * time.Second,
-				},
-				OnPositionsFileError: OnPositionsFileErrorRestartBeginning,
-				ForwardTo:            []loki.LogsReceiver{},
-				Targets: []discovery.Target{
-					discovery.NewTargetFromMap(map[string]string{
-						"__path__": "/tmp/*.log",
-					}),
-				},
-			},
-		},
+		FileMatch:            FileMatch{SyncPeriod: 10 * time.Second},
+		OnPositionsFileError: OnPositionsFileErrorRestartBeginning,
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var args Arguments
-			err := syntax.Unmarshal([]byte(tt.config), &args)
-			require.NoError(t, err)
-			require.Equal(t, tt.expected, args)
-		})
-	}
+
+	configtest.Run(t, "testdata", configtest.Native[Arguments]("loki.source.file"),
+		configtest.Expect("defaults", defaults),
+		configtest.Expect("every_setting", Config{
+			Targets:  []discovery.Target{discovery.NewTargetFromMap(map[string]string{"__path__": "/tmp/*.log"})},
+			Encoding: "UTF-16",
+			DecompressionConfig: DecompressionConfig{
+				Enabled:      true,
+				InitialDelay: 5 * time.Second,
+				Format:       "gz",
+			},
+			FileWatch: FileWatch{
+				MinPollFrequency: time.Second,
+				MaxPollFrequency: 10 * time.Second,
+			},
+			FileMatch: FileMatch{
+				Enabled:         true,
+				SyncPeriod:      14 * time.Second,
+				IgnoreOlderThan: time.Hour,
+			},
+			TailFromEnd:          true,
+			LegacyPositionsFile:  "/positions.yaml",
+			OnPositionsFileError: OnPositionsFileErrorSkip,
+		}),
+	)
 }
 
 func TestComponent(t *testing.T) {

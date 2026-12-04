@@ -8,207 +8,74 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/alloy/internal/component/common/config"
-	"github.com/grafana/alloy/internal/component/common/loki/wal"
-	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/internal/component/componenttest/configtest"
+	"github.com/grafana/alloy/syntax/syntaxtest"
 )
 
-func TestUnmarshalAlloy(t *testing.T) {
-	type testCase struct {
-		name      string
-		cfg       string
-		expectErr bool
-		expected  Arguments
-	}
-
-	tests := []testCase{
-		{
-			name:      "empty config",
-			cfg:       "",
-			expectErr: true,
-		},
-		{
-			name: "duplicate endpoint names",
-			cfg: `
-			endpoint {
-				name = "test"
-				url  = "http://localhost:3100/loki/api/v1/push"
-			}
-			endpoint {
-				name = "test"
-				url  = "http://localhost:3200/loki/api/v1/push"
-			}
-			`,
-			expectErr: true,
-		},
-		{
-			name: "single endpoint",
-			cfg: `
-			endpoint {
-				name           = "test-url"
-				url            = "http://0.0.0.0:11111/loki/api/v1/push"
-				remote_timeout = "100ms"
-			}
-			`,
-			expected: Arguments{
-				Endpoints: []EndpointArguments{
-					{
-						Name:              "test-url",
-						URL:               "http://0.0.0.0:11111/loki/api/v1/push",
-						BatchWait:         1 * time.Second,
-						BatchSize:         1 * units.MiB,
-						RemoteTimeout:     100 * time.Millisecond,
-						MinBackoff:        500 * time.Millisecond,
-						MaxBackoff:        5 * time.Minute,
-						MaxBackoffRetries: 10,
-						RetryOnHTTP429:    true,
-						HTTPClientConfig:  config.CloneDefaultHTTPClientConfig(),
-						QueueConfig:       defaultQueueConfigArguments,
-					},
-				},
-			},
-		},
-		{
-			name: "multiple auth methods",
-			cfg: `
-			endpoint {
-				url               = "http://localhost:3100/loki/api/v1/push"
-				bearer_token      = "token"
-				bearer_token_file = "/path/to/file.token"
-			}
-			`,
-			expectErr: true,
-		},
-		{
-			name: "wal min read frequency higher than max",
-			cfg: `
-			endpoint {
-				url = "http://localhost:3100/loki/api/v1/push"
-			}
-			wal {
-				enabled            = true
-				min_read_frequency = "1h"
-				max_read_frequency = "1m"
-			}
-			`,
-			expectErr: true,
-		},
-		{
-			name: "wal disabled by default",
-			cfg: `
-			endpoint {
-				url = "http://localhost:3100/loki/api/v1/push"
-			}
-			wal {}
-			`,
-			expected: Arguments{
-				Endpoints: []EndpointArguments{
-					{
-						URL:               "http://localhost:3100/loki/api/v1/push",
-						BatchWait:         1 * time.Second,
-						BatchSize:         1 * units.MiB,
-						RemoteTimeout:     10 * time.Second,
-						MinBackoff:        500 * time.Millisecond,
-						MaxBackoff:        5 * time.Minute,
-						MaxBackoffRetries: 10,
-						RetryOnHTTP429:    true,
-						HTTPClientConfig:  config.CloneDefaultHTTPClientConfig(),
-						QueueConfig:       defaultQueueConfigArguments,
-					},
-				},
-				WAL: WalArguments{
-					Enabled:          false,
-					MaxSegmentAge:    wal.DefaultMaxSegmentAge,
-					MinReadFrequency: wal.DefaultWatchConfig.MinReadFrequency,
-					MaxReadFrequency: wal.DefaultWatchConfig.MaxReadFrequency,
-					DrainTimeout:     wal.DefaultWatchConfig.DrainTimeout,
-				},
-			},
-		},
-		{
-			name: "wal enabled with defaults",
-			cfg: `
-			endpoint {
-				url = "http://localhost:3100/loki/api/v1/push"
-			}
-			wal {
-				enabled = true
-			}
-			`,
-			expected: Arguments{
-				Endpoints: []EndpointArguments{
-					{
-						URL:               "http://localhost:3100/loki/api/v1/push",
-						BatchWait:         1 * time.Second,
-						BatchSize:         1 * units.MiB,
-						RemoteTimeout:     10 * time.Second,
-						MinBackoff:        500 * time.Millisecond,
-						MaxBackoff:        5 * time.Minute,
-						MaxBackoffRetries: 10,
-						RetryOnHTTP429:    true,
-						HTTPClientConfig:  config.CloneDefaultHTTPClientConfig(),
-						QueueConfig:       defaultQueueConfigArguments,
-					},
-				},
-				WAL: WalArguments{
-					Enabled:          true,
-					MaxSegmentAge:    wal.DefaultMaxSegmentAge,
-					MinReadFrequency: wal.DefaultWatchConfig.MinReadFrequency,
-					MaxReadFrequency: wal.DefaultWatchConfig.MaxReadFrequency,
-					DrainTimeout:     wal.DefaultWatchConfig.DrainTimeout,
-				},
-			},
-		},
-		{
-			name: "wal enabled with some overrides",
-			cfg: `
-			endpoint {
-				url = "http://localhost:3100/loki/api/v1/push"
-			}
-			wal {
-				enabled            = true
-				max_segment_age    = "10m"
-				min_read_frequency = "11ms"
-				drain_timeout      = "5m"
-			}
-			`,
-			expected: Arguments{
-				Endpoints: []EndpointArguments{
-					{
-						URL:               "http://localhost:3100/loki/api/v1/push",
-						BatchWait:         1 * time.Second,
-						BatchSize:         1 * units.MiB,
-						RemoteTimeout:     10 * time.Second,
-						MinBackoff:        500 * time.Millisecond,
-						MaxBackoff:        5 * time.Minute,
-						MaxBackoffRetries: 10,
-						RetryOnHTTP429:    true,
-						HTTPClientConfig:  config.CloneDefaultHTTPClientConfig(),
-						QueueConfig:       defaultQueueConfigArguments,
-					},
-				},
-				WAL: WalArguments{
-					Enabled:          true,
-					MaxSegmentAge:    10 * time.Minute,
-					MinReadFrequency: 11 * time.Millisecond,
-					MaxReadFrequency: wal.DefaultWatchConfig.MaxReadFrequency,
-					DrainTimeout:     5 * time.Minute,
-				},
-			},
+// TestConfig checks the files in testdata, in Alloy syntax and as the OTel
+// Engine decodes them.
+func TestConfig(t *testing.T) {
+	// endpoint is an endpoint with every default, written out. Its HTTP client
+	// settings are tested in the common/config package.
+	endpoint := EndpointArguments{
+		URL:               "http://localhost:3100/loki/api/v1/push",
+		BatchWait:         time.Second,
+		BatchSize:         units.MiB,
+		RemoteTimeout:     10 * time.Second,
+		MinBackoff:        500 * time.Millisecond,
+		MaxBackoff:        5 * time.Minute,
+		MaxBackoffRetries: 10,
+		RetryOnHTTP429:    true,
+		HTTPClientConfig:  config.CloneDefaultHTTPClientConfig(),
+		QueueConfig: QueueConfigArguments{
+			Capacity:        10 * units.MiB,
+			MinShards:       1,
+			DrainTimeout:    15 * time.Second,
+			BlockOnOverflow: true,
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var args Arguments
-			err := syntax.Unmarshal([]byte(tt.cfg), &args)
-			if tt.expectErr {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tt.expected, args)
-		})
+	everySetting := endpoint
+	everySetting.HTTPClientConfig = config.CloneDefaultHTTPClientConfig()
+	everySetting.HTTPClientConfig.Authorization = &config.Authorization{Type: "Bearer", Credentials: "token"}
+	everySetting.Name = "a"
+	everySetting.URL = "http://loki:3100/loki/api/v1/push"
+	everySetting.BatchWait = 2 * time.Second
+	everySetting.BatchSize = 2 * units.MiB
+	everySetting.RemoteTimeout = 20 * time.Second
+	everySetting.Headers = map[string]string{"X-Scope-OrgID": "t"}
+	everySetting.MinBackoff = time.Second
+	everySetting.MaxBackoff = time.Minute
+	everySetting.MaxBackoffRetries = 3
+	everySetting.TenantID = "tenant"
+	everySetting.RetryOnHTTP429 = false
+	everySetting.QueueConfig = QueueConfigArguments{
+		Capacity:        20 * units.MiB,
+		MinShards:       2,
+		DrainTimeout:    30 * time.Second,
+		BlockOnOverflow: false,
 	}
+
+	configtest.Run(t, "testdata", configtest.Native[Arguments]("loki.write"),
+		// Without a wal block, the WAL settings are all zero.
+		configtest.Expect("defaults", Arguments{Endpoints: []EndpointArguments{endpoint}}),
+		configtest.Expect("every_setting", Arguments{
+			Endpoints:      []EndpointArguments{everySetting},
+			ExternalLabels: map[string]string{"cluster": "c"},
+			MaxStreams:     100,
+			WAL: WalArguments{
+				Enabled:          true,
+				MaxSegmentAge:    10 * time.Minute,
+				MinReadFrequency: 11 * time.Millisecond,
+				MaxReadFrequency: time.Second,
+				DrainTimeout:     5 * time.Minute,
+			},
+		}),
+		configtest.Syntax(
+			// Tested in the common/config package.
+			syntaxtest.IgnoreType[config.HTTPClientConfig](),
+		),
+	)
 }
 
 func TestConvertEndpointConfigsCopiesHeaders(t *testing.T) {

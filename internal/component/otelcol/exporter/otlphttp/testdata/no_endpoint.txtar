@@ -1,0 +1,9 @@
+At least one endpoint must be set.
+-- alloy --
+encoding = "json"
+-- otel --
+encoding: json
+-- output/error/alloy --
+missing required block "client"
+-- output/error/otel --
+at least one endpoint must be specified

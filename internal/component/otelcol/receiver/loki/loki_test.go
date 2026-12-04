@@ -18,6 +18,7 @@ import (
 	"github.com/grafana/alloy/internal/component/otelcol"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/fakeconsumer"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/syntaxtest"
 	"github.com/grafana/loki/pkg/push"
 )
 
@@ -118,7 +119,10 @@ func TestComponent(t *testing.T) {
 func runV2(t *testing.T, env lokitest.Env, recv chan plog.Logs) (loki.Consumer, func()) {
 	t.Helper()
 
-	ctrl, stop := env.Run(t, "otelcol.receiver.loki", Arguments{Output: makeLogsOutput(recv)})
+	ctrl, stop := env.Run(t, "otelcol.receiver.loki", Arguments{
+		LogFileAttributes: true, // The default.
+		Output:            makeLogsOutput(recv),
+	})
 	require.NoError(t, ctrl.WaitExports(time.Second))
 
 	c, ok := ctrl.Exports().(Exports).Receiver.(loki.Consumer)
@@ -461,4 +465,63 @@ func makeLogsOutput(ch chan plog.Logs) *otelcol.ConsumerArguments {
 	return &otelcol.ConsumerArguments{
 		Logs: []otelcol.Consumer{&logsConsumer},
 	}
+}
+
+func TestArguments(t *testing.T) {
+	defaultRetry := func() otelcol.ConsumerRetryArguments {
+		var r otelcol.ConsumerRetryArguments
+		r.SetToDefault()
+		return r
+	}
+	syntaxtest.TestDecode(t, []syntaxtest.Case[Arguments]{
+		{
+			Name:   "defaults",
+			Config: `output {}`,
+			Expected: Arguments{
+				LogFileAttributes: true, // On by default, as before.
+				Output:            &otelcol.ConsumerArguments{},
+				ConsumerRetry:     defaultRetry(),
+			},
+		},
+		{
+			Name: "every setting",
+			Config: `
+				labels_as_resource_attributes = true
+				log_file_attributes           = false
+
+				output {
+					metrics = []
+					logs    = []
+					traces  = []
+				}
+
+				retry_on_failure {
+					enabled          = true
+					initial_interval = "2s"
+					max_interval     = "1m"
+					max_elapsed_time = "10m"
+				}
+			`,
+			Expected: Arguments{
+				LabelsAsResourceAttributes: true,
+				LogFileAttributes:          false,
+				Output: &otelcol.ConsumerArguments{
+					Metrics: []otelcol.Consumer{},
+					Logs:    []otelcol.Consumer{},
+					Traces:  []otelcol.Consumer{},
+				},
+				ConsumerRetry: otelcol.ConsumerRetryArguments{
+					Enabled:         true,
+					InitialInterval: 2 * time.Second,
+					MaxInterval:     time.Minute,
+					MaxElapsedTime:  10 * time.Minute,
+				},
+			},
+		},
+		{
+			Name:   "missing output",
+			Config: `log_file_attributes = false`,
+			Error:  `missing required block "output"`,
+		},
+	})
 }

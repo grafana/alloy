@@ -12,12 +12,12 @@ loki.source.file "fun" {
 		discovery.file.fun.targets,
 		discovery.file.fun_2.targets,
 	)
-	forward_to = []
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/good/positions.yml"
+	forward_to            = []
 }
 
 discovery.file "fun2" {
@@ -34,10 +34,10 @@ loki.source.file "fun2" {
 		discovery.file.fun2.targets,
 		discovery.file.fun2_2.targets,
 	)
-	forward_to = []
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/good/positions.yml"
+	forward_to            = []
 }

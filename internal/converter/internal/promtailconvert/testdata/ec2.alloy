@@ -6,11 +6,11 @@ discovery.ec2 "fun" {
 }
 
 loki.source.file "fun" {
-	targets    = discovery.ec2.fun.targets
-	forward_to = []
+	targets = discovery.ec2.fun.targets
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = []
 }

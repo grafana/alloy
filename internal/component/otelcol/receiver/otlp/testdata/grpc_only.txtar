@@ -1,0 +1,10 @@
+Only gRPC. Leaving out the http block turns HTTP off.
+-- alloy --
+grpc {
+	endpoint = "127.0.0.1:4317"
+}
+output {}
+-- otel --
+protocols:
+  grpc:
+    endpoint: 127.0.0.1:4317

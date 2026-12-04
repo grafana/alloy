@@ -1,0 +1,16 @@
+An endpoint can use only one authentication method.
+-- alloy --
+endpoint {
+	url               = "http://localhost:3100/loki/api/v1/push"
+	bearer_token      = "token"
+	bearer_token_file = "/path/to/file.token"
+}
+-- otel --
+endpoint:
+  - url: http://localhost:3100/loki/api/v1/push
+    bearer_token: token
+    bearer_token_file: /path/to/file.token
+-- output/error/alloy --
+at most one of basic_auth, authorization, oauth2, bearer_token & bearer_token_file must be configured
+-- output/error/otel --
+at most one of basic_auth, authorization, oauth2, bearer_token & bearer_token_file must be configured

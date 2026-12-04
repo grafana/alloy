@@ -2,8 +2,9 @@
 # Alloy running the OTel engine (`alloy otel`). An alloyengine extension in the
 # collector config runs the inner Alloy config mounted as config.alloy, if any.
 # __ALLOY_OTEL_COMMAND__ is `alloy otel` or the image's /bin/otelcol wrapper,
-# and __ALLOY_IMAGE__ is the image under test. The AlloyOtel dependency
-# substitutes both at install time.
+# and __ALLOY_IMAGE__ is the image under test. The two __HOST_LOG_*__ comments
+# become a read-only mount of the node's /var/log when HostLogMount is set. The
+# AlloyOtel dependency substitutes all of them at install time.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -42,10 +43,12 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/alloy
+            # __HOST_LOG_MOUNT__
       volumes:
         - name: config
           configMap:
             name: alloy-otel-config
+        # __HOST_LOG_VOLUME__
 ---
 # Lets in-cluster senders such as otel-gen reach an OTLP HTTP receiver that the
 # config under test listens on at 0.0.0.0:4318.

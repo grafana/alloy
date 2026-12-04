@@ -5,11 +5,11 @@ discovery.triton "fun" {
 }
 
 loki.source.file "fun" {
-	targets    = discovery.triton.fun.targets
-	forward_to = []
+	targets = discovery.triton.fun.targets
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = []
 }

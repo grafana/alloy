@@ -1,0 +1,21 @@
+The WAL's minimum read frequency can't be above its maximum.
+-- alloy --
+endpoint {
+	url = "http://localhost:3100/loki/api/v1/push"
+}
+wal {
+	enabled            = true
+	min_read_frequency = "1h"
+	max_read_frequency = "1m"
+}
+-- otel --
+endpoint:
+  - url: http://localhost:3100/loki/api/v1/push
+wal:
+  enabled: true
+  min_read_frequency: 1h
+  max_read_frequency: 1m
+-- output/error/alloy --
+WAL min read frequency should be lower than max read frequency
+-- output/error/otel --
+WAL min read frequency should be lower than max read frequency

@@ -1,0 +1,12 @@
+Only the endpoint, so everything else uses its default. The otel section sets
+the defaults where Alloy's differ from upstream's: an empty headers map, and a
+15s http2_ping_timeout. Alloy's keepalive defaults can't be written in YAML;
+see TestConfig.
+-- alloy --
+client {
+	endpoint = "http://tempo:4318"
+}
+-- otel --
+endpoint: http://tempo:4318
+headers: {}
+http2_ping_timeout: 15s

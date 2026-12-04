@@ -34,6 +34,9 @@ func Get(t reflect.Type) *TagInfo {
 		case tf.IsAttr(), tf.IsBlock():
 			fullName := strings.Join(tf.Name, ".")
 			ti.TagLookup[fullName] = tf
+			for _, alias := range tf.Aliases {
+				ti.TagLookup[strings.Join(alias, ".")] = tf
+			}
 
 		case tf.IsEnum():
 			fullName := strings.Join(tf.Name, ".")

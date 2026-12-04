@@ -71,9 +71,8 @@ discovery.relabel "example" {
 }
 
 loki.source.file "example" {
-	targets    = discovery.relabel.example.output
-	forward_to = [loki.process.example.receiver]
-	encoding   = "UTF-16"
+	targets  = discovery.relabel.example.output
+	encoding = "UTF-16"
 
 	decompression {
 		enabled       = true
@@ -85,6 +84,7 @@ loki.source.file "example" {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = [loki.process.example.receiver]
 }
 
 loki.write "default" {

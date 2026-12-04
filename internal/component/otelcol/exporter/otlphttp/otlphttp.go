@@ -2,7 +2,6 @@
 package otlphttp
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -34,22 +33,22 @@ func init() {
 
 // Arguments configures the otelcol.exporter.otlphttp component.
 type Arguments struct {
-	Client HTTPClientArguments    `alloy:"client,block"`
-	Queue  otelcol.QueueArguments `alloy:"sending_queue,block,optional"`
-	Retry  otelcol.RetryArguments `alloy:"retry_on_failure,block,optional"`
+	Client HTTPClientArguments    `mapstructure:"client"`
+	Queue  otelcol.QueueArguments `mapstructure:"sending_queue"`
+	Retry  otelcol.RetryArguments `mapstructure:"retry_on_failure"`
 
 	// DebugMetrics configures component internal metrics. Optional.
-	DebugMetrics otelcolCfg.DebugMetricsArguments `alloy:"debug_metrics,block,optional"`
+	DebugMetrics otelcolCfg.DebugMetricsArguments `mapstructure:"debug_metrics"`
 
 	// The URLs to send metrics/logs/traces to. If omitted the exporter will
 	// use Client.Endpoint by appending "/v1/metrics", "/v1/logs" or
 	// "/v1/traces", respectively. If set, these settings override
 	// Client.Endpoint for the corresponding signal.
-	TracesEndpoint  string `alloy:"traces_endpoint,attr,optional"`
-	MetricsEndpoint string `alloy:"metrics_endpoint,attr,optional"`
-	LogsEndpoint    string `alloy:"logs_endpoint,attr,optional"`
+	TracesEndpoint  string `mapstructure:"traces_endpoint"`
+	MetricsEndpoint string `mapstructure:"metrics_endpoint"`
+	LogsEndpoint    string `mapstructure:"logs_endpoint"`
 
-	Encoding string `alloy:"encoding,attr,optional"`
+	Encoding string `mapstructure:"encoding"`
 }
 
 var _ exporter.Arguments = Arguments{}
@@ -115,11 +114,11 @@ func (args Arguments) DebugMetricsConfig() otelcolCfg.DebugMetricsArguments {
 	return args.DebugMetrics
 }
 
+// RequiredFields implements syntax.RequiredFielder.
+func (Arguments) RequiredFields() []string { return []string{"client"} }
+
 // Validate implements syntax.Validator.
 func (args *Arguments) Validate() error {
-	if args.Client.Endpoint == "" && args.TracesEndpoint == "" && args.MetricsEndpoint == "" && args.LogsEndpoint == "" {
-		return errors.New("at least one endpoint must be specified")
-	}
 	if args.Encoding != EncodingProto && args.Encoding != EncodingJSON {
 		return fmt.Errorf("invalid encoding type %s", args.Encoding)
 	}
@@ -129,6 +128,11 @@ func (args *Arguments) Validate() error {
 // HTTPClientArguments is used to configure otelcol.exporter.otlphttp with
 // component-specific defaults.
 type HTTPClientArguments otelcol.HTTPClientArguments
+
+// RequiredFields implements syntax.RequiredFielder.
+func (HTTPClientArguments) RequiredFields() []string {
+	return otelcol.HTTPClientArguments{}.RequiredFields()
+}
 
 // Default server settings.
 var (

@@ -36,12 +36,12 @@ loki.source.file "example" {
 		__address__ = "localhost",
 		__path__    = "/var/log/*.log",
 	}]
-	forward_to = [loki.process.example.receiver]
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = [loki.process.example.receiver]
 }
 
 loki.write "default" {

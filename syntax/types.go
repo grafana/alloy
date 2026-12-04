@@ -1,6 +1,9 @@
 package syntax
 
-import "github.com/grafana/alloy/syntax/internal/value"
+import (
+	"github.com/grafana/alloy/syntax/internal/syntaxtags"
+	"github.com/grafana/alloy/syntax/internal/value"
+)
 
 // Our types in this file are re-implementations of interfaces from
 // value.Capsule. They are *not* defined as type aliases, since pkg.go.dev
@@ -16,6 +19,7 @@ var (
 	_ value.Capsule                = (Capsule)(nil)
 	_ value.ConvertibleFromCapsule = (ConvertibleFromCapsule)(nil)
 	_ value.ConvertibleIntoCapsule = (ConvertibleIntoCapsule)(nil)
+	_ syntaxtags.RequiredFielder   = (RequiredFielder)(nil)
 )
 
 // The Unmarshaler interface allows a type to hook into Alloy syntax decoding
@@ -44,6 +48,24 @@ type Validator interface {
 	// value is valid. Validate will not be called on types which are
 	// squashed into the parent struct using `alloy:",squash"`.
 	Validate() error
+}
+
+// The RequiredFielder interface lists the required settings of a struct that
+// uses `mapstructure` tags, which have no way to mark a field as required.
+// RequiredFields returns the names, from the `mapstructure` tags, of the
+// struct's own fields that a configuration must set. Nested blocks list their
+// own required fields on their own type. RequiredFields must not depend on the
+// receiver's value, since it's called on a zero value.
+//
+// Decoding fails if a required setting is missing, as it does for an `alloy`
+// tag without ",optional", and encoding always prints required settings.
+//
+//	func (HTTPClientConfig) RequiredFields() []string { return []string{"endpoint"} }
+//
+// Each list has the same shape as the `required` list of an object in an
+// OpenTelemetry Collector config schema, so it can move into one later.
+type RequiredFielder interface {
+	RequiredFields() []string
 }
 
 // Capsule is an interface marker which tells Alloy syntax that a type should

@@ -15,18 +15,18 @@ import (
 // QueueArguments holds shared settings for components which can queue
 // requests.
 type QueueArguments struct {
-	Enabled         bool   `alloy:"enabled,attr,optional"`
-	NumConsumers    int    `alloy:"num_consumers,attr,optional"`
-	QueueSize       int64  `alloy:"queue_size,attr,optional"`
-	BlockOnOverflow bool   `alloy:"block_on_overflow,attr,optional"`
-	Sizer           string `alloy:"sizer,attr,optional"`
-	WaitForResult   bool   `alloy:"wait_for_result,attr,optional"`
+	Enabled         bool   `mapstructure:"enabled"`
+	NumConsumers    int    `mapstructure:"num_consumers"`
+	QueueSize       int64  `mapstructure:"queue_size"`
+	BlockOnOverflow bool   `mapstructure:"block_on_overflow"`
+	Sizer           string `mapstructure:"sizer"`
+	WaitForResult   bool   `mapstructure:"wait_for_result"`
 
-	Batch *BatchConfig `alloy:"batch,block,optional"`
+	Batch *BatchConfig `mapstructure:"batch"`
 
 	// Storage is a binding to an otelcol.storage.* component extension which handles
 	// reading and writing to disk
-	Storage *extension.ExtensionHandler `alloy:"storage,attr,optional"`
+	Storage *extension.ExtensionHandler `mapstructure:"storage"`
 }
 
 var _ syntax.Defaulter = (*QueueArguments)(nil)
@@ -147,12 +147,12 @@ func convertSizer(sizer string) (*otelexporterhelper.RequestSizerType, error) {
 }
 
 type BatchConfig struct {
-	FlushTimeout time.Duration `alloy:"flush_timeout,attr,optional"`
-	MinSize      int64         `alloy:"min_size,attr,optional"`
-	MaxSize      int64         `alloy:"max_size,attr,optional"`
-	Sizer        string        `alloy:"sizer,attr,optional"`
+	FlushTimeout time.Duration `mapstructure:"flush_timeout"`
+	MinSize      int64         `mapstructure:"min_size"`
+	MaxSize      int64         `mapstructure:"max_size"`
+	Sizer        string        `mapstructure:"sizer"`
 
-	Partition *PartitionConfig `alloy:"partition,block,optional"`
+	Partition *PartitionConfig `mapstructure:"partition"`
 }
 
 var _ syntax.Defaulter = (*BatchConfig)(nil)
@@ -215,13 +215,13 @@ func (args *BatchConfig) Validate() error {
 type PartitionConfig struct {
 	// MetadataKeys are the client metadata keys used to partition the data into
 	// batches. When empty, a single batcher is used.
-	MetadataKeys []string `alloy:"metadata_keys,attr,optional"`
+	MetadataKeys []string `mapstructure:"metadata_keys"`
 	// CacheSize is the maximum number of active partition batchers kept in the
 	// cache. It only has an effect when MetadataKeys is set.
-	CacheSize int `alloy:"cache_size,attr,optional"`
+	CacheSize int `mapstructure:"cache_size"`
 	// IdleTimeout is how long a partition may stay empty before it is removed.
 	// It only has an effect when MetadataKeys is set.
-	IdleTimeout time.Duration `alloy:"idle_timeout,attr,optional"`
+	IdleTimeout time.Duration `mapstructure:"idle_timeout"`
 }
 
 var _ syntax.Defaulter = (*PartitionConfig)(nil)

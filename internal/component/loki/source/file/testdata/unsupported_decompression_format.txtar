@@ -1,0 +1,15 @@
+Only the supported compression formats are accepted.
+-- alloy --
+forward_to = []
+targets    = []
+decompression {
+	enabled = true
+	format  = "zip"
+}
+-- otel --
+targets: []
+decompression: {enabled: true, format: zip}
+-- output/error/alloy --
+unsupported compression format: "zip"
+-- output/error/otel --
+unsupported compression format: "zip"

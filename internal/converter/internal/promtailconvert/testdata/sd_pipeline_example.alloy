@@ -39,13 +39,13 @@ discovery.relabel "funny_one" {
 }
 
 loki.source.file "funny_one" {
-	targets    = discovery.relabel.funny_one.output
-	forward_to = [loki.process.funny_one.receiver]
+	targets = discovery.relabel.funny_one.output
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/var/log/positions.yaml"
+	forward_to            = [loki.process.funny_one.receiver]
 }
 
 loki.write "default" {

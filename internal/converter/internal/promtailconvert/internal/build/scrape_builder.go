@@ -70,6 +70,9 @@ func (s *ScrapeConfigBuilder) AppendLokiSourceFile(watchConfig *file.WatchConfig
 	}
 
 	args := lokisourcefile.Arguments{
+		// Not nil, so that it's printed. overrideHook replaces it with the
+		// targets expression.
+		Targets:              []discovery.Target{},
 		ForwardTo:            s.getOrNewProcessStageReceivers(),
 		Encoding:             s.cfg.Encoding,
 		DecompressionConfig:  convertDecompressionConfig(s.cfg.DecompressionCfg),

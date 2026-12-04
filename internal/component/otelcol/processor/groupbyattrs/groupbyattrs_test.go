@@ -7,6 +7,9 @@ import (
 	"github.com/grafana/alloy/syntax"
 
 	"github.com/go-viper/mapstructure/v2"
+	"github.com/grafana/alloy/internal/component/otelcol"
+	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
+	"github.com/grafana/alloy/syntax/syntaxtest"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/groupbyattrsprocessor"
 	"github.com/stretchr/testify/require"
 )
@@ -77,4 +80,28 @@ func TestArguments_UnmarshalAlloy(t *testing.T) {
 			require.Equal(t, expectedCfg, *actual)
 		})
 	}
+}
+
+func TestDecode(t *testing.T) {
+	var expected groupbyattrs.Arguments
+	expected.SetToDefault()
+	expected.Output = &otelcol.ConsumerArguments{}
+	expected.Config.GroupByKeys = []string{"host.name", "pod"}
+
+	syntaxtest.TestDecode(t, []syntaxtest.Case[groupbyattrs.Arguments]{
+		{
+			Name:     "every setting",
+			Config:   `keys = ["host.name", "pod"]` + "\n" + `output {}`,
+			Expected: expected,
+		},
+		{
+			Name:   "keys is a list",
+			Config: `keys = "pod"` + "\n" + `output {}`,
+			Error:  `"pod" should be array, got string`,
+		},
+	},
+		// Covered by the otelcol.processor.interval test.
+		syntaxtest.IgnoreType[otelcol.ConsumerArguments](),
+		syntaxtest.IgnoreType[otelcolCfg.DebugMetricsArguments](),
+	)
 }

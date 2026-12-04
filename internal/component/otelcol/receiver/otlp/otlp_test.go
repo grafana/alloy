@@ -9,15 +9,16 @@ import (
 	"time"
 
 	"github.com/grafana/dskit/backoff"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/configgrpc"
 	"go.opentelemetry.io/collector/config/confighttp"
 	"go.opentelemetry.io/collector/config/confignet"
 	"go.opentelemetry.io/collector/config/configoptional"
+	"go.opentelemetry.io/collector/config/configtls"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/receiver/otlpreceiver"
 
+	"github.com/grafana/alloy/internal/component/componenttest/configtest"
 	"github.com/grafana/alloy/internal/component/otelcol"
 	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/fakeconsumer"
@@ -25,6 +26,7 @@ import (
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/syntaxtest"
 )
 
 // Test performs a basic integration test which runs the otelcol.receiver.otlp
@@ -119,103 +121,6 @@ func makeTracesOutput(ch chan ptrace.Traces) *otelcol.ConsumerArguments {
 	}
 }
 
-func TestUnmarshalDefault(t *testing.T) {
-	alloyCfg := `
-		http {}
-		grpc {}
-		output {}
-	`
-	var args otlp.Arguments
-	err := syntax.Unmarshal([]byte(alloyCfg), &args)
-	require.NoError(t, err)
-
-	actual, err := args.Convert()
-	require.NoError(t, err)
-
-	expected := otlpreceiver.Config{
-		Protocols: otlpreceiver.Protocols{
-			GRPC: configoptional.Some[configgrpc.ServerConfig](configgrpc.ServerConfig{
-				NetAddr: confignet.AddrConfig{
-					Endpoint:  "0.0.0.0:4317",
-					Transport: "tcp",
-				},
-				ReadBufferSize: 524288,
-				Keepalive: configoptional.Some[configgrpc.KeepaliveServerConfig](configgrpc.KeepaliveServerConfig{
-					ServerParameters:  configoptional.Some[configgrpc.KeepaliveServerParameters](configgrpc.KeepaliveServerParameters{}),
-					EnforcementPolicy: configoptional.Some[configgrpc.KeepaliveEnforcementPolicy](configgrpc.KeepaliveEnforcementPolicy{}),
-				}),
-			}),
-			HTTP: configoptional.Some[otlpreceiver.HTTPConfig](otlpreceiver.HTTPConfig{
-				ServerConfig: confighttp.ServerConfig{
-					NetAddr:               confignet.AddrConfig{Endpoint: "0.0.0.0:4318", Transport: confignet.TransportTypeTCP},
-					CompressionAlgorithms: []string{"", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"},
-					CORS:                  configoptional.Some[confighttp.CORSConfig](confighttp.CORSConfig{}),
-					KeepAlivesEnabled:     true,            //nolint:staticcheck // migrate to confighttp Keepalive
-					IdleTimeout:           1 * time.Minute, //nolint:staticcheck // migrate to confighttp Keepalive
-					ReadHeaderTimeout:     1 * time.Minute,
-					WriteTimeout:          30 * time.Second,
-				},
-				TracesURLPath:  "/v1/traces",
-				MetricsURLPath: "/v1/metrics",
-				LogsURLPath:    "/v1/logs",
-			}),
-		},
-	}
-
-	require.Equal(t, &expected, actual)
-}
-
-func TestUnmarshalGrpc(t *testing.T) {
-	alloyCfg := `
-		grpc {
-			endpoint = "/v1/traces"
-		}
-
-		output {
-		}
-	`
-	var args otlp.Arguments
-	err := syntax.Unmarshal([]byte(alloyCfg), &args)
-	require.NoError(t, err)
-}
-
-func TestUnmarshalHttp(t *testing.T) {
-	alloyCfg := `
-		http {
-			endpoint = "/v1/traces"
-		}
-
-		output {
-		}
-	`
-	var args otlp.Arguments
-	err := syntax.Unmarshal([]byte(alloyCfg), &args)
-	require.NoError(t, err)
-	assert.Equal(t, "/v1/logs", args.HTTP.LogsURLPath)
-	assert.Equal(t, "/v1/metrics", args.HTTP.MetricsURLPath)
-	assert.Equal(t, "/v1/traces", args.HTTP.TracesURLPath)
-}
-
-func TestUnmarshalHttpUrls(t *testing.T) {
-	alloyCfg := `
-		http {
-			endpoint = "/v1/traces"
-			traces_url_path = "custom/traces"
-			metrics_url_path = "custom/metrics"
-			logs_url_path = "custom/logs"
-		}
-
-		output {
-		}
-	`
-	var args otlp.Arguments
-	err := syntax.Unmarshal([]byte(alloyCfg), &args)
-	require.NoError(t, err)
-	assert.Equal(t, "custom/logs", args.HTTP.LogsURLPath)
-	assert.Equal(t, "custom/metrics", args.HTTP.MetricsURLPath)
-	assert.Equal(t, "custom/traces", args.HTTP.TracesURLPath)
-}
-
 func TestDebugMetricsConfig(t *testing.T) {
 	tests := []struct {
 		testName string
@@ -276,4 +181,230 @@ func TestDebugMetricsConfig(t *testing.T) {
 			require.Equal(t, tc.expected, args.DebugMetricsConfig())
 		})
 	}
+}
+
+// TestConfig checks the files in testdata, in Alloy syntax and against
+// upstream's OTLP receiver, which the OTel Engine runs.
+func TestConfig(t *testing.T) {
+	// TODO: make HTTPServerArguments.Convert move the deprecated settings into
+	// keepalive, the way upstream does, so these settings can be compared.
+	const keepalive = "Upstream moves the deprecated idle_timeout and keep_alives_enabled into keepalive, " +
+		"and defaults keepalive. Alloy keeps setting the deprecated fields, with its own defaults."
+	configtest.Run(t, "testdata", configtest.Upstream[otlp.Arguments](otlpreceiver.NewFactory()),
+		configtest.Expect("defaults", &otlpreceiver.Config{
+			Protocols: otlpreceiver.Protocols{
+				GRPC: configoptional.Some(configgrpc.ServerConfig{
+					Keepalive: configoptional.Some(configgrpc.KeepaliveServerConfig{
+						EnforcementPolicy: configoptional.Some(configgrpc.KeepaliveEnforcementPolicy{}),
+						ServerParameters:  configoptional.Some(configgrpc.KeepaliveServerParameters{}),
+					}),
+					ReadBufferSize: 524288,
+					NetAddr: confignet.AddrConfig{
+						Endpoint:  "0.0.0.0:4317", // Alloy listens on all interfaces; upstream, on localhost.
+						Transport: "tcp",
+					},
+				}),
+				HTTP: configoptional.Some(otlpreceiver.HTTPConfig{
+					ServerConfig: confighttp.ServerConfig{
+						NetAddr: confignet.AddrConfig{
+							Endpoint:  "0.0.0.0:4318", // Alloy listens on all interfaces; upstream, on localhost.
+							Transport: "tcp",
+						},
+						CORS: configoptional.Some(confighttp.CORSConfig{}), // Upstream has no cors block by default.
+						CompressionAlgorithms: []string{ // Upstream leaves the list empty, which means the same.
+							"", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"},
+						ReadHeaderTimeout: 1 * time.Minute,  // Alloy limits slow clients by default; upstream doesn't.
+						WriteTimeout:      30 * time.Second, // Alloy limits slow clients by default; upstream doesn't.
+						Keepalive: configoptional.Some(confighttp.KeepaliveServerConfig{
+							IdleTimeout: 1 * time.Minute,
+						}),
+					},
+					TracesURLPath:  "/v1/traces",
+					MetricsURLPath: "/v1/metrics",
+					LogsURLPath:    "/v1/logs",
+				}),
+			},
+		}),
+		configtest.Expect("every_setting", &otlpreceiver.Config{
+			Protocols: otlpreceiver.Protocols{
+				GRPC: configoptional.Some(configgrpc.ServerConfig{
+					IncludeMetadata: true,
+					Keepalive: configoptional.Some(configgrpc.KeepaliveServerConfig{
+						EnforcementPolicy: configoptional.Some(configgrpc.KeepaliveEnforcementPolicy{
+							MinTime:             6 * time.Second,
+							PermitWithoutStream: true,
+						}),
+						ServerParameters: configoptional.Some(configgrpc.KeepaliveServerParameters{
+							MaxConnectionAge:      2 * time.Minute,
+							MaxConnectionAgeGrace: 3 * time.Minute,
+							MaxConnectionIdle:     1 * time.Minute,
+							Time:                  4 * time.Minute,
+							Timeout:               5 * time.Second,
+						}),
+					}),
+					MaxConcurrentStreams: 10,
+					MaxRecvMsgSizeMiB:    4,
+					ReadBufferSize:       1048576,
+					TLS: configoptional.Some(configtls.ServerConfig{
+						ClientCAFile: "/client-ca.pem",
+						Config: configtls.Config{
+							CAFile:                      "/ca.pem",
+							CertFile:                    "/cert.pem",
+							CipherSuites:                []string{"TLS_AES_128_GCM_SHA256"},
+							IncludeInsecureCipherSuites: true,
+							CurvePreferences:            []string{"X25519"},
+							IncludeSystemCACertsPool:    true,
+							KeyFile:                     "/key.pem",
+							MaxVersion:                  "1.3",
+							MinVersion:                  "1.2",
+							ReloadInterval:              1 * time.Hour,
+							TPMConfig: configtls.TPMConfig{
+								Auth:      "auth",
+								Enabled:   true,
+								OwnerAuth: "owner",
+								Path:      "/dev/tpmrm0",
+							},
+						},
+					}),
+					WriteBufferSize: 2097152,
+					NetAddr: confignet.AddrConfig{
+						Endpoint:  "127.0.0.1:4317",
+						Transport: "tcp",
+					},
+				}),
+				HTTP: configoptional.Some(otlpreceiver.HTTPConfig{
+					ServerConfig: confighttp.ServerConfig{
+						NetAddr: confignet.AddrConfig{
+							Endpoint:  "127.0.0.1:4318",
+							Transport: "tcp",
+						},
+						TLS: configoptional.Some(configtls.ServerConfig{
+							ClientCAFile: "/client-ca.pem",
+							Config: configtls.Config{
+								CAFile:                      "/ca.pem",
+								CertFile:                    "/cert.pem",
+								CipherSuites:                []string{"TLS_AES_128_GCM_SHA256"},
+								IncludeInsecureCipherSuites: true,
+								CurvePreferences:            []string{"X25519"},
+								IncludeSystemCACertsPool:    true,
+								KeyFile:                     "/key.pem",
+								MaxVersion:                  "1.3",
+								MinVersion:                  "1.2",
+								ReloadInterval:              1 * time.Hour,
+								TPMConfig: configtls.TPMConfig{
+									Auth:      "auth",
+									Enabled:   true,
+									OwnerAuth: "owner",
+									Path:      "/dev/tpmrm0",
+								},
+							},
+						}),
+						CORS: configoptional.Some(confighttp.CORSConfig{
+							AllowedOrigins: []string{"https://example.com"},
+							AllowedHeaders: []string{"X-A"},
+							ExposedHeaders: []string{"X-B"},
+							MaxAge:         60,
+						}),
+						MaxRequestBodySize:    1048576,
+						IncludeMetadata:       true,
+						CompressionAlgorithms: []string{"gzip"},
+						ReadTimeout:           1 * time.Second,
+						ReadHeaderTimeout:     3 * time.Second,
+						WriteTimeout:          2 * time.Second,
+						Keepalive: configoptional.Some(confighttp.KeepaliveServerConfig{
+							IdleTimeout: 4 * time.Second,
+						}),
+					},
+					TracesURLPath:  "/t",
+					MetricsURLPath: "/m",
+					LogsURLPath:    "/l",
+				}),
+			},
+		}),
+		configtest.Expect("tls_pem", &otlpreceiver.Config{
+			Protocols: otlpreceiver.Protocols{
+				GRPC: configoptional.Some(configgrpc.ServerConfig{
+					Keepalive: configoptional.Some(configgrpc.KeepaliveServerConfig{
+						EnforcementPolicy: configoptional.Some(configgrpc.KeepaliveEnforcementPolicy{}),
+						ServerParameters:  configoptional.Some(configgrpc.KeepaliveServerParameters{}),
+					}),
+					ReadBufferSize: 524288,
+					TLS: configoptional.Some(configtls.ServerConfig{
+						Config: configtls.Config{
+							CAPem:   "ca",
+							CertPem: "cert",
+							KeyPem:  "key",
+						},
+					}),
+					NetAddr: confignet.AddrConfig{
+						Endpoint:  "0.0.0.0:4317",
+						Transport: "tcp",
+					},
+				}),
+				HTTP: configoptional.Some(otlpreceiver.HTTPConfig{
+					ServerConfig: confighttp.ServerConfig{
+						NetAddr: confignet.AddrConfig{
+							Endpoint:  "0.0.0.0:4318",
+							Transport: "tcp",
+						},
+						TLS: configoptional.Some(configtls.ServerConfig{
+							Config: configtls.Config{
+								CAPem:   "ca",
+								CertPem: "cert",
+								KeyPem:  "key",
+							},
+						}),
+						CORS:                  configoptional.Some(confighttp.CORSConfig{}),
+						CompressionAlgorithms: []string{"", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"},
+						ReadHeaderTimeout:     1 * time.Minute,
+						WriteTimeout:          30 * time.Second,
+						Keepalive: configoptional.Some(confighttp.KeepaliveServerConfig{
+							IdleTimeout: 1 * time.Minute,
+						}),
+					},
+					TracesURLPath:  "/v1/traces",
+					MetricsURLPath: "/v1/metrics",
+					LogsURLPath:    "/v1/logs",
+				}),
+			},
+		}),
+		configtest.Expect("deprecated_keepalive", &otlpreceiver.Config{
+			Protocols: otlpreceiver.Protocols{
+				GRPC: configoptional.Default(configgrpc.ServerConfig{
+					Keepalive: configoptional.Some(configgrpc.KeepaliveServerConfig{
+						EnforcementPolicy: configoptional.Some(configgrpc.KeepaliveEnforcementPolicy{}),
+						ServerParameters:  configoptional.Some(configgrpc.KeepaliveServerParameters{}),
+					}),
+					ReadBufferSize: 524288,
+					NetAddr: confignet.AddrConfig{
+						Endpoint:  "localhost:4317",
+						Transport: "tcp",
+					},
+				}),
+				HTTP: configoptional.Some(otlpreceiver.HTTPConfig{
+					ServerConfig: confighttp.ServerConfig{
+						NetAddr: confignet.AddrConfig{
+							Endpoint:  "0.0.0.0:4318",
+							Transport: "tcp",
+						},
+						CORS:                  configoptional.Some(confighttp.CORSConfig{}),
+						CompressionAlgorithms: []string{"", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"},
+						ReadHeaderTimeout:     1 * time.Minute,
+						WriteTimeout:          30 * time.Second,
+						Keepalive: configoptional.Some(confighttp.KeepaliveServerConfig{
+							IdleTimeout: 2 * time.Minute,
+						}),
+					},
+					TracesURLPath:  "/v1/traces",
+					MetricsURLPath: "/v1/metrics",
+					LogsURLPath:    "/v1/logs",
+				}),
+			},
+		}),
+		configtest.NotInAlloy("protocols.http.transport", "Alloy's HTTP server always uses tcp"),
+		configtest.Syntax(syntaxtest.IgnoreType[otelcol.ConsumerArguments]()),
+		configtest.Ignore("Protocols.HTTP.value.ServerConfig.Keepalive", keepalive),
+		configtest.Ignore("Protocols.HTTP.value.ServerConfig.IdleTimeout", keepalive),
+		configtest.Ignore("Protocols.HTTP.value.ServerConfig.KeepAlivesEnabled", keepalive),
+	)
 }

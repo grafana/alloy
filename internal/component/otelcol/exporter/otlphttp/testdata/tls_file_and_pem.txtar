@@ -1,0 +1,16 @@
+Upstream rejects a CA file and a PEM-encoded CA together. Alloy accepts both.
+-- alloy --
+client {
+	endpoint = "http://tempo:4318"
+	tls {
+		ca_file = "/ca.pem"
+		ca_pem  = "ca"
+	}
+}
+-- otel --
+endpoint: http://tempo:4318
+tls:
+  ca_file: /ca.pem
+  ca_pem: ca
+-- output/error/otel --
+provide either a CA file or the PEM-encoded string, but not both

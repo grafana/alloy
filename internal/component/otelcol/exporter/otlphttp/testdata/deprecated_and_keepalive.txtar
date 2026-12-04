@@ -1,0 +1,17 @@
+Upstream rejects the deprecated keepalive settings next to a keepalive block.
+Alloy accepts them, and the keepalive block takes precedence.
+-- alloy --
+client {
+	endpoint       = "http://tempo:4318"
+	max_idle_conns = 1
+	keepalive {
+		max_idle_conns = 8
+	}
+}
+-- otel --
+endpoint: http://tempo:4318
+max_idle_conns: 1
+keepalive:
+  max_idle_conns: 8
+-- output/error/otel --
+cannot use deprecated keepalive fields

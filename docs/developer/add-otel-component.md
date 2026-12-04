@@ -93,6 +93,49 @@ If you already have a fork you can work on, make sure it's up to date with the c
 
 Create a directory for your component in `internal/component/otelcol/processor/example`.
 
+### Bridge a processor
+
+A processor doesn't need a hand-written arguments struct.
+The `bridge` package derives the Alloy schema from the `mapstructure` tags of the upstream configuration struct, and decodes settings with confmap on top of the upstream defaults, the same way the Collector loads YAML.
+Upstream defaults, decode hooks and `Validate()` all apply unchanged.
+
+```go
+package example
+
+import (
+    "github.com/open-telemetry/opentelemetry-collector-contrib/processor/exampleprocessor"
+
+    "github.com/grafana/alloy/internal/component/otelcol/bridge"
+    "github.com/grafana/alloy/internal/featuregate"
+)
+
+func init() {
+    bridge.RegisterProcessor(exampleprocessor.NewFactory(), bridge.ProcessorOptions[exampleprocessor.Config]{
+        Stability: featuregate.StabilityExperimental,
+    })
+}
+
+// Arguments configures the otelcol.processor.example component.
+type Arguments = bridge.ProcessorArguments[exampleprocessor.Config]
+```
+
+The component is named `otelcol.processor.<type>` after the upstream factory type unless you set `Name`, and gets the usual `output` and `debug_metrics` blocks.
+`ProcessorOptions` has two options for backwards compatibility when you move an existing component to the bridge:
+
+* `Defaults` overrides upstream defaults that Alloy already documents differently.
+* `AlloyNames` keeps a setting's Alloy name when it differs from upstream. For example, `otelcol.processor.interval` keeps `passthrough` for the upstream `pass_through` block. Both names are accepted, and setting both is an error.
+
+A bridged processor also needs no converter: `internal/converter/internal/otelcolconvert/converter_bridge.go` converts every bridged processor.
+Import the package there, and `TestConformance` checks that every configuration in the upstream `testdata/config.yaml` decodes to the same value in Alloy as in YAML.
+
+Add a `TestDecode` test with [`syntax/syntaxtest`](../../syntax/syntaxtest).
+It fails when a setting is renamed, dropped or left out of the test cases.
+Then import the component in `internal/component/all.go` as described below, and skip to [Add the component to the OTel engine](#add-the-component-to-the-otel-engine).
+
+Receivers, exporters, connectors and extensions can't be bridged yet. For those, write the arguments struct by hand as the rest of this section describes.
+
+### Write the arguments by hand
+
 You can begin by registering the component and defining the arguments.
 Each component registers itself with the Alloy runtime in an `init()` function with a few details.
 The component must provide a unique identifier as its `Name`, a stability level, an arguments struct, a set of exports, and a factory-style build function.
@@ -260,7 +303,7 @@ There are many examples to look through in the Alloy documentation that you can 
 
 We don't expect a large number of unit tests when you add something like an OpenTelemetry component that already has its own suite of tests upstream in the OpenTelemetry Collector repository, but there should at least be basic tests for the arguments struct, including its defaults and validation.
 
-The current support for the OpenTelemetry configuration YAML requires that you write a simple converter to convert from YAML to Alloy configuration syntax.
+Unless the component is bridged, the current support for the OpenTelemetry configuration YAML requires that you write a simple converter to convert from YAML to Alloy configuration syntax.
 For this example, you add it as `internal/converter/otelconvert/converter\_exampleprocessor.go`.
 It must convert an incoming OpenTelemetry configuration into the appropriate Alloy `Arguments` struct.
 There are many examples of this in the codebase that you can utilize to kickstart your component's converter.

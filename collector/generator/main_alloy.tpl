@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/grafana/alloy/flowcmd"
+	"github.com/grafana/alloy/internal/otelengine/native"
 	"github.com/grafana/alloy/internal/usagestats"
 	"github.com/grafana/alloy/internal/useragent"
 	"github.com/grafana/alloy/otel_engine/otelsupervisor"
@@ -23,6 +24,9 @@ func newAlloyCommand(params otelcol.CollectorSettings) *cobra.Command {
 			return usageStatsConverter{}
 		}),
 	)
+
+	// Add the Alloy components that also run in the OTel Engine.
+	params.Factories = native.WithFactories(params.Factories)
 
 	otelCmd := otelcol.NewCommand(params)
 

@@ -1,0 +1,29 @@
+PEM-encoded TLS certificates, instead of files.
+-- alloy --
+grpc {
+	tls {
+		ca_pem   = "ca"
+		cert_pem = "cert"
+		key_pem  = "key"
+	}
+}
+http {
+	tls {
+		ca_pem   = "ca"
+		cert_pem = "cert"
+		key_pem  = "key"
+	}
+}
+output {}
+-- otel --
+protocols:
+  grpc:
+    endpoint: 0.0.0.0:4317
+    tls: {ca_pem: ca, cert_pem: cert, key_pem: key}
+  http:
+    endpoint: 0.0.0.0:4318
+    compression_algorithms: ["", gzip, zstd, zlib, snappy, deflate, lz4]
+    cors: {}
+    read_header_timeout: 1m
+    write_timeout: 30s
+    tls: {ca_pem: ca, cert_pem: cert, key_pem: key}

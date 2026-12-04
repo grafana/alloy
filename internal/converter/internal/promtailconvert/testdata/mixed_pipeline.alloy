@@ -38,13 +38,13 @@ discovery.relabel "uber_pipeline" {
 }
 
 loki.source.file "uber_pipeline" {
-	targets    = discovery.relabel.uber_pipeline.output
-	forward_to = [loki.process.uber_pipeline.receiver]
+	targets = discovery.relabel.uber_pipeline.output
 
 	file_match {
 		enabled = true
 	}
 	legacy_positions_file = "/tmp/positions.yaml"
+	forward_to            = [loki.process.uber_pipeline.receiver]
 }
 
 loki.source.api "uber_pipeline" {

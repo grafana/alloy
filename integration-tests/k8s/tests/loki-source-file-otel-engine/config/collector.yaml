@@ -1,0 +1,55 @@
+# The loki-source-file test, on the OTel Engine. loki_source_file and
+# loki_write are the Alloy components, run as collector components.
+#
+# Both pipelines read the same files:
+#   - logs/plain sends them to Loki unchanged. loki_source_file passes Loki
+#     batches straight to loki_write, with no translation to OTLP.
+#   - logs/transform adds a pod structured metadata field, taken from the file
+#     path, with the transform processor. In the OTel Engine, Loki labels such
+#     as filename are resource attributes, and log attributes become
+#     structured metadata.
+#
+# TODO: showcase loki.process next to transform once it runs in the OTel
+# Engine. Without stage.cri, lines keep their CRI prefix.
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  loki_source_file:
+    targets:
+      - __path__: /var/log/pods/file-log-producer-otel_*/*/*.log
+        namespace: file-log-producer-otel
+    file_match:
+      enabled: true
+
+processors:
+  transform/pod:
+    log_statements:
+      - context: log
+        statements:
+          - merge_maps(log.attributes, ExtractPatterns(resource.attributes["filename"], "^/var/log/pods/[^_]+_(?P<pod>[^_]+)_"), "upsert")
+
+exporters:
+  loki_write/plain:
+    endpoint:
+      - url: http://loki:3100/loki/api/v1/push
+    external_labels:
+      alloy_test_name: loki-source-file-otel-engine
+  loki_write/transform:
+    endpoint:
+      - url: http://loki:3100/loki/api/v1/push
+    external_labels:
+      alloy_test_name: loki-source-file-otel-engine-transform
+
+service:
+  extensions: [health_check]
+  pipelines:
+    logs/plain:
+      receivers: [loki_source_file]
+      exporters: [loki_write/plain]
+    logs/transform:
+      receivers: [loki_source_file]
+      processors: [transform/pod]
+      exporters: [loki_write/transform]
