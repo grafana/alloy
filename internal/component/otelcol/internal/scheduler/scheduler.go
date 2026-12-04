@@ -128,8 +128,8 @@ func (cs *Scheduler) takePending() *scheduled {
 	return s
 }
 
-// restorePending gives s back to the next Run. If Schedule has given newer
-// components, nothing will start s, so it shuts the components of s down.
+// restorePending puts s back as the pending components, so the deferred shutdown of Run
+// stops them. If Schedule has given newer components, it shuts the components of s down.
 func (cs *Scheduler) restorePending(s *scheduled) {
 	cs.pendingMut.Lock()
 	defer cs.pendingMut.Unlock()
@@ -154,20 +154,18 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 	defer func() {
 		// Pause so no data reaches the components while they stop, which can lose
 		// data or panic. The consumer is left paused, since resuming would send
-		// blocked callers into the stopped components. Run's ctx is already done, so
+		// blocked callers into the stopped components. Run's ctx can already be done, so
 		// the wait for calls in flight is bounded by a new one.
 		pauseCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		cs.onPause(pauseCtx)
 		stopComponents(context.Background(), cs.log, running...)
 
-		// Run is not called again after its ctx is canceled, so nothing will start
-		// the pending components. Take them after stopping the running ones, so a
-		// Schedule while those stop is shut down too.
-		if ctx.Err() != nil {
-			if s := cs.takePending(); s != nil {
-				stopComponents(context.Background(), cs.log, s.components...)
-			}
+		// Run is called only once, so nothing will start the pending components. Take
+		// them after stopping the running ones, so a Schedule while those stop is shut
+		// down too.
+		if s := cs.takePending(); s != nil {
+			stopComponents(context.Background(), cs.log, s.components...)
 		}
 	}()
 
@@ -232,8 +230,7 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 
 		if err != nil {
 			if first && len(running) == 0 {
-				// Keep the components, so that the next Run tries to start them
-				// again.
+				// None of the components started. The deferred shutdown stops them.
 				cs.restorePending(s)
 				return fmt.Errorf("no components started successfully: %w", err)
 			}
