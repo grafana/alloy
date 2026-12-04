@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/grafana/alloy/compare/syntax/v0.1.3...syntax/v0.1.4) (2026-12-04)
+
+
+### Bug Fixes 🐛
+
+* **syntax:** Parse number literals with leading 0s as decimals instead of octal ([#7814](https://github.com/grafana/alloy/issues/7814)) ([79dba87](https://github.com/grafana/alloy/commit/79dba87dab12750dbec376b63253b7dfd262de14))
+
 ## [0.1.3](https://github.com/grafana/alloy/compare/syntax/v0.1.2...syntax/v0.1.3) (2026-11-12)
 
 
