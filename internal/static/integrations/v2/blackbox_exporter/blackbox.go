@@ -16,7 +16,6 @@ import (
 	"github.com/prometheus/prometheus/discovery/targetgroup"
 	"github.com/prometheus/prometheus/model/labels"
 
-	"github.com/grafana/alloy/internal/slogadapter"
 	"github.com/grafana/alloy/internal/static/integrations/blackbox_exporter"
 	"github.com/grafana/alloy/internal/static/integrations/v2"
 	"github.com/grafana/alloy/internal/static/integrations/v2/autoscrape"
@@ -112,7 +111,7 @@ func (bbh *blackboxHandler) createHandler(targets []blackbox_exporter.BlackboxTa
 			params.Set("module", t.Module)
 		}
 
-		prober.Handler(w, r, bbh.modules, slogadapter.GoKit(bbh.log.Handler()), &prober.ResultHistory{}, bbh.cfg.ProbeTimeoutOffset, params, nil)
+		prober.Handler(w, r, bbh.modules, bbh.log, &prober.ResultHistory{}, bbh.cfg.ProbeTimeoutOffset, params, nil, blackbox_exporter.ProbeLoggerConfig(bbh.log))
 	}
 }
 
