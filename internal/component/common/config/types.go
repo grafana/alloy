@@ -20,16 +20,16 @@ const bearerAuth string = "Bearer"
 
 // HTTPClientConfig mirrors config.HTTPClientConfig
 type HTTPClientConfig struct {
-	BasicAuth       *BasicAuth        `alloy:"basic_auth,block,optional"`
-	Authorization   *Authorization    `alloy:"authorization,block,optional"`
-	OAuth2          *OAuth2Config     `alloy:"oauth2,block,optional"`
-	BearerToken     alloytypes.Secret `alloy:"bearer_token,attr,optional"`
-	BearerTokenFile string            `alloy:"bearer_token_file,attr,optional"`
-	ProxyConfig     *ProxyConfig      `alloy:",squash"`
-	TLSConfig       TLSConfig         `alloy:"tls_config,block,optional"`
-	FollowRedirects bool              `alloy:"follow_redirects,attr,optional"`
-	EnableHTTP2     bool              `alloy:"enable_http2,attr,optional"`
-	HTTPHeaders     *Headers          `alloy:",squash"`
+	BasicAuth       *BasicAuth        `mapstructure:"basic_auth"`
+	Authorization   *Authorization    `mapstructure:"authorization"`
+	OAuth2          *OAuth2Config     `mapstructure:"oauth2"`
+	BearerToken     alloytypes.Secret `mapstructure:"bearer_token"`
+	BearerTokenFile string            `mapstructure:"bearer_token_file"`
+	ProxyConfig     *ProxyConfig      `mapstructure:",squash"`
+	TLSConfig       TLSConfig         `mapstructure:"tls_config"`
+	FollowRedirects bool              `mapstructure:"follow_redirects"`
+	EnableHTTP2     bool              `mapstructure:"enable_http2"`
+	HTTPHeaders     *Headers          `mapstructure:",squash"`
 }
 
 // SetToDefault implements the syntax.Defaulter
@@ -120,9 +120,9 @@ var DefaultHTTPClientConfig = HTTPClientConfig{
 
 // BasicAuth configures Basic HTTP authentication credentials.
 type BasicAuth struct {
-	Username     string            `alloy:"username,attr,optional"`
-	Password     alloytypes.Secret `alloy:"password,attr,optional"`
-	PasswordFile string            `alloy:"password_file,attr,optional"`
+	Username     string            `mapstructure:"username"`
+	Password     alloytypes.Secret `mapstructure:"password"`
+	PasswordFile string            `mapstructure:"password_file"`
 }
 
 // Convert converts our type to the native prometheus type
@@ -150,10 +150,10 @@ func (b *BasicAuth) Validate() error {
 }
 
 type ProxyConfig struct {
-	ProxyURL             URL         `alloy:"proxy_url,attr,optional"`
-	NoProxy              string      `alloy:"no_proxy,attr,optional"`
-	ProxyFromEnvironment bool        `alloy:"proxy_from_environment,attr,optional"`
-	ProxyConnectHeader   ProxyHeader `alloy:",squash"`
+	ProxyURL             URL         `mapstructure:"proxy_url"`
+	NoProxy              string      `mapstructure:"no_proxy"`
+	ProxyFromEnvironment bool        `mapstructure:"proxy_from_environment"`
+	ProxyConnectHeader   ProxyHeader `mapstructure:",squash"`
 }
 
 func (p *ProxyConfig) Convert() config.ProxyConfig {
@@ -191,7 +191,7 @@ func (p *ProxyConfig) Validate() error {
 }
 
 type Headers struct {
-	Headers map[string][]alloytypes.Secret `alloy:"http_headers,attr,optional"`
+	Headers map[string][]alloytypes.Secret `mapstructure:"http_headers"`
 }
 
 func (p *Headers) Convert() *config.Headers {
@@ -261,7 +261,7 @@ func (u *URL) Convert() config.URL {
 }
 
 type ProxyHeader struct {
-	Header map[string][]alloytypes.Secret `alloy:"proxy_connect_header,attr,optional"`
+	Header map[string][]alloytypes.Secret `mapstructure:"proxy_connect_header"`
 }
 
 func (h *ProxyHeader) Convert() config.ProxyHeader {
@@ -284,9 +284,9 @@ func (h *ProxyHeader) Convert() config.ProxyHeader {
 
 // Authorization sets up HTTP authorization credentials.
 type Authorization struct {
-	Type            string            `alloy:"type,attr,optional"`
-	Credentials     alloytypes.Secret `alloy:"credentials,attr,optional"`
-	CredentialsFile string            `alloy:"credentials_file,attr,optional"`
+	Type            string            `mapstructure:"type"`
+	Credentials     alloytypes.Secret `mapstructure:"credentials"`
+	CredentialsFile string            `mapstructure:"credentials_file"`
 }
 
 // Convert converts our type to the native prometheus type
@@ -347,15 +347,15 @@ func (tv *TLSVersion) UnmarshalText(text []byte) error {
 
 // TLSConfig sets up options for TLS connections.
 type TLSConfig struct {
-	CA                 string            `alloy:"ca_pem,attr,optional"`
-	CAFile             string            `alloy:"ca_file,attr,optional"`
-	Cert               string            `alloy:"cert_pem,attr,optional"`
-	CertFile           string            `alloy:"cert_file,attr,optional"`
-	Key                alloytypes.Secret `alloy:"key_pem,attr,optional"`
-	KeyFile            string            `alloy:"key_file,attr,optional"`
-	ServerName         string            `alloy:"server_name,attr,optional"`
-	InsecureSkipVerify bool              `alloy:"insecure_skip_verify,attr,optional"`
-	MinVersion         TLSVersion        `alloy:"min_version,attr,optional"`
+	CA                 string            `mapstructure:"ca_pem"`
+	CAFile             string            `mapstructure:"ca_file"`
+	Cert               string            `mapstructure:"cert_pem"`
+	CertFile           string            `mapstructure:"cert_file"`
+	Key                alloytypes.Secret `mapstructure:"key_pem"`
+	KeyFile            string            `mapstructure:"key_file"`
+	ServerName         string            `mapstructure:"server_name"`
+	InsecureSkipVerify bool              `mapstructure:"insecure_skip_verify"`
+	MinVersion         TLSVersion        `mapstructure:"min_version"`
 }
 
 // Convert converts our type to the native prometheus type
@@ -411,24 +411,24 @@ func DefaultOAuth2Config() OAuth2Config {
 
 // OAuth2Config sets up the OAuth2 client.
 type OAuth2Config struct {
-	ClientID         string            `alloy:"client_id,attr,optional"`
-	ClientSecret     alloytypes.Secret `alloy:"client_secret,attr,optional"`
-	ClientSecretFile string            `alloy:"client_secret_file,attr,optional"`
+	ClientID         string            `mapstructure:"client_id"`
+	ClientSecret     alloytypes.Secret `mapstructure:"client_secret"`
+	ClientSecretFile string            `mapstructure:"client_secret_file"`
 
-	ClientCertificateKeyID   string            `alloy:"client_certificate_key_id,attr,optional"`
-	ClientCertificateKey     alloytypes.Secret `alloy:"client_certificate_key,attr,optional"`
-	ClientCertificateKeyFile string            `alloy:"client_certificate_key_file,attr,optional"`
+	ClientCertificateKeyID   string            `mapstructure:"client_certificate_key_id"`
+	ClientCertificateKey     alloytypes.Secret `mapstructure:"client_certificate_key"`
+	ClientCertificateKeyFile string            `mapstructure:"client_certificate_key_file"`
 
-	GrantType          string            `alloy:"grant_type,attr,optional"`
-	SignatureAlgorithm string            `alloy:"signature_algorithm,attr,optional"`
-	Iss                string            `alloy:"iss,attr,optional"`
-	Audience           string            `alloy:"audience,attr,optional"`
-	Claims             map[string]any    `alloy:"claims,attr,optional"`
-	Scopes             []string          `alloy:"scopes,attr,optional"`
-	TokenURL           string            `alloy:"token_url,attr,optional"`
-	EndpointParams     map[string]string `alloy:"endpoint_params,attr,optional"`
-	ProxyConfig        *ProxyConfig      `alloy:",squash"`
-	TLSConfig          *TLSConfig        `alloy:"tls_config,block,optional"`
+	GrantType          string            `mapstructure:"grant_type"`
+	SignatureAlgorithm string            `mapstructure:"signature_algorithm"`
+	Iss                string            `mapstructure:"iss"`
+	Audience           string            `mapstructure:"audience"`
+	Claims             map[string]any    `mapstructure:"claims"`
+	Scopes             []string          `mapstructure:"scopes"`
+	TokenURL           string            `mapstructure:"token_url"`
+	EndpointParams     map[string]string `mapstructure:"endpoint_params"`
+	ProxyConfig        *ProxyConfig      `mapstructure:",squash"`
+	TLSConfig          *TLSConfig        `mapstructure:"tls_config"`
 }
 
 // SetToDefault implements the syntax.Defaulter
