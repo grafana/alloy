@@ -1,0 +1,19 @@
+Empty grpc and http blocks turn both protocols on with their defaults. The otel
+section sets the defaults where Alloy's differ from upstream's:
+  - Alloy listens on all interfaces; upstream's default is localhost.
+  - Alloy's HTTP server lists its compression algorithms, has an empty cors
+    block, and defaults read_header_timeout to 1m and write_timeout to 30s.
+-- alloy --
+grpc {}
+http {}
+output {}
+-- otel --
+protocols:
+  grpc:
+    endpoint: 0.0.0.0:4317
+  http:
+    endpoint: 0.0.0.0:4318
+    compression_algorithms: ["", gzip, zstd, zlib, snappy, deflate, lz4]
+    cors: {}
+    read_header_timeout: 1m
+    write_timeout: 30s

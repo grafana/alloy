@@ -1,0 +1,167 @@
+Every setting, in both syntaxes. auth refers to another component, so it is
+null here and left out of the otel section. The deprecated HTTP keepalive
+settings are in deprecated_keepalive.txtar, and the PEM-encoded TLS settings in
+tls_pem.txtar.
+-- alloy --
+grpc {
+	endpoint               = "127.0.0.1:4317"
+	transport              = "tcp"
+	max_recv_msg_size      = "4MiB"
+	max_concurrent_streams = 10
+	read_buffer_size       = "1MiB"
+	write_buffer_size      = "2MiB"
+	include_metadata       = true
+	auth                   = null
+
+	tls {
+		ca_file                        = "/ca.pem"
+		cert_file                      = "/cert.pem"
+		key_file                       = "/key.pem"
+		min_version                    = "1.2"
+		max_version                    = "1.3"
+		reload_interval                = "1h"
+		cipher_suites                  = ["TLS_AES_128_GCM_SHA256"]
+		include_insecure_cipher_suites = true
+		include_system_ca_certs_pool   = true
+		curve_preferences              = ["X25519"]
+		client_ca_file                 = "/client-ca.pem"
+
+		tpm {
+			enabled    = true
+			path       = "/dev/tpmrm0"
+			owner_auth = "owner"
+			auth       = "auth"
+		}
+	}
+
+	keepalive {
+		server_parameters {
+			max_connection_idle      = "1m"
+			max_connection_age       = "2m"
+			max_connection_age_grace = "3m"
+			time                     = "4m"
+			timeout                  = "5s"
+		}
+		enforcement_policy {
+			min_time              = "6s"
+			permit_without_stream = true
+		}
+	}
+}
+
+http {
+	endpoint               = "127.0.0.1:4318"
+	auth                   = null
+	max_request_body_size  = "1MiB"
+	include_metadata       = true
+	compression_algorithms = ["gzip"]
+	read_timeout           = "1s"
+	write_timeout          = "2s"
+	read_header_timeout    = "3s"
+	traces_url_path        = "/t"
+	metrics_url_path       = "/m"
+	logs_url_path          = "/l"
+
+	tls {
+		ca_file                        = "/ca.pem"
+		cert_file                      = "/cert.pem"
+		key_file                       = "/key.pem"
+		min_version                    = "1.2"
+		max_version                    = "1.3"
+		reload_interval                = "1h"
+		cipher_suites                  = ["TLS_AES_128_GCM_SHA256"]
+		include_insecure_cipher_suites = true
+		include_system_ca_certs_pool   = true
+		curve_preferences              = ["X25519"]
+		client_ca_file                 = "/client-ca.pem"
+
+		tpm {
+			enabled    = true
+			path       = "/dev/tpmrm0"
+			owner_auth = "owner"
+			auth       = "auth"
+		}
+	}
+
+	cors {
+		allowed_origins = ["https://example.com"]
+		allowed_headers = ["X-A"]
+		exposed_headers = ["X-B"]
+		max_age         = 60
+	}
+
+	keepalive {
+		idle_timeout = "4s"
+	}
+}
+
+debug_metrics {
+	disable_high_cardinality_metrics = false
+	level                            = "basic"
+}
+
+output {}
+-- otel --
+protocols:
+  grpc:
+    endpoint: 127.0.0.1:4317
+    transport: tcp
+    max_recv_msg_size_mib: 4
+    max_concurrent_streams: 10
+    read_buffer_size: 1048576
+    write_buffer_size: 2097152
+    include_metadata: true
+    tls:
+      ca_file: /ca.pem
+      cert_file: /cert.pem
+      key_file: /key.pem
+      min_version: "1.2"
+      max_version: "1.3"
+      reload_interval: 1h
+      cipher_suites: [TLS_AES_128_GCM_SHA256]
+      include_insecure_cipher_suites: true
+      include_system_ca_certs_pool: true
+      curve_preferences: [X25519]
+      client_ca_file: /client-ca.pem
+      tpm: {enabled: true, path: /dev/tpmrm0, owner_auth: owner, auth: auth}
+    keepalive:
+      server_parameters:
+        max_connection_idle: 1m
+        max_connection_age: 2m
+        max_connection_age_grace: 3m
+        time: 4m
+        timeout: 5s
+      enforcement_policy:
+        min_time: 6s
+        permit_without_stream: true
+  http:
+    endpoint: 127.0.0.1:4318
+    max_request_body_size: 1048576
+    include_metadata: true
+    compression_algorithms: [gzip]
+    read_timeout: 1s
+    write_timeout: 2s
+    read_header_timeout: 3s
+    traces_url_path: /t
+    metrics_url_path: /m
+    logs_url_path: /l
+    tls:
+      ca_file: /ca.pem
+      cert_file: /cert.pem
+      key_file: /key.pem
+      min_version: "1.2"
+      max_version: "1.3"
+      reload_interval: 1h
+      cipher_suites: [TLS_AES_128_GCM_SHA256]
+      include_insecure_cipher_suites: true
+      include_system_ca_certs_pool: true
+      curve_preferences: [X25519]
+      client_ca_file: /client-ca.pem
+      tpm: {enabled: true, path: /dev/tpmrm0, owner_auth: owner, auth: auth}
+    cors:
+      allowed_origins: [https://example.com]
+      allowed_headers: [X-A]
+      exposed_headers: [X-B]
+      max_age: 60
+    keepalive:
+      idle_timeout: 4s

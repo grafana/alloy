@@ -43,6 +43,9 @@ type Arguments struct {
 	Output *otelcol.ConsumerArguments `alloy:"output,block"`
 }
 
+// RequiredFields implements syntax.RequiredFielder.
+func (Arguments) RequiredFields() []string { return []string{"output"} }
+
 type HTTPConfigArguments struct {
 	HTTPServerArguments *otelcol.HTTPServerArguments `alloy:",squash"`
 

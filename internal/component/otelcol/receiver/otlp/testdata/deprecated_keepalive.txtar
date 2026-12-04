@@ -1,0 +1,17 @@
+The deprecated HTTP keepalive settings, without a keepalive block.
+-- alloy --
+http {
+	keep_alives_enabled = true
+	idle_timeout        = "2m"
+}
+output {}
+-- otel --
+protocols:
+  http:
+    endpoint: 0.0.0.0:4318
+    compression_algorithms: ["", gzip, zstd, zlib, snappy, deflate, lz4]
+    cors: {}
+    read_header_timeout: 1m
+    write_timeout: 30s
+    keep_alives_enabled: true
+    idle_timeout: 2m
