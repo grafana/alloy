@@ -41,7 +41,6 @@ func TestComponent(t *testing.T) {
 			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "after stop"})
 
 			require.ErrorIs(t, consumer.Consume(t.Context(), batch), loki.ErrConsumerStopped)
-
 		})
 
 		t.Run("failed New returns a receiver that reports ErrConsumerStopped", func(t *testing.T) {
