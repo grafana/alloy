@@ -242,15 +242,19 @@ func (p *Processor) Update(args component.Arguments) error {
 		}
 	}
 
-	updateConsumersFunc := func() {
+	onStarted := func() {
 		// Publish the new metrics together with the switch, so the components that are
 		// still running keep their metrics visible until they are replaced.
 		p.collector.Set(reg)
 		p.consumer.SetConsumers(tracesProcessor, metricsProcessor, logsProcessor)
 	}
+	// Reject data until a later update starts.
+	onFailed := func() {
+		p.consumer.SetConsumers(nil, nil, nil)
+	}
 
 	// Schedule the components to run once our component is running.
-	p.sched.Schedule(p.ctx, updateConsumersFunc, host, components...)
+	p.sched.Schedule(p.ctx, onStarted, onFailed, host, components...)
 
 	return nil
 }

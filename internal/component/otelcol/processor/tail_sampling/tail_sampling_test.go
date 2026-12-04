@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/otelcol"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/fakeconsumer"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
@@ -111,19 +112,23 @@ func TestBadOtelConfig(t *testing.T) {
 	traceCh := make(chan ptrace.Traces)
 	args.Output = makeTracesOutput(traceCh)
 
-	done := make(chan struct{})
 	go func() {
 		err := ctrl.Run(ctx, args)
-		require.Error(t, err, "unknown sampling policy type bad_type")
-		done <- struct{}{}
+		require.NoError(t, err)
 	}()
 
-	select {
-	case <-time.After(2 * time.Second):
-		require.FailNow(t, "component never returned an error")
-	case <-done:
-	}
-	require.Error(t, ctrl.WaitRunning(time.Second), "component never started")
+	// The component keeps running, reports that it could not start, and rejects data.
+	require.NoError(t, ctrl.WaitRunning(time.Second), "component never started")
+	require.NoError(t, ctrl.WaitExports(time.Second), "component never exported anything")
+
+	c, err := ctrl.GetComponent()
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		return c.(component.HealthComponent).CurrentHealth().Health == component.HealthTypeUnhealthy
+	}, time.Second, 10*time.Millisecond, "component was not reported as unhealthy")
+
+	exports := ctrl.Exports().(otelcol.ConsumerExports)
+	require.Error(t, exports.Input.ConsumeTraces(ctx, ptrace.NewTraces()))
 }
 
 func TestBigConfig(t *testing.T) {

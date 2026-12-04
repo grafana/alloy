@@ -59,10 +59,11 @@ type Scheduler struct {
 
 // scheduled is a set of components given to Schedule.
 type scheduled struct {
-	ctx             context.Context
-	updateConsumers func()
-	host            otelcomponent.Host
-	components      []otelcomponent.Component
+	ctx        context.Context
+	onStarted  func()
+	onFailed   func()
+	host       otelcomponent.Host
+	components []otelcomponent.Component
 }
 
 // New creates a new unstarted Scheduler. Call Run to start it, and call
@@ -91,15 +92,17 @@ func NewWithPauseCallbacks(l *slog.Logger, onPause func(context.Context), onResu
 // Schedule() completely overrides the set of previously running components.
 // Components which have been removed since the last call to Schedule will be stopped.
 //
-// updateConsumers is called after the components are paused and before starting the new components.
-// It is expected that this function will set the new set of consumers to the wrapping consumer that's assigned to the Alloy component.
+// onStarted is called once all the new components have started, before any data reaches them.
+// It is expected to point the wrapping consumer of the Alloy component at the new components.
+// onFailed is called instead if a component failed to start. All the new components are then
+// stopped, and it is expected to make the wrapping consumer reject data until a later Schedule succeeds.
 //
 // Schedule doesn't wait for Run to switch to the new components. If it is
 // called again before Run takes them, only the latest set is started.
-func (cs *Scheduler) Schedule(ctx context.Context, updateConsumers func(), h otelcomponent.Host, cc ...otelcomponent.Component) {
+func (cs *Scheduler) Schedule(ctx context.Context, onStarted func(), onFailed func(), h otelcomponent.Host, cc ...otelcomponent.Component) {
 	cs.pendingMut.Lock()
 	replaced := cs.pending
-	cs.pending = &scheduled{ctx: ctx, updateConsumers: updateConsumers, host: h, components: cc}
+	cs.pending = &scheduled{ctx: ctx, onStarted: onStarted, onFailed: onFailed, host: h, components: cc}
 	cs.pendingMut.Unlock()
 
 	// Wake up Run. If a signal is already waiting, Run will take the latest
@@ -169,7 +172,6 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 		}
 	}()
 
-	first := true
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -192,8 +194,8 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 		//
 		// 1. Pause consumers
 		// 2. Stop the old components
-		// 3. Change the consumers
-		// 4. Start the new components
+		// 3. Start the new components
+		// 4. Change the consumers
 		// 5. Start the consumer
 		//
 		// There could be race conditions if the order above is not followed.
@@ -213,30 +215,28 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 
 		// 2. Stop the old components
 		stopComponents(s.ctx, cs.log, running...)
+		running = nil
 
-		// 3. Change the consumers
-		// This can only be done after stopping the previous components and before starting the new ones.
-		s.updateConsumers()
-
-		// 4. Start the new components
+		// 3. Start the new components
 		cs.log.Debug("scheduling otelcol components", "count", len(s.components))
-		var err error
-		running, err = startComponents(s.ctx, cs.log, cs, s.host, s.components...)
-		//TODO: What if the trace component failed but the metrics one didn't? Should we resume all consumers?
+		started, err := startComponents(s.ctx, cs.log, cs, s.host, s.components...)
+
+		// 4. Change the consumers
+		// The consumers are paused, so nothing reaches the new components before step 5.
+		if err != nil {
+			// The new components are used fully or not at all. Shutdown is safe on the ones
+			// that did not start. Run is called only once, so it keeps running: health reports
+			// the failure and a later Schedule tries again.
+			cs.log.Error("failed to start scheduled components", "err", err)
+			stopComponents(s.ctx, cs.log, s.components...)
+			s.onFailed()
+		} else {
+			running = started
+			s.onStarted()
+		}
 
 		// 5. Start the consumer
-		// The new components will now start accepting telemetry data.
 		cs.onResume()
-
-		if err != nil {
-			if first && len(running) == 0 {
-				// None of the components started. The deferred shutdown stops them.
-				cs.restorePending(s)
-				return fmt.Errorf("no components started successfully: %w", err)
-			}
-			cs.log.Error("failed to start some scheduled components", "err", err)
-		}
-		first = false
 	}
 }
 

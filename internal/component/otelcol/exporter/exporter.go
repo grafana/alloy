@@ -239,15 +239,19 @@ func (e *Exporter) Update(args component.Arguments) error {
 		}
 	}
 
-	updateConsumersFunc := func() {
+	onStarted := func() {
 		// Publish the new metrics together with the switch, so the components that are
 		// still running keep their metrics visible until they are replaced.
 		e.collector.Set(reg)
 		e.consumer.SetConsumers(tracesExporter, metricsExporter, logsExporter)
 	}
+	// Reject data until a later update starts.
+	onFailed := func() {
+		e.consumer.SetConsumers(nil, nil, nil)
+	}
 
 	// Schedule the components to run once our component is running.
-	e.sched.Schedule(e.ctx, updateConsumersFunc, host, components...)
+	e.sched.Schedule(e.ctx, onStarted, onFailed, host, components...)
 	return nil
 }
 
