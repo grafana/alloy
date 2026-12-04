@@ -75,6 +75,7 @@ These rules apply to all tests, whether written by hand or with AI assistance:
 * Put tests in the test file that matches the source file under test. For example, tests for `traces.go` go in `traces_test.go`. Don't create a test file that has no matching source file.
 * Keep tests small, readable, and straight to the point. For example, a bug report may mention a convoluted sequence of steps as a way to reproduce the bug. If there is a way to avoid this convoluted sequence and write a more direct test, do it.
 * Prefer table-driven tests because they are extendable, readable and concise. Before adding a new test function, check whether an existing table can take the new case. Don't copy a test function just to change its inputs.
+* To test a component's configuration in Alloy syntax and in the OTel Engine, use [configtest](../../internal/component/componenttest/configtest/README.md).
 
 ## Benchmarking a pull request
 

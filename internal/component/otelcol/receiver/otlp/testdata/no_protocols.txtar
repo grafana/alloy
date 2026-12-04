@@ -1,0 +1,7 @@
+Upstream requires at least one protocol. Alloy accepts a receiver with none.
+-- alloy --
+output {}
+-- otel --
+protocols: {}
+-- output/error/otel --
+must specify at least one protocol
