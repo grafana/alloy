@@ -174,6 +174,44 @@ func TestExplainPlans_EmitsOnFirstSighting(t *testing.T) {
 	require.Contains(t, payload, `"operation":"Table Scan"`)
 }
 
+func TestExplainPlans_ReadsPlanCacheOnReadOnlyReplica(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	const uncachedHash = "aabbccddeeff0011"
+	hashes := []string{testHash, uncachedHash}
+	c := newExplainPlansForTest(t, db, lokiClient, trackerFor(hashes...))
+
+	query, args, err := buildPlanCacheExplainPlansStatement(hashes, false)
+	require.NoError(t, err)
+	mockSelectQueryStoreStateWithReason(mock, "READ_ONLY", queryStoreReadonlyReasonSecondary)
+	mock.ExpectQuery(query).
+		WithArgs(namedArgs(args)...).
+		RowsWillBeClosed().
+		WillReturnRows(mockExplainPlanRows([]driver.Value{queryHashBytes, simplePlanXML}))
+
+	require.NoError(t, c.collect(context.Background()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+	payloads := map[string]string{}
+	for _, entry := range lokiClient.Received() {
+		for _, hash := range []string{testHash, uncachedHash} {
+			if strings.Contains(entry.Line, `query_hash="`+hash+`"`) {
+				payloads[hash] = decodedExplainPlanPayload(t, entry.Line)
+			}
+		}
+	}
+	require.Contains(t, payloads[testHash], `"processingResult":"success"`)
+	require.Contains(t, payloads[uncachedHash], `"processingResultReason":"no cached plan for this query in the plan cache"`)
+}
+
 func TestExplainPlans_SkipsTrackedHashWithNoPlanYet(t *testing.T) {
 	defer goleak.VerifyNone(t)
 

@@ -178,3 +178,14 @@ func TestConfig_HyperVDefaultsWhenUnset(t *testing.T) {
 	require.Equal(t, collector.ConfigDefaults.HyperV.CollectorsEnabled, cfg.HyperV.CollectorsEnabled)
 	require.Equal(t, collector.ConfigDefaults.HyperV.VirtualHardDisk.RefreshInterval, cfg.HyperV.VirtualHardDisk.RefreshInterval)
 }
+
+func TestConfig_UpdateSettingsAreApplied(t *testing.T) {
+	cfg, err := (&Config{Update: UpdateConfig{Online: true, ScrapeInterval: time.Hour}}).ToWindowsExporterConfig()
+	require.NoError(t, err)
+	require.True(t, cfg.Update.Online)
+	require.Equal(t, time.Hour, cfg.Update.ScrapeInterval)
+
+	cfg, err = (&Config{}).ToWindowsExporterConfig()
+	require.NoError(t, err)
+	require.Equal(t, collector.ConfigDefaults.Update.ScrapeInterval, cfg.Update.ScrapeInterval)
+}
