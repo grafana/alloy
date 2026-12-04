@@ -24,21 +24,23 @@ import (
 )
 
 var profileTypeSampling = &samples.TypeMetadata{
-	PeriodType: "cpu",
-	PeriodUnit: "nanoseconds",
-	SampleType: "samples",
-	SampleUnit: "count",
+	SampleTypes: []samples.SampleType{{
+		Type:   "samples",
+		Unit:   "count",
+		Period: &samples.Period{Type: "cpu", Unit: "nanoseconds", Value: 1e9 / 100},
+	}},
+	AppendValues: samples.AppendFirstContextValue,
 }
 
 var profileTypeOffCPU = &samples.TypeMetadata{
-	SampleType:   "off_cpu",
-	SampleUnit:   "nanoseconds",
+	SampleTypes:  []samples.SampleType{{Type: "off_cpu", Unit: "nanoseconds"}},
 	ReportValues: true,
+	AppendValues: samples.AppendFirstContextValue,
 }
 
 var profileTypeProbe = &samples.TypeMetadata{
-	SampleType: "events",
-	SampleUnit: "count",
+	SampleTypes:  []samples.SampleType{{Type: "events", Unit: "count"}},
+	AppendValues: samples.AppendFirstContextValue,
 }
 
 func singleFrameTrace(ty libpf.FrameType, mappingFile libpf.FrameMappingFile, lineno libpf.AddressOrLineno, funcName, sourceFile string, sourceLine libpf.SourceLineno) libpf.Frames {
@@ -262,10 +264,10 @@ func TestPPROFReporter_SpanAndTraceIDsBecomeSampleLabels(t *testing.T) {
 		AddressOrLineno: 0x2000,
 	})
 
-	spanIDOne := libpf.APMSpanID{1, 2, 3, 4, 5, 6, 7, 8}
-	traceIDOne := libpf.APMTraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
-	spanIDTwo := libpf.APMSpanID{8, 7, 6, 5, 4, 3, 2, 1}
-	traceIDTwo := libpf.APMTraceID{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}
+	spanIDOne := libpf.SpanID{1, 2, 3, 4, 5, 6, 7, 8}
+	traceIDOne := libpf.TraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	spanIDTwo := libpf.SpanID{8, 7, 6, 5, 4, 3, 2, 1}
+	traceIDTwo := libpf.TraceID{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}
 
 	events := samples.SampleToEvents{
 		{Hash: libpf.NewTraceHash(0, 1), SpanID: spanIDOne, TraceID: traceIDOne}: {
@@ -339,7 +341,7 @@ func TestPPROFReporter_UsesProfileType(t *testing.T) {
 		{
 			name: "unknown",
 			profileType: &samples.TypeMetadata{
-				SampleType: "unknown",
+				SampleTypes: []samples.SampleType{{Type: "unknown"}},
 			},
 		},
 	} {
@@ -353,7 +355,7 @@ func TestPPROFReporter_UsesProfileType(t *testing.T) {
 				},
 			})
 
-			if tc.profileType.SampleType == "unknown" {
+			if tc.name == "unknown" {
 				assert.Empty(t, profiles)
 				return
 			}
