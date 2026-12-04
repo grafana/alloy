@@ -203,7 +203,10 @@ func (p *PPROFReporter) createProfile(resourceKey samples.ResourceKey, profileTy
 
 		s := b.NewSample(len(traceInfo.Frames))
 		comm := sampleKey.Comm.String()
-		sampleLabels := map[string][]string{}
+		sampleLabels := make(map[string][]string, len(traceInfo.Labels))
+		for k, v := range traceInfo.Labels {
+			sampleLabels[k.String()] = []string{v.String()}
+		}
 		if comm != "" && p.cfg.CommMode.Label() {
 			sampleLabels["comm"] = []string{comm}
 		}

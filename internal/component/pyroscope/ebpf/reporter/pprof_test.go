@@ -307,6 +307,66 @@ func TestPPROFReporter_SpanAndTraceIDsBecomeSampleLabels(t *testing.T) {
 	}, got)
 }
 
+func TestPPROFReporter_CustomLabelsBecomeSampleLabels(t *testing.T) {
+	spanID := libpf.SpanID{1, 2, 3, 4, 5, 6, 7, 8}
+
+	for _, tc := range []struct {
+		name     string
+		key      samples.SampleKey
+		labels   map[libpf.String]libpf.String
+		expected map[string][]string
+	}{
+		{
+			name: "custom labels",
+			labels: map[libpf.String]libpf.String{
+				libpf.Intern("endpoint"): libpf.Intern("/checkout"),
+				libpf.Intern("tenant"):   libpf.Intern("239"),
+			},
+			expected: map[string][]string{
+				"endpoint": {"/checkout"},
+				"tenant":   {"239"},
+			},
+		},
+		{
+			name: "span id of the sample overrides custom label",
+			key:  samples.SampleKey{SpanID: spanID},
+			labels: map[libpf.String]libpf.String{
+				libpf.Intern("span_id"):  libpf.Intern("custom"),
+				libpf.Intern("endpoint"): libpf.Intern("/checkout"),
+			},
+			expected: map[string][]string{
+				"span_id":  {hex.EncodeToString(spanID[:])},
+				"endpoint": {"/checkout"},
+			},
+		},
+		{
+			name: "no labels",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := newReporter()
+			profiles := rep.createProfile(
+				samples.ResourceKey{PID: 123},
+				profileTypeSampling,
+				samples.SampleToEvents{
+					tc.key: {
+						Frames: singleFrameTrace(libpf.PythonFrame, libpf.FrameMappingFile{}, 0x30,
+							"myfunc", "/bin/bar", 1234),
+						Timestamps: []uint64{42},
+						Labels:     tc.labels,
+					},
+				},
+			)
+			require.Len(t, profiles, 1)
+
+			p, err := profile.Parse(bytes.NewReader(profiles[0].Raw))
+			require.NoError(t, err)
+			require.Len(t, p.Sample, 1)
+			assert.Equal(t, tc.expected, p.Sample[0].Label)
+		})
+	}
+}
+
 func TestPPROFReporter_UsesProfileType(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
