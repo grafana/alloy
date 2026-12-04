@@ -49,32 +49,35 @@ type Scheduler struct {
 	// Schedule doesn't wait for Run.
 	wake chan struct{}
 
-	// onPause is called when scheduler is making changes to running components.
-	onPause func()
+	// onPause is called before the scheduler stops running components. It must
+	// not return until data already handed to the components has been processed, unless
+	// ctx is done.
+	onPause func(ctx context.Context)
 	// onResume is called when scheduler is done making changes to running components.
 	onResume func()
 }
 
 // scheduled is a set of components given to Schedule.
 type scheduled struct {
-	ctx             context.Context
-	updateConsumers func()
-	host            otelcomponent.Host
-	components      []otelcomponent.Component
+	ctx        context.Context
+	onStarted  func()
+	onFailed   func()
+	host       otelcomponent.Host
+	components []otelcomponent.Component
 }
 
 // New creates a new unstarted Scheduler. Call Run to start it, and call
 // Schedule to schedule components to run.
 func New(l *slog.Logger) *Scheduler {
-	return NewWithPauseCallbacks(l, func() {}, func() {})
+	return NewWithPauseCallbacks(l, func(context.Context) {}, func() {})
 }
 
 // NewWithPauseCallbacks is like New, but allows to specify onPause() and onResume() callbacks.
 // The callbacks are a useful way of pausing and resuming the ingestion of data by the components:
-// * onPause() is called before the scheduler stops the components.
+// * onPause() is called before the scheduler stops the components, including on shutdown.
 // * onResume() is called after the scheduler starts the components.
 // The callbacks are used by the Run() function.
-func NewWithPauseCallbacks(l *slog.Logger, onPause func(), onResume func()) *Scheduler {
+func NewWithPauseCallbacks(l *slog.Logger, onPause func(context.Context), onResume func()) *Scheduler {
 	return &Scheduler{
 		log:      l,
 		wake:     make(chan struct{}, 1),
@@ -89,15 +92,17 @@ func NewWithPauseCallbacks(l *slog.Logger, onPause func(), onResume func()) *Sch
 // Schedule() completely overrides the set of previously running components.
 // Components which have been removed since the last call to Schedule will be stopped.
 //
-// updateConsumers is called after the components are paused and before starting the new components.
-// It is expected that this function will set the new set of consumers to the wrapping consumer that's assigned to the Alloy component.
+// onStarted is called once all the new components have started, before any data reaches them.
+// It is expected to point the wrapping consumer of the Alloy component at the new components.
+// onFailed is called instead if a component failed to start. All the new components are then
+// stopped, and it is expected to make the wrapping consumer reject data until a later Schedule succeeds.
 //
 // Schedule doesn't wait for Run to switch to the new components. If it is
 // called again before Run takes them, only the latest set is started.
-func (cs *Scheduler) Schedule(ctx context.Context, updateConsumers func(), h otelcomponent.Host, cc ...otelcomponent.Component) {
+func (cs *Scheduler) Schedule(ctx context.Context, onStarted func(), onFailed func(), h otelcomponent.Host, cc ...otelcomponent.Component) {
 	cs.pendingMut.Lock()
 	replaced := cs.pending
-	cs.pending = &scheduled{ctx: ctx, updateConsumers: updateConsumers, host: h, components: cc}
+	cs.pending = &scheduled{ctx: ctx, onStarted: onStarted, onFailed: onFailed, host: h, components: cc}
 	cs.pendingMut.Unlock()
 
 	// Wake up Run. If a signal is already waiting, Run will take the latest
@@ -126,14 +131,21 @@ func (cs *Scheduler) takePending() *scheduled {
 	return s
 }
 
-// restorePending gives s back to the next Run, unless Schedule has given newer
-// components.
+// restorePending puts s back as the pending components, so the deferred shutdown of Run
+// stops them. If Schedule has given newer components, it shuts the components of s down.
 func (cs *Scheduler) restorePending(s *scheduled) {
 	cs.pendingMut.Lock()
 	defer cs.pendingMut.Unlock()
 	if cs.pending == nil {
 		cs.pending = s
+		return
 	}
+
+	// Schedule gave newer components, so nothing will start s.
+	// OpenTelemetry requires Shutdown to be safe without Start, and the
+	// components may hold resources from their factory. Shut them down in
+	// the background, so that Run never waits for them.
+	go stopComponents(context.Background(), cs.log, s.components...)
 }
 
 // Run starts the Scheduler and stops the components when the context is cancelled.
@@ -143,16 +155,25 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 
 	// Make sure we terminate all of our running components on shutdown.
 	defer func() {
+		// Pause so no data reaches the components while they stop, which can lose
+		// data or panic. The consumer is left paused, since resuming would send
+		// blocked callers into the stopped components. Run's ctx can already be done, so
+		// the wait for calls in flight is bounded by a new one.
+		pauseCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		cs.onPause(pauseCtx)
 		stopComponents(context.Background(), cs.log, running...)
-		// this Resume call should not be needed but is added for robustness to ensure that
-		// it does not ever exit in "paused" state.
-		cs.onResume()
+
+		// Run is called only once, so nothing will start the pending components. Take
+		// them after stopping the running ones, so a Schedule while those stop is shut
+		// down too.
+		if s := cs.takePending(); s != nil {
+			stopComponents(context.Background(), cs.log, s.components...)
+		}
 	}()
 
-	first := true
 	for {
 		if ctx.Err() != nil {
-			// Leave any pending components for the next Run.
 			return nil
 		}
 
@@ -173,8 +194,8 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 		//
 		// 1. Pause consumers
 		// 2. Stop the old components
-		// 3. Change the consumers
-		// 4. Start the new components
+		// 3. Start the new components
+		// 4. Change the consumers
 		// 5. Start the consumer
 		//
 		// There could be race conditions if the order above is not followed.
@@ -182,37 +203,74 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 		// that ctx is canceled.
 
 		// 1. Pause consumers
-		// This prevents them from accepting new data while we're shutting them down.
-		cs.onPause()
+		// This prevents them from accepting new data and waits for the data they
+		// already accepted, so nothing reaches the components while we shut them down.
+		cs.pause(ctx)
+		if ctx.Err() != nil {
+			// Shutting down before the calls in flight returned. The deferred shutdown
+			// stops the running components and the pending ones.
+			cs.restorePending(s)
+			continue
+		}
 
 		// 2. Stop the old components
 		stopComponents(s.ctx, cs.log, running...)
+		running = nil
 
-		// 3. Change the consumers
-		// This can only be done after stopping the previous components and before starting the new ones.
-		s.updateConsumers()
-
-		// 4. Start the new components
+		// 3. Start the new components
 		cs.log.Debug("scheduling otelcol components", "count", len(s.components))
-		var err error
-		running, err = startComponents(s.ctx, cs.log, cs, s.host, s.components...)
-		//TODO: What if the trace component failed but the metrics one didn't? Should we resume all consumers?
+		started, err := startComponents(s.ctx, cs.log, cs, s.host, s.components...)
+
+		// 4. Change the consumers
+		// The consumers are paused, so nothing reaches the new components before step 5.
+		if err != nil {
+			// The new components are used fully or not at all. Shutdown is safe on the ones
+			// that did not start. Run is called only once, so it keeps running: health reports
+			// the failure and a later Schedule tries again.
+			cs.log.Error("failed to start scheduled components", "err", err)
+			stopComponents(s.ctx, cs.log, s.components...)
+			s.onFailed()
+		} else {
+			running = started
+			s.onStarted()
+		}
 
 		// 5. Start the consumer
-		// The new components will now start accepting telemetry data.
 		cs.onResume()
-
-		if err != nil {
-			if first && len(running) == 0 {
-				// Keep the components, so that the next Run tries to start them
-				// again.
-				cs.restorePending(s)
-				return fmt.Errorf("no components started successfully: %w", err)
-			}
-			cs.log.Error("failed to start some scheduled components", "err", err)
-		}
-		first = false
 	}
+}
+
+// pause calls onPause and reports the component as unhealthy while it takes too long.
+// The next successful start of components reports it as healthy again.
+func (cs *Scheduler) pause(ctx context.Context) {
+	var (
+		done   = make(chan struct{})
+		exited = make(chan struct{})
+	)
+
+	go func() {
+		defer close(exited)
+
+		const slowPauseThreshold = 30 * time.Second
+		timer := time.NewTimer(slowPauseThreshold)
+		defer timer.Stop()
+
+		select {
+		case <-timer.C:
+			cs.setHealth(component.Health{
+				Health:     component.HealthTypeUnhealthy,
+				Message:    "config update pending: waiting for calls in flight to return",
+				UpdateTime: time.Now(),
+			})
+		case <-done:
+		}
+	}()
+
+	cs.onPause(ctx)
+	close(done)
+
+	// Wait, so a late unhealthy status can not replace the one set by the next start.
+	<-exited
 }
 
 // CurrentHealth implements component.HealthComponent. The component is
