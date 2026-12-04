@@ -126,6 +126,9 @@ func (p *PPROFReporter) ReportTraceEvent(trace *libpf.Trace, meta *samples.Trace
 	return nil
 }
 
+// SetSnapshotSource is a no-op: probe snapshots (e.g. live heap) are not exported by this reporter.
+func (p *PPROFReporter) SetSnapshotSource(samples.SnapshotSource) {}
+
 func (p *PPROFReporter) Start(ctx context.Context) error {
 	ctx, cancelReporting := context.WithCancel(ctx)
 	p.cancelReporting = cancelReporting
