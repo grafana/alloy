@@ -1462,7 +1462,7 @@ func Test_databaseInstanceBlocks(t *testing.T) {
 		`
 		var args Arguments
 		err := syntax.Unmarshal([]byte(cfg), &args)
-		require.ErrorContains(t, err, "resolve to the same server")
+		require.EqualError(t, err, `database_instance blocks "orders" and "orders_replica" resolve to the same server`)
 	})
 
 	t.Run("targets is not a valid attribute of database_instance blocks", func(t *testing.T) {
@@ -2870,4 +2870,42 @@ func TestValidate_IncludeAndExcludeDatabasesAndUsers(t *testing.T) {
 		require.Equal(t, []string{"app_db"}, args.IncludeDatabases)
 		require.Equal(t, []string{"app_user"}, args.IncludeUsers)
 	})
+}
+
+func TestValidate_DSNParseErrorOmitsCredentials(t *testing.T) {
+	tests := []struct {
+		name    string
+		dsn     string
+		secrets []string
+	}{
+		{
+			// The URL parser reads ":s3" as an invalid port, which it quotes
+			// together with the whole DSN.
+			name:    "unescaped slash in the password",
+			dsn:     "postgres://app:s3/cr3t@db.example.com/orders",
+			secrets: []string{"s3/cr3t", ":s3", "cr3t"},
+		},
+		{
+			name:    "encoded space in the password",
+			dsn:     "postgres://app:s3%20cr3t@db.example.com/orders",
+			secrets: []string{"s3 cr3t", "s3%20cr3t", "cr3t"},
+		},
+	}
+
+	for _, tc := range tests {
+		forms := map[string]Arguments{
+			"data_source_name":        {DataSourceName: alloytypes.Secret(tc.dsn)},
+			"database_instance block": {Databases: []DatabaseArguments{{Name: "orders", DataSourceName: alloytypes.Secret(tc.dsn)}}},
+		}
+		for form, args := range forms {
+			t.Run(tc.name+"/"+form, func(t *testing.T) {
+				err := args.Validate()
+				require.ErrorContains(t, err, "cannot parse DSN")
+				require.NotContains(t, err.Error(), tc.dsn)
+				for _, secret := range tc.secrets {
+					require.NotContains(t, err.Error(), secret)
+				}
+			})
+		}
+	}
 }
