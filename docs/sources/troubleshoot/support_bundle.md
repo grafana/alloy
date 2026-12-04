@@ -53,5 +53,5 @@ Refer to the [profile][profile] documentation for more details on how to use thi
 [profile]: ../profile/
 [components]: ../../get-started/components/
 [alloy-repo]: https://github.com/grafana/alloy/issues/
-[backward-compatibility]: ../../introduction/backward-compatibility/
+[backward-compatibility]: ../../reference/release-information/backward-compatibility/
 [remotecfg]: ../../reference/config-blocks/remotecfg/
