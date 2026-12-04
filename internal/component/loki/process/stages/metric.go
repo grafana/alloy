@@ -155,7 +155,7 @@ func (m *metricStage) processEntry(e Entry) {
 }
 
 // stop implements stopper.
-func (m *metricStage) stop() {
+func (m *metricStage) stop(_ context.Context) {
 	for _, cfgCollector := range m.metrics {
 		switch vec := cfgCollector.collector.(type) {
 		case *metric.Counters:

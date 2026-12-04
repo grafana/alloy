@@ -48,7 +48,7 @@ func TestSamplingStage(t *testing.T) {
 
 	p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, cfg, next)
 	require.NoError(t, err)
-	defer p.stop()
+	defer p.stop(t.Context())
 
 	require.NoError(t, p.process(context.Background(), newEntries()))
 	assertSampleSize(t, len(collected))
