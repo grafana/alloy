@@ -1,0 +1,34 @@
+{{- if .Values.capture.enabled }}
+{{- /*
+The session file: what the taps read, from a ConfigMap they mount (optional) at
+/etc/tap. It belongs to the release, not to the session's Job. Changing it needs
+the permissions to change the release, which are the ones that change the
+collector's own configuration, because it says whether the taps send a copy of
+the traces, and what they record.
+
+It only names one of the destinations that the collector's configuration
+defines (`destinations` of the tap extension). It can't say where to send.
+
+A change reaches the taps in about a minute. They don't restart.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "alloy.fullname" . }}-capture-tap
+  namespace: {{ include "alloy.namespace" . }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: capture
+data:
+  session.yaml: |
+    {{- if .Values.capture.session.enabled }}
+    sessions:
+      - destination: {{ required "capture.session.destination is required when capture.session.enabled is true" .Values.capture.session.destination }}
+        {{- with .Values.capture.session.processors }}
+        processors:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+    {{- else }}
+    sessions: []
+    {{- end }}
+{{- end }}

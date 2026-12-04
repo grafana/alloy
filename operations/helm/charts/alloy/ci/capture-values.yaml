@@ -1,0 +1,26 @@
+# Test rendering of the on-demand telemetry capture template, Service, Role,
+# session file, access control and network policy, with a session that records a
+# part of the traces.
+capture:
+  enabled: true
+  deadlineSeconds: 10800
+  # Helm can't read a generated token back when it renders without a cluster, as
+  # these tests do, and it would change on every run.
+  security:
+    existingSecret: capture-auth
+  networkPolicy:
+    enabled: true
+    collectorSelector:
+      app: alloy-otel
+  session:
+    enabled: true
+    destination: capture
+    processors:
+      filter:
+        traces:
+          span: ['resource.attributes["service.name"] == "healthcheck"']
+      probabilistic_sampler:
+        sampling_percentage: 10
+  admission:
+    enabled: true
+    allowedGroups: ["system:masters", "alloy-admins"]

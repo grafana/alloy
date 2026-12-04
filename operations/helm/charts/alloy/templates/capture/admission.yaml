@@ -1,0 +1,49 @@
+{{- if and .Values.capture.enabled .Values.capture.admission.enabled }}
+{{- /*
+Only the listed groups may create, change or delete the session file, the
+ConfigMap `<release>-capture-tap`. List the groups that may change the
+collector's own configuration, so that starting a session needs the same
+permissions. RBAC alone can't say that: a rule that allows ConfigMaps allows
+every ConfigMap of the namespace. Include whatever changes the release, such as
+the service account of Flux or of your CI.
+
+Needs Kubernetes 1.30 or later (ValidatingAdmissionPolicy is GA).
+*/ -}}
+{{- $groups := required "capture.admission.allowedGroups is required when capture.admission.enabled is true" .Values.capture.admission.allowedGroups }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "alloy.fullname" . }}-capture-session-file
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: capture
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["configmaps"]
+  matchConditions:
+    - name: session-file
+      expression: {{ printf "request.name == '%s-capture-tap'" (include "alloy.fullname" .) | quote }}
+  validations:
+    - expression: {{ printf "request.userInfo.groups.exists(g, g in %s)" (toJson $groups) | quote }}
+      messageExpression: {{ printf "'the session file %s-capture-tap can only be changed by members of: %s'" (include "alloy.fullname" .) (join ", " $groups) | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "alloy.fullname" . }}-capture-session-file
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: capture
+spec:
+  policyName: {{ include "alloy.fullname" . }}-capture-session-file
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ include "alloy.namespace" . }}
+{{- end }}

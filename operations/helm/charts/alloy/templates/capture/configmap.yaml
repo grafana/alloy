@@ -1,0 +1,49 @@
+{{- if .Values.capture.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "alloy.fullname" . }}-capture
+  namespace: {{ include "alloy.namespace" . }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: capture
+data:
+  # The gateway's configuration, a template: the image fills in the token.
+  gateway.conf.template: |
+    {{- .Files.Get "files/capture/gateway.conf.template" | nindent 4 }}
+  init.sql: |
+    {{- include "alloy.capture.duckdbSettings" . | nindent 4 }}
+    {{- include "alloy.capture.initSql" . | nindent 4 }}
+  # What the export container runs: the same read-only lake and views as
+  # Grafana's data source, with its settings.
+  export.sql: |
+    {{- include "alloy.capture.exportSettings" . | nindent 4 }}
+    {{- include "alloy.capture.grafanaInitSql" . | nindent 4 }}
+  # Grafana's DuckDB data source. It runs its own DuckDB over the same lake.
+  grafana-datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Capture
+        uid: capture
+        type: motherduck-duckdb-datasource
+        access: proxy
+        isDefault: true
+        editable: false
+        jsonData:
+          path: ""
+          initSql: {{ printf "%s\n%s" (include "alloy.capture.grafanaSettings" .) (include "alloy.capture.grafanaInitSql" .) | toJson }}
+  grafana-dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: capture
+        folder: Telemetry capture
+        type: file
+        disableDeletion: true
+        allowUiUpdates: true
+        options:
+          path: /var/lib/grafana/dashboards/capture
+  overview.json: |
+    {{- .Files.Get "files/capture/overview-dashboard.json" | nindent 4 }}
+  trace.json: |
+    {{- .Files.Get "files/capture/trace-dashboard.json" | nindent 4 }}
+{{- end }}

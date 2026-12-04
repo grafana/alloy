@@ -607,6 +607,176 @@ ingress:
   #    hosts:
   #      - chart-example.local
 
+capture:
+  # -- Install the on-demand telemetry capture template, its Service, the
+  # session file and the permissions to use them. Nothing runs until you start
+  # a session with `kubectl create job my-session --from=cronjob/<release>-capture`.
+  # A session is a pod with DuckDB (which receives what the taps send), Grafana,
+  # and a small container that starts DuckDB's receiver.
+  # To be tapped, an Alloy running the OTel engine (`alloy otel`) lists the `tap`
+  # extension, with `session: /etc/tap/session.yaml` and a destination (`destinations`)
+  # that sends to this release's `<release>-capture` Service, and mounts the
+  # session file, the ConfigMap `<release>-capture-tap`, (optional) at `/etc/tap`.
+  # See the documentation.
+  # A session stores a copy of the telemetry it receives, which may contain
+  # personal data or secrets. It has no authentication of its own, so reach it
+  # only with `kubectl port-forward svc/<release>-capture 3000:3000 8000:8000 8765:8765`.
+  enabled: false
+  # -- How long a session may run before it stops by itself, in seconds. Delete
+  # the Job to stop one sooner. The session holds a copy of your telemetry, so
+  # the default is 8 hours.
+  deadlineSeconds: 28800
+  security:
+    # -- The name of a Secret you manage, with the access token of the session in
+    # its `token` key (letters, digits and `-._~+` only). Empty makes the chart
+    # create `<release>-capture-auth` with a random token, kept across upgrades.
+    # Use it when you render the chart without a cluster (`helm template`, Argo
+    # CD), where the chart can't read the token back, and with an external
+    # secret manager. Whoever can read this Secret can read the spans of a
+    # session: the gateway accepts it as a bearer token, or as the password of
+    # the user `capture`.
+    existingSecret: ""
+  gateway:
+    # -- The image of the gateway, the only container of a session that listens
+    # on the pod's address. It must be an nginx image that fills in the templates
+    # of `/etc/nginx/templates` from the environment (the official ones do).
+    image: nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
+    # -- Resources of the `gateway` container of a session.
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 256Mi
+        ephemeral-storage: 128Mi
+  networkPolicy:
+    # -- Create a NetworkPolicy that only lets the pods that match
+    # `collectorSelector` reach the session's OTLP port. Everything else on the
+    # pod's address is closed, including the gateway's other ports. `kubectl
+    # port-forward` isn't affected. It only has an effect if the cluster's
+    # network plugin enforces NetworkPolicy.
+    enabled: false
+    # -- Labels of the pods that run the `tap` extension, in the namespace of
+    # the release. Required when `enabled` is true.
+    collectorSelector: {}
+  session:
+    # -- Start recording. The session file, the ConfigMap `<release>-capture-tap`,
+    # belongs to this release: changing it needs the permissions to change the
+    # release, as for the collector's configuration, and the Job can't change it.
+    # Set it once the session's pod runs (`kubectl wait --for=condition=Ready pod
+    # --selector job-name=my-session`); a tap that starts earlier queues and retries.
+    enabled: false
+    # -- The name of one of the destinations in the `tap` extension's
+    # `destinations`, in the collector's configuration. The file can't say where
+    # to send, only which destination.
+    destination: capture
+    # -- What every tap does with its copy before it sends it, with the settings
+    # of the collector's own processors (`filter` and `probabilistic_sampler`).
+    # The default records 0.001 percent of the traces, to show a little in DuckDB
+    # without sending much. Set `{}` to record everything. For example:
+    #
+    #   processors:
+    #     filter:
+    #       traces:
+    #         span: ['resource.attributes["service.name"] == "healthcheck"']
+    #     probabilistic_sampler:
+    #       sampling_percentage: 10
+    processors:
+      probabilistic_sampler:
+        sampling_percentage: 0.001
+  admission:
+    # -- Create a ValidatingAdmissionPolicy that only lets `allowedGroups` change
+    # the session file. Needs Kubernetes 1.30 or later.
+    enabled: false
+    # -- The groups that may change the session file. Use those that may change
+    # the collector's own configuration, and whatever applies the release (the
+    # service account of Flux or of your CI).
+    allowedGroups: []
+  ingestBuffer:
+    # -- Where the lake lives when `persistence` is off. `Memory` (the default)
+    # writes nothing to a disk: the lake is in memory, counts against the memory
+    # limit of `capture.duckdb`, and is gone with the pod. Empty uses the disk of
+    # the node.
+    medium: Memory
+    # -- Size of the lake. In memory, or on the node's disk, the limit of the
+    # volume. With `persistence.enabled`, the size of the volume that the
+    # session requests.
+    size: 1Gi
+    persistence:
+      # -- Keep the lake on a volume that Kubernetes creates for the session pod
+      # (a generic ephemeral volume), instead of an emptyDir. The volume is a
+      # PersistentVolumeClaim named `<pod>-data` that belongs to the pod, so it
+      # is deleted with the session, as the emptyDir is. To keep a recording,
+      # remove the owner of the claim while the session runs (see the
+      # documentation). Needs block storage that one node mounts
+      # (ReadWriteOnce): SQLite, which holds the catalog, doesn't work on
+      # NFS-like storage.
+      enabled: false
+      # -- StorageClass of the volume. Empty is the default class of the cluster.
+      storageClass: ""
+      # -- Access modes of the volume.
+      accessModes:
+        - ReadWriteOnce
+  queryBuffer:
+    # -- Disk DuckDB may use to spill big queries.
+    size: 1Gi
+  duckdb:
+    # -- Resources of the `duckdb` container of a session, which receives what
+    # the taps send and answers SQL. A trace of several hundred megabytes needs
+    # a bigger memory limit: as a rule of thumb, about twice `memoryLimit`.
+    # With the lake in memory (`ingestBuffer.medium`), the limit must also hold
+    # the lake, up to `ingestBuffer.size`: the default is `memoryLimit` plus
+    # 1Gi of lake, with some room.
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        memory: 3Gi
+        ephemeral-storage: 2Gi
+    # -- The `memory_limit` of DuckDB in that container, such as `1GB`. Keep it
+    # below the container's memory limit, with room for the OTLP receiver.
+    memoryLimit: 1GB
+    # -- Lock down the DuckDB that the MCP server and the OTLP receiver share,
+    # once it has started: SQL can only read and write the lake and the spill
+    # directory, not other files, not new extensions, and the settings can't
+    # change. Turn it off if you need DuckDB to read other files in the session.
+    lockdown: true
+  grafana:
+    # -- Resources of the `grafana` container of a session.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 1536Mi
+        ephemeral-storage: 1Gi
+    # -- The `memory_limit` of the DuckDB inside Grafana's data source, which
+    # runs the queries of the dashboards.
+    memoryLimit: 600MB
+  export:
+    # -- Resources of the `export` container of a session, which downloads a
+    # trace as OTLP/JSON.
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 768Mi
+        ephemeral-storage: 512Mi
+    # -- The `memory_limit` of the DuckDB in that container.
+    memoryLimit: 600MB
+  start:
+    # -- Resources of the `start` container of a session, which starts DuckDB's
+    # receiver.
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
+        ephemeral-storage: 64Mi
+
 # -- Extra k8s manifests to deploy
 extraObjects: []
 # - apiVersion: v1

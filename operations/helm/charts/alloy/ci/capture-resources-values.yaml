@@ -1,0 +1,27 @@
+# Test rendering of the resources and memory limits of a capture session when
+# they are set, for traces of several hundred megabytes.
+capture:
+  security:
+    existingSecret: capture-auth
+  enabled: true
+  duckdb:
+    resources:
+      requests:
+        cpu: 200m
+        memory: 1Gi
+      limits:
+        memory: 4Gi
+    memoryLimit: 3GB
+  grafana:
+    resources:
+      requests:
+        cpu: 200m
+        memory: 1Gi
+      limits:
+        memory: 3Gi
+    memoryLimit: 2GB
+  export:
+    resources:
+      limits:
+        memory: 2Gi
+    memoryLimit: 1GB
