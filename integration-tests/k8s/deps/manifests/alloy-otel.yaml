@@ -2,8 +2,8 @@
 # Alloy running the OTel engine (`alloy otel`). An alloyengine extension in the
 # collector config runs the inner Alloy config mounted as config.alloy, if any.
 # __ALLOY_OTEL_COMMAND__ is `alloy otel` or the image's /bin/otelcol wrapper,
-# and __ALLOY_IMAGE__ is the image under test. The AlloyOtel dependency
-# substitutes both at install time.
+# __ALLOY_IMAGE__ is the image under test, and __ALLOY_OTEL_REPLICAS__ is the
+# number of pods. The AlloyOtel dependency substitutes them at install time.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -11,7 +11,7 @@ metadata:
   labels:
     app: alloy-otel
 spec:
-  replicas: 1
+  replicas: __ALLOY_OTEL_REPLICAS__
   selector:
     matchLabels:
       app: alloy-otel
@@ -27,6 +27,8 @@ spec:
           command: __ALLOY_OTEL_COMMAND__
           args:
             - --config=/etc/alloy/collector.yaml
+          env:
+            # __ALLOY_OTEL_CAPTURE_ENV__
           ports:
             - name: health
               containerPort: 13133
@@ -42,10 +44,12 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/alloy
+            # __ALLOY_OTEL_CAPTURE_MOUNTS__
       volumes:
         - name: config
           configMap:
             name: alloy-otel-config
+        # __ALLOY_OTEL_CAPTURE_VOLUMES__
 ---
 # Lets in-cluster senders such as otel-gen reach an OTLP HTTP receiver that the
 # config under test listens on at 0.0.0.0:4318.

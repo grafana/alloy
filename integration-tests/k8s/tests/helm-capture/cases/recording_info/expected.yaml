@@ -1,0 +1,5 @@
+- has_traces: true
+  spans_cover_traces: true
+  times_in_order: true
+  has_root_services: true
+  collectors_reported: true

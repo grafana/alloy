@@ -1,0 +1,35 @@
+controller:
+  type: deployment
+  replicas: 1
+capture:
+  enabled: true
+  # The lake is on a volume that Kubernetes creates for the session, so the test
+  # can check that it goes with the session, and that it can be kept.
+  ingestBuffer:
+    persistence:
+      enabled: true
+  # The session file belongs to the release, so the session is on from the
+  # start. The taps queue and retry until the session's pod listens, as the docs
+  # tell a user they may, so a test that starts the Job later also checks that.
+  session:
+    enabled: true
+    destination: capture
+    # A filter that matches nothing the baseline sends, and a sampler that keeps
+    # everything, so the processors run and are counted, and every span still arrives.
+    processors:
+      filter:
+        traces:
+          span: ['resource.attributes["service.name"] == "healthcheck"']
+      probabilistic_sampler:
+        sampling_percentage: 100
+        hash_seed: 22
+  # Not the defaults, so that the test can check that the values reach both the
+  # container and DuckDB's own memory limit.
+  duckdb:
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        memory: 1792Mi
+    memoryLimit: 1200MB

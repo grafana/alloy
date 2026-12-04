@@ -1,0 +1,4 @@
+- processor: filter/0
+  counted: true
+- processor: probabilistic_sampler/1
+  counted: true
