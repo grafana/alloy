@@ -283,6 +283,87 @@ func applyExporterExclusions(exporterArgs exporter_postgres.Arguments, excludeDa
 	return exporterArgs
 }
 
+// exporterCollectorFilters holds the filters passed to the embedded exporter's
+// collectors. A config is nil when its collector isn't enabled, because the
+// exporter validates every config it's given, even for collectors that don't run.
+type exporterCollectorFilters struct {
+	statStatements *pg_collector.StatStatementsConfig
+	statDatabase   *pg_collector.StatDatabaseConfig
+	locks          *pg_collector.LocksConfig
+}
+
+// buildExporterCollectorFilters builds the embedded exporter's collector filters
+// from exporterArgs, as returned by applyExporterExclusions. stat_database and
+// locks only use the top-level database filters, the same ones the component's
+// own collectors use.
+//
+// The exporter rejects a name that is both included and excluded, so excluded
+// users are removed from the stat_statements include list: the current user is
+// only known at connect time, so Validate can't reject it.
+func buildExporterCollectorFilters(args Arguments, exporterArgs exporter_postgres.Arguments) (exporterCollectorFilters, error) {
+	includeDatabases := database_observability.MergeExclusions(args.IncludeDatabases)
+	excludeDatabases := database_observability.MergeExclusions(
+		collector.AlwaysExcludedDatabases(),
+		database_observability.EffectiveExclusions(defaultExcludedDatabases(), args.ExcludeDatabases, args.IncludeDatabases, false),
+	)
+
+	var filters exporterCollectorFilters
+	if flags := exporterArgs.StatStatementFlags; flags != nil && slices.Contains(exporterArgs.EnabledCollectors, "stat_statements") {
+		includeUsers := database_observability.MergeExclusions(args.IncludeUsers)
+		var removedUsers []string
+		includeUsers = slices.DeleteFunc(includeUsers, func(user string) bool {
+			if slices.Contains(flags.ExcludeUsers, user) {
+				removedUsers = append(removedUsers, user)
+				return true
+			}
+			return false
+		})
+		if len(removedUsers) > 0 && len(includeUsers) == 0 {
+			return exporterCollectorFilters{}, fmt.Errorf(
+				"include_users only lists users that the embedded exporter's stat_statements collector excludes (%s), so it would report every user; set exclude_current_user = false to monitor the user Alloy connects as",
+				strings.Join(removedUsers, ", "),
+			)
+		}
+
+		filters.statStatements = &pg_collector.StatStatementsConfig{
+			IncludeQuery:     flags.IncludeQuery,
+			QueryLength:      flags.QueryLength,
+			Limit:            flags.Limit,
+			IncludeDatabases: includeDatabases,
+			ExcludeDatabases: flags.ExcludeDatabases,
+			IncludeUsers:     includeUsers,
+			ExcludeUsers:     flags.ExcludeUsers,
+		}
+	}
+	if slices.Contains(exporterArgs.EnabledCollectors, "stat_database") {
+		filters.statDatabase = &pg_collector.StatDatabaseConfig{
+			IncludeDatabases: includeDatabases,
+			ExcludeDatabases: excludeDatabases,
+		}
+	}
+	if slices.Contains(exporterArgs.EnabledCollectors, "locks") {
+		filters.locks = &pg_collector.LocksConfig{
+			IncludeDatabases: includeDatabases,
+			ExcludeDatabases: excludeDatabases,
+		}
+	}
+	return filters, nil
+}
+
+func (f exporterCollectorFilters) options() []pg_collector.Option {
+	var opts []pg_collector.Option
+	if f.statStatements != nil {
+		opts = append(opts, pg_collector.WithStatStatementsConfig(*f.statStatements))
+	}
+	if f.statDatabase != nil {
+		opts = append(opts, pg_collector.WithStatDatabaseConfig(*f.statDatabase))
+	}
+	if f.locks != nil {
+		opts = append(opts, pg_collector.WithLocksConfig(*f.locks))
+	}
+	return opts
+}
+
 func defaultExcludedDatabases() []string {
 	return []string{
 		"alloydbadmin",
@@ -291,6 +372,8 @@ func defaultExcludedDatabases() []string {
 		"azure_sys",
 		"cloudsqladmin",
 		"rdsadmin",
+		"template0",
+		"template1",
 	}
 }
 
@@ -319,6 +402,17 @@ func (a *Arguments) Validate() error {
 	}
 	if err := database_observability.ValidateInclusions(a.IncludeUsers, nil, a.ExcludeUsers, defaultExcludedUsers(), "include_users", "exclude_users", false); err != nil {
 		return err
+	}
+	// The embedded exporter's stat_statements collector gets the top-level include
+	// lists, and the exporter rejects a name that it's also told to exclude.
+	if a.PrometheusExporter != nil && a.PrometheusExporter.StatStatementFlags != nil {
+		nested := a.PrometheusExporter.StatStatementFlags
+		if err := database_observability.ValidateInclusions(a.IncludeDatabases, nil, nested.ExcludeDatabases, nil, "include_databases", "prometheus_exporter > stat_statements > exclude_databases", false); err != nil {
+			return err
+		}
+		if err := database_observability.ValidateInclusions(a.IncludeUsers, nil, nested.ExcludeUsers, nil, "include_users", "prometheus_exporter > stat_statements > exclude_users", false); err != nil {
+			return err
+		}
 	}
 
 	if len(a.Databases) == 0 {
@@ -777,6 +871,10 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 	if len(inst.cfg.targets) == 0 {
 		exporterArgs := resolveExporterArgs(c.args.PrometheusExporter)
 		exporterArgs = applyExporterExclusions(exporterArgs, c.args.ExcludeDatabases, c.args.IncludeDatabases, c.args.ExcludeUsers, c.args.IncludeUsers, currentUser)
+		collectorFilters, err := buildExporterCollectorFilters(c.args, exporterArgs)
+		if err != nil {
+			return err
+		}
 		dsn := string(inst.cfg.dsn)
 
 		e := pg_exporter.NewExporter(
@@ -796,16 +894,7 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 		inst.exporterCollectors = append(inst.exporterCollectors, e)
 
 		if !exporterArgs.DisableDefaultMetrics {
-			collectorOpts := []pg_collector.Option{pg_collector.WithCollectionTimeout("10s")}
-			if exporterArgs.StatStatementFlags != nil {
-				collectorOpts = append(collectorOpts, pg_collector.WithStatStatementsConfig(pg_collector.StatStatementsConfig{
-					IncludeQuery:     exporterArgs.StatStatementFlags.IncludeQuery,
-					QueryLength:      exporterArgs.StatStatementFlags.QueryLength,
-					Limit:            exporterArgs.StatStatementFlags.Limit,
-					ExcludeDatabases: exporterArgs.StatStatementFlags.ExcludeDatabases,
-					ExcludeUsers:     exporterArgs.StatStatementFlags.ExcludeUsers,
-				}))
-			}
+			collectorOpts := append([]pg_collector.Option{pg_collector.WithCollectionTimeout("10s")}, collectorFilters.options()...)
 			col, err := pg_collector.NewPostgresCollector(
 				c.opts.Logger,
 				exporterArgs.AutoDiscovery.DatabaseDenylist,
