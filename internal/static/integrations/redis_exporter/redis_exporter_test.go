@@ -230,3 +230,26 @@ func matchMetricNames(names map[string]bool, p textparse.Parser) {
 		}
 	}
 }
+
+func TestConfig_GetExporterOptions_NewOptions(t *testing.T) {
+	stringCfg := `
+enabled: true
+redis_addr: localhost:6379
+tls_server_name: redis.example.com
+exclude_slowlog_metrics: true
+exclude_commandlog_metrics: true
+incl_keysizes_metrics: true
+incl_cluster_slot_stats: true
+export_client_idle_threshold: 90`
+
+	var config Config
+	require.NoError(t, yaml.Unmarshal([]byte(stringCfg), &config))
+
+	opts := config.GetExporterOptions()
+	require.Equal(t, "redis.example.com", opts.TLSServerName)
+	require.True(t, opts.ExcludeSlowlogMetrics)
+	require.True(t, opts.ExcludeCommandlogMetrics)
+	require.True(t, opts.InclKeysizesMetrics)
+	require.True(t, opts.InclClusterSlotStats)
+	require.Equal(t, int64(90), opts.ExportClientIdleThreshold)
+}
