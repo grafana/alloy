@@ -383,8 +383,6 @@ func (c *Component) Consume(ctx context.Context, batch loki.Batch) error {
 // Update implements component.Component.
 func (c *Component) Update(args component.Arguments) error {
 	newArgs := args.(Arguments)
-	c.mut.Lock()
-	defer c.mut.Unlock()
 
 	if c.pipelineV2 {
 		c.fanoutV2.UpdateChildren(newArgs.ForwardTo)
@@ -396,6 +394,9 @@ func (c *Component) Update(args component.Arguments) error {
 	if err != nil {
 		return fmt.Errorf("failed to create gitleaks detector: %w", err)
 	}
+
+	c.mut.Lock()
+	defer c.mut.Unlock()
 
 	c.args = newArgs
 	c.detector = detector
