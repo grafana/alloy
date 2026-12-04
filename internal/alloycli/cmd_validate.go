@@ -27,6 +27,7 @@ func validateCommand(converter *clifeature.Converter) *cobra.Command {
 		converter:    converter,
 		configFormat: "alloy",
 		minStability: featuregate.StabilityGenerallyAvailable,
+		mode:         validator.ModeFull,
 	}
 
 	cmd := &cobra.Command{
@@ -44,6 +45,12 @@ func validateCommand(converter *clifeature.Converter) *cobra.Command {
 	mountConfigFormatFlags(cmd.Flags(), converter, &v.configFormat, &v.configBypassConversionErrors, &v.configExtraArgs)
 
 	// Misc flags
+	modeUsage := fmt.Sprintf(
+		"Validation mode. %q checks the whole configuration, %q only checks that it can be parsed.",
+		validator.ModeFull,
+		validator.ModeSyntax,
+	)
+	cmd.Flags().Var(&v.mode, "mode", modeUsage)
 	cmd.Flags().Var(&v.minStability, "stability.level", fmt.Sprintf("Minimum stability level of features to enable. Supported values: %s", strings.Join(featuregate.AllowedValues(), ", ")))
 	cmd.Flags().BoolVar(&v.enableCommunityComps, "feature.community-components.enabled", v.enableCommunityComps, "Enable community components.")
 
@@ -59,6 +66,7 @@ type alloyValidate struct {
 
 	minStability         featuregate.Stability
 	enableCommunityComps bool
+	mode                 validator.Mode
 }
 
 func (v *alloyValidate) Run(configFile string) error {
@@ -82,6 +90,7 @@ func (v *alloyValidate) Run(configFile string) error {
 			),
 			ComponentRegistry: component.NewDefaultRegistry(v.minStability, v.enableCommunityComps),
 			MinStability:      v.minStability,
+			Mode:              v.mode,
 		},
 	); err != nil {
 		validator.Report(os.Stderr, err, sources)
