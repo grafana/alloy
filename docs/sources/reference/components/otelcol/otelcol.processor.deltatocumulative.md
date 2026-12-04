@@ -4,7 +4,7 @@ aliases:
   - ../otelcol.processor.deltatocumulative/ # /docs/alloy/latest/reference/otelcol.processor.deltatocumulative/
 description: Learn about otelcol.processor.deltatocumulative
 labels:
-  stage: experimental
+  stage: public-preview
   products:
     - oss
 title: otelcol.processor.deltatocumulative
@@ -12,7 +12,7 @@ title: otelcol.processor.deltatocumulative
 
 # `otelcol.processor.deltatocumulative`
 
-{{< docs/shared lookup="stability/experimental.md" source="alloy" version="<ALLOY_VERSION>" >}}
+{{< docs/shared lookup="stability/public_preview.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 `otelcol.processor.deltatocumulative` accepts metrics from other `otelcol` components and converts metrics with the delta temporality to cumulative.
 
