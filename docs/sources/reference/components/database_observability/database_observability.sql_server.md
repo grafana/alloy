@@ -243,6 +243,7 @@ If {{< param "PRODUCT_NAME" >}} is _not_ running in clustered mode, then the blo
 
 The `explain_plans` collector reads the execution plan [Query Store][query_store] already captured for each query tracked by the `query_metrics` collector.
 It doesn't compile or run a fresh plan.
+On a read-only secondary replica whose executions `query_metrics` reads from the plan cache, the collector reads the most recently used cached plan instead.
 Only queries that `query_metrics` is currently tracking are eligible.
 When `query_metrics` is disabled, `explain_plans` produces no output.
 
@@ -259,7 +260,7 @@ This keeps log volume low and ensures a fresh entry at least every 30 minutes.
 
 The `health_check` collector periodically verifies that the login has the required grants (`VIEW DEFINITION`, plus `VIEW DATABASE STATE` or its SQL Server 2022+ equivalent `VIEW DATABASE PERFORMANCE STATE`, and on editions other than Azure SQL Database `VIEW SERVER STATE` or `VIEW SERVER PERFORMANCE STATE`) and that [Query Store][query_store] is enabled and populated, on every database the login can access on the instance. Each check emits a log entry with `op="health_status"` and a `check` field identifying it: `AlloyVersion`, `RequiredGrantsPresent`, `QueryStoreEnabled`, or `QueryStoreHasRows`.
 
-`QueryStoreEnabled` treats Query Store as enabled when its state is `READ_WRITE`, or `READ_CAPTURE_SECONDARY` on a readable secondary replica.
+`QueryStoreEnabled` treats Query Store as enabled when the `query_metrics` collector can read the database: when its state is `READ_WRITE`, `READ_CAPTURE_SECONDARY` on a read-only secondary replica, or `READ_ONLY` because the database is a secondary replica.
 `RequiredGrantsPresent` and `QueryStoreEnabled` pass only when at least one accessible user database exists and the check holds on every database the login can access (plus the server-level grant on non-Azure SQL Database editions); when they fail, the log entry's value describes the missing server grant, non-compliant databases, or `no accessible databases`. `QueryStoreHasRows` passes as soon as any accessible database has Query Store data, since it's expected for a low-traffic database to have none.
 
 ### `query_details`
@@ -269,6 +270,8 @@ The `health_check` collector periodically verifies that the login has the requir
 | `collect_interval` | `duration` | How frequently to collect query text from Query Store. | `"1m"`  | no       |
 
 The `query_details` collector reads [Query Store][query_store] query text for the database selected in the `data_source_name`, not every database on the instance.
+The collector throttles repeated emissions for the same database and query hash.
+On a read-only secondary replica whose executions `query_metrics` reads from the plan cache, the collector reads the query text from the plan cache too.
 
 ### `query_metrics`
 
@@ -280,21 +283,42 @@ The `query_details` collector reads [Query Store][query_store] query text for th
 
 The `query_metrics` collector reads [Query Store][query_store] for the database selected in the `data_source_name`, not every database on the instance.
 Configure the `data_source_name` to select a user database that has Query Store enabled.
-When the connected database is a system database such as `master`, or Query Store is disabled or read-only, the collector skips collection and remains healthy.
+When the connected database is a system database such as `master`, or Query Store is disabled or read-only on a database that isn't a secondary replica, the collector skips collection and remains healthy.
 
 On a primary replica, the collector only counts executions that ran on the primary.
 When [Query Store for secondary replicas][query_store_secondary_replicas] is active, readable secondary replicas send their execution statistics to the primary's Query Store, and the collector excludes them.
 
 On an Azure SQL Database readable secondary, such as an active geo-replication secondary, Query Store reports the `READ_CAPTURE_SECONDARY` state.
-The collector reads the executions recorded for the secondary's replica role: geo-secondary on a geo-replication secondary, and secondary on a high-availability read replica.
-On an Azure SQL Database Hyperscale named replica, the collector can't identify the replica's role and skips collection.
+The collector reads the executions recorded for the secondary's replica role in these cases:
+
+* On a geo-secondary in the Basic, Standard, or General Purpose service tier, it reads the geo-secondary role.
+* On a high-availability read replica in the Premium or Business Critical service tier, it reads the secondary role.
+* On Hyperscale, it reads the secondary role on a high-availability replica of the primary, and the geo-secondary role on a geo-secondary.
+
 Query Store aggregates executions per role, not per server.
 If a database has more than one geo-secondary, each geo-secondary reports the combined executions of all of them.
 
+On other Azure SQL Database secondaries, the collector can't identify the replica's role in Query Store and reads the replica's plan cache instead, as described in the following paragraph.
+These include Premium and Business Critical geo-secondaries, whose own high-availability replicas are also read-only and record their executions under a different role, and Hyperscale named replicas.
+
+On other read-only secondary replicas, such as Amazon RDS for SQL Server read replicas and Always On availability group secondaries, Query Store doesn't hold the replica's own executions.
+Query Store reports the `READ_ONLY` state because the database is a secondary replica, or `READ_CAPTURE_SECONDARY` when Query Store for secondary replicas is active.
+The collector then reads the replica's [plan cache][plan_cache] instead of Query Store.
+In this mode:
+
+* The collector doesn't report `database_observability_query_errors_total`, because the plan cache doesn't record failed executions.
+* Only queries whose plan is still cached are counted.
+  When a plan is evicted or the server restarts, its totals restart from zero.
+  The collector starts counting again from the new totals, so executions between the last collection and the eviction aren't counted.
+
+The collector logs at the `info` level which source it reads, Query Store with the replica role or the plan cache, on its first collection and whenever the source changes, for example after a failover.
+
 The login requires `VIEW DATABASE STATE` on the connected database. On SQL Server 2022 and later, `VIEW DATABASE PERFORMANCE STATE` is also sufficient.
+To read the plan cache on a read-only secondary replica, the login also requires `VIEW SERVER STATE`, or `VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later.
 
 [query_store]: https://learn.microsoft.com/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store
 [query_store_secondary_replicas]: https://learn.microsoft.com/sql/relational-databases/performance/query-store-for-secondary-replicas
+[plan_cache]: https://learn.microsoft.com/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql
 
 ### `query_samples`
 
@@ -309,8 +333,8 @@ The login requires `VIEW DATABASE STATE` on the connected database. On SQL Serve
 
 The `query_samples` collector only collects requests whose query hash is tracked by the `query_metrics` collector.
 The collector checks [Query Store][query_store] state on the connected database before polling live requests.
-When the connected database is a system database such as `master`, or Query Store is disabled or read-only, the collector skips collection.
-On an Azure SQL Database readable secondary whose Query Store reports `READ_CAPTURE_SECONDARY`, the collector polls live requests on the secondary.
+When the connected database is a system database such as `master`, or Query Store is disabled or read-only on a database that isn't a secondary replica, the collector skips collection.
+On a readable secondary replica, the collector polls live requests on the secondary.
 
 When requests finish between polls, the collector filters out any request whose final elapsed time is shorter than `sample_min_duration`.
 Remaining completed requests are ranked by elapsed duration and then CPU time, and capped by `max_samples_per_query` and `max_samples_per_collect`.

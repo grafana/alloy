@@ -28,6 +28,7 @@
 ##
 ##   binaries        Compiles all binaries.
 ##   alloy           Compiles Alloy to $(ALLOY_BINARY) (auto-downloads Beyla if needed)
+##   alloy-darwin    Compiles release-ready macOS binaries to dist/ (macOS host only)
 ##   alloy-service   Compiles internal/cmd/alloy-service to $(SERVICE_BINARY)
 ##   download-beyla  Download Beyla binaries for embedding
 ##
@@ -41,8 +42,8 @@
 ##
 ## Targets for packaging:
 ##
-##   dist                 Produce release assets for everything.
-##   dist-alloy-binaries  Produce release-ready Alloy binaries.
+##   dist                 Produce release assets for everything except macOS.
+##   dist-alloy-binaries  Produce release-ready Alloy binaries (except macOS).
 ##   dist-alloy-packages  Produce release-ready DEB and RPM packages.
 ##   dist-alloy-installer Produce a Windows installer for Alloy.
 ##   dist-alloy-mixin-zip Produce release-ready Alloy mixin dashboard archive.
@@ -72,6 +73,7 @@
 ## Environment variables:
 ##
 ##   USE_CONTAINER        Set to 1 to enable proxying commands to build container
+##                        (not supported for GOOS=darwin: build natively on a Mac)
 ##   ALLOY_IMAGE          Image name:tag built by `make alloy-image`
 ##   ALLOY_IMAGE_DISTROLESS Image name:tag built by `make alloy-image-distroless`
 ##   ALLOY_IMAGE_WINDOWS  Image name:tag built by `make alloy-image-windows`
@@ -333,7 +335,7 @@ $(BEYLA_SCHEMA):
 	curl -fsSL -o $@ \
 	  "https://raw.githubusercontent.com/grafana/beyla/$(BEYLA_VERSION)/docs/config-schema.json"
 
-alloy: generate-ui generate-source-code beyla
+alloy: check-container-goos generate-ui generate-source-code beyla
 ifeq ($(USE_CONTAINER),1)
 	$(RERUN_IN_CONTAINER)
 else
@@ -341,14 +343,14 @@ else
 endif
 
 # alloy-service is not included in binaries since it's Windows-only.
-alloy-service:
+alloy-service: check-container-goos
 ifeq ($(USE_CONTAINER),1)
 	$(RERUN_IN_CONTAINER)
 else
 	$(GO_ENV) go build $(GO_FLAGS) -o $(SERVICE_BINARY) ./internal/cmd/alloy-service
 endif
 
-alloylint:
+alloylint: check-container-goos
 ifeq ($(USE_CONTAINER),1)
 	$(RERUN_IN_CONTAINER)
 else

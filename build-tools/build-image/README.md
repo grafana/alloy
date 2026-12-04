@@ -9,6 +9,10 @@ There are the following images:
 
 (Where `X.Y.Z` is replaced with some semantic version, like 0.1.0).
 
+The build images aren't used to build macOS binaries. macOS binaries are built
+natively on a Mac with `make alloy-darwin`, and `USE_CONTAINER=1`
+rejects `GOOS=darwin`.
+
 ## Pushing new images
 
 Once a commit is merged to main which updates the build-image Dockerfiles, a
