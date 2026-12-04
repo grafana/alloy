@@ -103,6 +103,11 @@ func (args Arguments) Exporters() map[pipeline.Signal]map[otelcomponent.ID]otelc
 // component-specific defaults.
 type HTTPClientArguments otelcol.HTTPClientArguments
 
+// RequiredFields implements syntax.RequiredFielder.
+func (HTTPClientArguments) RequiredFields() []string {
+	return otelcol.HTTPClientArguments{}.RequiredFields()
+}
+
 // SetToDefault implements syntax.Defaulter.
 func (args *HTTPClientArguments) SetToDefault() {
 	*args = HTTPClientArguments{

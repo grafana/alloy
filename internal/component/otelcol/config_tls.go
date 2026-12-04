@@ -33,11 +33,11 @@ func (args *TLSServerArguments) Convert() configoptional.Optional[configtls.Serv
 // TLSClientArguments holds shared TLS settings for components which launch
 // TLS clients.
 type TLSClientArguments struct {
-	TLSSetting TLSSetting `alloy:",squash"`
+	TLSSetting TLSSetting `mapstructure:",squash"`
 
-	Insecure           bool   `alloy:"insecure,attr,optional"`
-	InsecureSkipVerify bool   `alloy:"insecure_skip_verify,attr,optional"`
-	ServerName         string `alloy:"server_name,attr,optional"`
+	Insecure           bool   `mapstructure:"insecure"`
+	InsecureSkipVerify bool   `mapstructure:"insecure_skip_verify"`
+	ServerName         string `mapstructure:"server_name"`
 }
 
 // Convert converts args into the upstream type.
@@ -55,20 +55,20 @@ func (args *TLSClientArguments) Convert() *configtls.ClientConfig {
 }
 
 type TLSSetting struct {
-	CA                          string            `alloy:"ca_pem,attr,optional"`
-	CAFile                      string            `alloy:"ca_file,attr,optional"`
-	Cert                        string            `alloy:"cert_pem,attr,optional"`
-	CertFile                    string            `alloy:"cert_file,attr,optional"`
-	Key                         alloytypes.Secret `alloy:"key_pem,attr,optional"`
-	KeyFile                     string            `alloy:"key_file,attr,optional"`
-	MinVersion                  string            `alloy:"min_version,attr,optional"`
-	MaxVersion                  string            `alloy:"max_version,attr,optional"`
-	ReloadInterval              time.Duration     `alloy:"reload_interval,attr,optional"`
-	CipherSuites                []string          `alloy:"cipher_suites,attr,optional"`
-	IncludeInsecureCipherSuites bool              `alloy:"include_insecure_cipher_suites,attr,optional"`
-	IncludeSystemCACertsPool    bool              `alloy:"include_system_ca_certs_pool,attr,optional"`
-	CurvePreferences            []string          `alloy:"curve_preferences,attr,optional"`
-	TPMConfig                   *TPMConfig        `alloy:"tpm,block,optional"`
+	CA                          string            `mapstructure:"ca_pem"`
+	CAFile                      string            `mapstructure:"ca_file"`
+	Cert                        string            `mapstructure:"cert_pem"`
+	CertFile                    string            `mapstructure:"cert_file"`
+	Key                         alloytypes.Secret `mapstructure:"key_pem"`
+	KeyFile                     string            `mapstructure:"key_file"`
+	MinVersion                  string            `mapstructure:"min_version"`
+	MaxVersion                  string            `mapstructure:"max_version"`
+	ReloadInterval              time.Duration     `mapstructure:"reload_interval"`
+	CipherSuites                []string          `mapstructure:"cipher_suites"`
+	IncludeInsecureCipherSuites bool              `mapstructure:"include_insecure_cipher_suites"`
+	IncludeSystemCACertsPool    bool              `mapstructure:"include_system_ca_certs_pool"`
+	CurvePreferences            []string          `mapstructure:"curve_preferences"`
+	TPMConfig                   *TPMConfig        `mapstructure:"tpm"`
 }
 
 func (args *TLSSetting) Convert() *configtls.Config {
@@ -122,10 +122,10 @@ func (t *TLSSetting) Validate() error {
 }
 
 type TPMConfig struct {
-	Enabled   bool              `alloy:"enabled,attr,optional"`
-	Path      string            `alloy:"path,attr,optional"`
-	OwnerAuth alloytypes.Secret `alloy:"owner_auth,attr,optional"`
-	Auth      alloytypes.Secret `alloy:"auth,attr,optional"`
+	Enabled   bool              `mapstructure:"enabled"`
+	Path      string            `mapstructure:"path"`
+	OwnerAuth alloytypes.Secret `mapstructure:"owner_auth"`
+	Auth      alloytypes.Secret `mapstructure:"auth"`
 }
 
 func (t *TPMConfig) Convert() configtls.TPMConfig {

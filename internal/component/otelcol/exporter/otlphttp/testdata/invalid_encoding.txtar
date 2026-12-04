@@ -1,0 +1,11 @@
+Only proto and json encodings are supported.
+-- alloy --
+client { endpoint = "http://tempo:4318" }
+encoding = "xml"
+-- otel --
+endpoint: http://tempo:4318
+encoding: xml
+-- output/error/alloy --
+invalid encoding type xml
+-- output/error/otel --
+invalid encoding type: xml

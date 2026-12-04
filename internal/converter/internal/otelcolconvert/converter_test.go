@@ -27,6 +27,20 @@ import (
 // converterGaps lists, for each component, the upstream settings its converter
 // doesn't carry over yet, and why. Remove an entry once the converter handles it.
 var converterGaps = map[string]map[string]string{
+	"otelcol.exporter.otlphttp": {
+		"TracesEndpoint":                           "TODO: the converter drops traces_endpoint",
+		"MetricsEndpoint":                          "TODO: the converter drops metrics_endpoint",
+		"LogsEndpoint":                             "TODO: the converter drops logs_endpoint",
+		"ClientConfig.CompressionParams":           "TODO: the converter drops compression_params",
+		"ClientConfig.Cookies":                     "TODO: the converter drops cookies",
+		"ClientConfig.TLS.Config.CurvePreferences": "TODO: the converter drops tls.curve_preferences",
+		"ClientConfig.TLS.Config.TPMConfig":        "TODO: the converter drops tls.tpm",
+		"QueueConfig.value.WaitForResult":          "TODO: the converter drops sending_queue.wait_for_result",
+		"ClientConfig.Keepalive":                   "TODO: the converter writes keepalive as the deprecated settings",
+		"ClientConfig.IdleConnTimeout":             "TODO: the converter writes keepalive as the deprecated settings",
+		"ClientConfig.MaxIdleConns":                "TODO: the converter writes keepalive as the deprecated settings",
+		"ClientConfig.MaxIdleConnsPerHost":         "TODO: the converter writes keepalive as the deprecated settings",
+	},
 	"otelcol.receiver.otlp": {
 		"Protocols.GRPC.value.TLS.value.Config.CurvePreferences":              "TODO: the converter drops tls.curve_preferences",
 		"Protocols.GRPC.value.TLS.value.Config.TPMConfig":                     "TODO: the converter drops tls.tpm",
