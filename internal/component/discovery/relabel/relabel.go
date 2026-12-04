@@ -3,8 +3,6 @@ package relabel
 import (
 	"context"
 	"fmt"
-	"reflect"
-	"slices"
 	"sync"
 
 	"github.com/grafana/alloy/internal/component"
@@ -46,17 +44,9 @@ type Exports struct {
 type Component struct {
 	opts component.Options
 
-	mut   sync.RWMutex
-	rules alloy_relabel.Rules
-	cache map[uint64]cachedTarget
+	mut sync.RWMutex
 
 	debugDataPublisher livedebugging.DebugDataPublisher
-}
-
-type cachedTarget struct {
-	input  discovery.Target
-	output discovery.Target
-	keep   bool
 }
 
 var _ component.Component = (*Component)(nil)
@@ -94,82 +84,33 @@ func (c *Component) Update(args component.Arguments) error {
 
 	newArgs := args.(Arguments)
 
-	componentID := livedebugging.ComponentID(c.opts.ID)
-	debugActive := c.debugDataPublisher.IsActive(componentID)
-	if len(newArgs.RelabelConfigs) == 0 {
-		c.cache = nil
-		c.rules = nil
-		targets := newArgs.Targets
-		copied := false
-		for i, target := range newArgs.Targets {
-			// The target builder removes empty-valued labels even with no rules.
-			if !target.ForEachLabel(func(_, value string) bool { return value != "" }) {
-				if !copied {
-					targets = slices.Clone(targets)
-					copied = true
-				}
-				targets[i] = discovery.NewTargetBuilderFrom(target).Target()
-			}
-			if debugActive {
-				c.publishDebugTarget(componentID, target, targets[i])
-			}
-		}
-		if targets == nil {
-			targets = []discovery.Target{}
-		}
-		c.opts.OnStateChange(Exports{Output: targets, Rules: newArgs.RelabelConfigs})
-		return nil
-	}
-
-	if !reflect.DeepEqual(c.rules, alloy_relabel.Rules(newArgs.RelabelConfigs)) {
-		c.cache = nil
-		c.rules = make(alloy_relabel.Rules, len(newArgs.RelabelConfigs))
-		for i, rule := range newArgs.RelabelConfigs {
-			cloned := *rule
-			cloned.SourceLabels = slices.Clone(rule.SourceLabels)
-			c.rules[i] = &cloned
-		}
-	}
-	nextCache := make(map[uint64]cachedTarget, len(newArgs.Targets))
 	targets := make([]discovery.Target, 0, len(newArgs.Targets))
 
-	for _, target := range newArgs.Targets {
-		hash := target.HashLabelsWithPredicate(func(string) bool { return true })
-		entry, ok := c.cache[hash]
-		// A collision can cost a cache hit, but it cannot change the output.
-		if !ok || !target.HasSameLabelSets(entry.input) {
-			builder := discovery.NewTargetBuilderFrom(target)
-			entry = cachedTarget{keep: alloy_relabel.ProcessBuilder(builder, newArgs.RelabelConfigs...)}
-			if entry.keep {
-				entry.output = builder.Target()
-			}
+	for _, t := range newArgs.Targets {
+		var (
+			relabelled discovery.Target
+			builder    = discovery.NewTargetBuilderFrom(t)
+			keep       = alloy_relabel.ProcessBuilder(builder, newArgs.RelabelConfigs...)
+		)
+		if keep {
+			relabelled = builder.Target()
+			targets = append(targets, relabelled)
 		}
-		entry.input = target
-		nextCache[hash] = entry
-		if entry.keep {
-			targets = append(targets, entry.output)
-		}
-		if debugActive {
-			c.publishDebugTarget(componentID, target, entry.output)
-		}
+		componentID := livedebugging.ComponentID(c.opts.ID)
+		c.debugDataPublisher.PublishIfActive(livedebugging.NewData(
+			componentID,
+			livedebugging.Target,
+			1,
+			func() string { return fmt.Sprintf("%s => %s", t, relabelled) },
+		))
 	}
 
-	c.cache = nextCache
 	c.opts.OnStateChange(Exports{
 		Output: targets,
 		Rules:  newArgs.RelabelConfigs,
 	})
 
 	return nil
-}
-
-func (c *Component) publishDebugTarget(componentID livedebugging.ComponentID, input, output discovery.Target) {
-	c.debugDataPublisher.PublishIfActive(livedebugging.NewData(
-		componentID,
-		livedebugging.Target,
-		1,
-		func() string { return fmt.Sprintf("%s => %s", input, output) },
-	))
 }
 
 func (c *Component) LiveDebugging() {}

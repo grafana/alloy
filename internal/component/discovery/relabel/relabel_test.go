@@ -6,12 +6,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/alloy/internal/component"
 	alloy_relabel "github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/component/discovery"
 	"github.com/grafana/alloy/internal/component/discovery/relabel"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
-	"github.com/grafana/alloy/internal/service/livedebugging"
 	"github.com/grafana/alloy/syntax"
 )
 
@@ -125,106 +123,4 @@ rule {
 	require.Equal(t, gotUpdated[0].Action, alloy_relabel.Drop)
 	require.Equal(t, gotUpdated[0].SourceLabels, gotOriginal[0].SourceLabels)
 	require.Equal(t, gotUpdated[0].Regex, gotOriginal[0].Regex)
-}
-
-func TestRelabelCacheUpdates(t *testing.T) {
-	// These inputs serialize to the same bytes in the target hash.
-	left := discovery.NewTargetFromMap(map[string]string{"a": "x\xffb\xffy"})
-	right := discovery.NewTargetFromMap(map[string]string{"a": "x", "b": "y"})
-	dropped := discovery.NewTargetFromMap(map[string]string{"a": "drop"})
-	require.Equal(t, left.HashLabelsWithPredicate(func(string) bool { return true }),
-		right.HashLabelsWithPredicate(func(string) bool { return true }))
-
-	var args relabel.Arguments
-	require.NoError(t, syntax.Unmarshal([]byte(`
-targets = []
-rule {
-  action = "drop"
-  source_labels = ["a"]
-  regex = "drop"
-}
-`), &args))
-	args.Targets = []discovery.Target{left, dropped}
-	var got []discovery.Target
-	debug := livedebugging.NewLiveDebugging()
-	c, err := relabel.New(component.Options{
-		GetServiceData: func(string) (any, error) { return debug, nil },
-		OnStateChange: func(e component.Exports) {
-			got = e.(relabel.Exports).Output
-		},
-	}, args)
-	require.NoError(t, err)
-	require.Equal(t, []discovery.Target{left}, got)
-
-	args.Targets = []discovery.Target{right, dropped, left, right}
-	require.NoError(t, c.Update(args))
-	require.Equal(t, []discovery.Target{right, left, right}, got)
-	previous := got
-
-	var changed relabel.Arguments
-	require.NoError(t, syntax.Unmarshal([]byte(`
-targets = []
-rule {
-  action = "keep"
-  source_labels = ["a"]
-  regex = "drop"
-}
-`), &changed))
-	changed.Targets = args.Targets
-	require.NoError(t, c.Update(changed))
-	require.Equal(t, []discovery.Target{dropped}, got)
-	require.Equal(t, []discovery.Target{right, left, right}, previous)
-
-	empty := discovery.NewTargetFromMap(map[string]string{"a": "x", "empty": ""})
-	withoutEmpty := discovery.NewTargetFromMap(map[string]string{"a": "x"})
-	inputs := []discovery.Target{right, empty}
-	require.NoError(t, c.Update(relabel.Arguments{Targets: inputs}))
-	require.Equal(t, []discovery.Target{right, withoutEmpty}, got)
-	require.Equal(t, empty, inputs[1])
-}
-
-func TestRelabelCacheLiveDebugging(t *testing.T) {
-	var args relabel.Arguments
-	require.NoError(t, syntax.Unmarshal([]byte(`
-targets = [{a = "x"}]
-rule {
-  source_labels = ["a"]
-  target_label = "copied"
-}
-`), &args))
-	debug := &recordingDebugPublisher{}
-	var output []discovery.Target
-	c, err := relabel.New(component.Options{
-		GetServiceData: func(string) (any, error) { return debug, nil },
-		OnStateChange: func(e component.Exports) {
-			output = e.(relabel.Exports).Output
-		},
-	}, args)
-	require.NoError(t, err)
-	require.Empty(t, debug.entries)
-
-	debug.active = true
-	args.Targets = []discovery.Target{args.Targets[0], args.Targets[0]}
-	require.NoError(t, c.Update(args))
-	want := discovery.NewTargetFromMap(map[string]string{"a": "x", "copied": "x"})
-	require.Equal(t, []discovery.Target{want, want}, output)
-	require.Len(t, debug.entries, 2)
-	for _, entry := range debug.entries {
-		require.Equal(t, livedebugging.Target, entry.Type)
-		require.EqualValues(t, 1, entry.Count)
-		require.Equal(t, args.Targets[0].String()+" => "+want.String(), entry.DataFunc())
-	}
-}
-
-type recordingDebugPublisher struct {
-	active  bool
-	entries []livedebugging.Data
-}
-
-func (p *recordingDebugPublisher) IsActive(livedebugging.ComponentID) bool { return p.active }
-
-func (p *recordingDebugPublisher) PublishIfActive(data livedebugging.Data) {
-	if p.active {
-		p.entries = append(p.entries, data)
-	}
 }
