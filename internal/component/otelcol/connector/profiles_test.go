@@ -150,7 +150,15 @@ func TestProfilesToMetricsUpdate(t *testing.T) {
 	sendProfile()
 	require.Equal(t, 1, originalDeliveries)
 
+	c, err := ctrl.GetComponent()
+	require.NoError(t, err)
+	healthComponent := c.(component.HealthComponent)
+	beforeUpdate := time.Now()
 	require.NoError(t, ctrl.Update(argsFor(&updatedDeliveries)))
+	require.Eventually(t, func() bool {
+		health := healthComponent.CurrentHealth()
+		return health.Health == component.HealthTypeHealthy && health.UpdateTime.After(beforeUpdate)
+	}, 5*time.Second, 10*time.Millisecond, "updated connector did not start")
 	require.Same(t, input, ctrl.Exports().(otelcol.ConsumerExports).Input)
 	sendProfile()
 	require.Equal(t, 1, updatedDeliveries)
