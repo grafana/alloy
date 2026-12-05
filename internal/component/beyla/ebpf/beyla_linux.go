@@ -205,7 +205,7 @@ func (c *Component) logDeprecationWarnings() {
 		c.opts.Logger.Warn("The 'executable_name' field is deprecated. Use 'discovery.services' instead.")
 	}
 
-	if c.args.Debug {
+	if c.args.Debug { //nolint:staticcheck // intentionally reads the deprecated field to warn
 		c.opts.Logger.Warn("The 'debug' field is deprecated. Use 'log_level = \"debug\"' instead.")
 	}
 
