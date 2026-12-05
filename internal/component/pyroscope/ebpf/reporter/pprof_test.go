@@ -24,21 +24,23 @@ import (
 )
 
 var profileTypeSampling = &samples.TypeMetadata{
-	PeriodType: "cpu",
-	PeriodUnit: "nanoseconds",
-	SampleType: "samples",
-	SampleUnit: "count",
+	SampleTypes: []samples.SampleType{{
+		Type:   "samples",
+		Unit:   "count",
+		Period: &samples.Period{Type: "cpu", Unit: "nanoseconds", Value: 1e9 / 100},
+	}},
+	AppendValues: samples.AppendFirstContextValue,
 }
 
 var profileTypeOffCPU = &samples.TypeMetadata{
-	SampleType:   "off_cpu",
-	SampleUnit:   "nanoseconds",
+	SampleTypes:  []samples.SampleType{{Type: "off_cpu", Unit: "nanoseconds"}},
 	ReportValues: true,
+	AppendValues: samples.AppendFirstContextValue,
 }
 
 var profileTypeProbe = &samples.TypeMetadata{
-	SampleType: "events",
-	SampleUnit: "count",
+	SampleTypes:  []samples.SampleType{{Type: "events", Unit: "count"}},
+	AppendValues: samples.AppendFirstContextValue,
 }
 
 func singleFrameTrace(ty libpf.FrameType, mappingFile libpf.FrameMappingFile, lineno libpf.AddressOrLineno, funcName, sourceFile string, sourceLine libpf.SourceLineno) libpf.Frames {
@@ -262,10 +264,10 @@ func TestPPROFReporter_SpanAndTraceIDsBecomeSampleLabels(t *testing.T) {
 		AddressOrLineno: 0x2000,
 	})
 
-	spanIDOne := libpf.APMSpanID{1, 2, 3, 4, 5, 6, 7, 8}
-	traceIDOne := libpf.APMTraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
-	spanIDTwo := libpf.APMSpanID{8, 7, 6, 5, 4, 3, 2, 1}
-	traceIDTwo := libpf.APMTraceID{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}
+	spanIDOne := libpf.SpanID{1, 2, 3, 4, 5, 6, 7, 8}
+	traceIDOne := libpf.TraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	spanIDTwo := libpf.SpanID{8, 7, 6, 5, 4, 3, 2, 1}
+	traceIDTwo := libpf.TraceID{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}
 
 	events := samples.SampleToEvents{
 		{Hash: libpf.NewTraceHash(0, 1), SpanID: spanIDOne, TraceID: traceIDOne}: {
@@ -305,6 +307,66 @@ func TestPPROFReporter_SpanAndTraceIDsBecomeSampleLabels(t *testing.T) {
 	}, got)
 }
 
+func TestPPROFReporter_CustomLabelsBecomeSampleLabels(t *testing.T) {
+	spanID := libpf.SpanID{1, 2, 3, 4, 5, 6, 7, 8}
+
+	for _, tc := range []struct {
+		name     string
+		key      samples.SampleKey
+		labels   map[libpf.String]libpf.String
+		expected map[string][]string
+	}{
+		{
+			name: "custom labels",
+			labels: map[libpf.String]libpf.String{
+				libpf.Intern("endpoint"): libpf.Intern("/checkout"),
+				libpf.Intern("tenant"):   libpf.Intern("239"),
+			},
+			expected: map[string][]string{
+				"endpoint": {"/checkout"},
+				"tenant":   {"239"},
+			},
+		},
+		{
+			name: "span id of the sample overrides custom label",
+			key:  samples.SampleKey{SpanID: spanID},
+			labels: map[libpf.String]libpf.String{
+				libpf.Intern("span_id"):  libpf.Intern("custom"),
+				libpf.Intern("endpoint"): libpf.Intern("/checkout"),
+			},
+			expected: map[string][]string{
+				"span_id":  {hex.EncodeToString(spanID[:])},
+				"endpoint": {"/checkout"},
+			},
+		},
+		{
+			name: "no labels",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := newReporter()
+			profiles := rep.createProfile(
+				samples.ResourceKey{PID: 123},
+				profileTypeSampling,
+				samples.SampleToEvents{
+					tc.key: {
+						Frames: singleFrameTrace(libpf.PythonFrame, libpf.FrameMappingFile{}, 0x30,
+							"myfunc", "/bin/bar", 1234),
+						Timestamps: []uint64{42},
+						Labels:     tc.labels,
+					},
+				},
+			)
+			require.Len(t, profiles, 1)
+
+			p, err := profile.Parse(bytes.NewReader(profiles[0].Raw))
+			require.NoError(t, err)
+			require.Len(t, p.Sample, 1)
+			assert.Equal(t, tc.expected, p.Sample[0].Label)
+		})
+	}
+}
+
 func TestPPROFReporter_UsesProfileType(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -339,7 +401,7 @@ func TestPPROFReporter_UsesProfileType(t *testing.T) {
 		{
 			name: "unknown",
 			profileType: &samples.TypeMetadata{
-				SampleType: "unknown",
+				SampleTypes: []samples.SampleType{{Type: "unknown"}},
 			},
 		},
 	} {
@@ -353,7 +415,7 @@ func TestPPROFReporter_UsesProfileType(t *testing.T) {
 				},
 			})
 
-			if tc.profileType.SampleType == "unknown" {
+			if tc.name == "unknown" {
 				assert.Empty(t, profiles)
 				return
 			}
