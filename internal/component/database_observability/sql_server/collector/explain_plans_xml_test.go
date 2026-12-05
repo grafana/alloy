@@ -475,6 +475,45 @@ func TestNewExplainPlanOutputFromShowPlanXML(t *testing.T) {
 			},
 		},
 		{
+			fixture: "stmt_cursor",
+			want: database_observability.ExplainPlanNode{
+				Operation: database_observability.ExplainPlanOutputOperationUnknown,
+				Details: database_observability.ExplainPlanNodeDetails{
+					UnrecognizedOperator: stringPtr("Cursor"),
+				},
+				Children: []database_observability.ExplainPlanNode{
+					{
+						Operation: database_observability.ExplainPlanOutputOperationUnknown,
+						Details: database_observability.ExplainPlanNodeDetails{
+							UnrecognizedOperator: stringPtr("PopulateQuery"),
+						},
+						Children: []database_observability.ExplainPlanNode{{
+							Operation: database_observability.ExplainPlanOutputOperationTableScan,
+							Details: database_observability.ExplainPlanNodeDetails{
+								EstimatedRows: 5,
+								TableName:     stringPtr("SourceRows"),
+								AccessType:    accessTypePtr(database_observability.ExplainPlanAccessTypeAll),
+							},
+						}},
+					},
+					{
+						Operation: database_observability.ExplainPlanOutputOperationUnknown,
+						Details: database_observability.ExplainPlanNodeDetails{
+							UnrecognizedOperator: stringPtr("FetchQuery"),
+						},
+						Children: []database_observability.ExplainPlanNode{{
+							Operation: database_observability.ExplainPlanOutputOperationTableScan,
+							Details: database_observability.ExplainPlanNodeDetails{
+								EstimatedRows: 1,
+								TableName:     stringPtr("CursorWorktable"),
+								AccessType:    accessTypePtr(database_observability.ExplainPlanAccessTypeAll),
+							},
+						}},
+					},
+				},
+			},
+		},
+		{
 			fixture: "stmt_cond",
 			want: database_observability.ExplainPlanNode{
 				Operation: database_observability.ExplainPlanOutputOperationComputeScalar,
@@ -524,6 +563,22 @@ func TestNewExplainPlanOutputFromShowPlanXML_Errors(t *testing.T) {
 		_, err := newExplainPlanOutputFromShowPlanXML([]byte(`<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><BatchSequence><Batch><Statements><StmtCond><Condition /><Then><Statements /></Then></StmtCond></Statements></Batch></BatchSequence></ShowPlanXML>`))
 		require.ErrorContains(t, err, "showplan xml has no root RelOp")
 	})
+
+	for _, test := range []struct {
+		name       string
+		operations string
+	}{
+		{name: "without operations"},
+		{name: "without a root operator", operations: `<Operation OperationType="FetchQuery"><QueryPlan /></Operation>`},
+	} {
+		t.Run("stmt_cursor "+test.name, func(t *testing.T) {
+			showPlan := fmt.Sprintf(`<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan">
+  <BatchSequence><Batch><Statements><StmtCursor><CursorPlan>%s</CursorPlan></StmtCursor></Statements></Batch></BatchSequence>
+</ShowPlanXML>`, test.operations)
+			_, err := newExplainPlanOutputFromShowPlanXML([]byte(showPlan))
+			require.ErrorContains(t, err, "showplan xml cursor has no operation plans")
+		})
+	}
 }
 
 func TestRelOpToExplainPlanNodeClampsNegativeIncrementalCost(t *testing.T) {

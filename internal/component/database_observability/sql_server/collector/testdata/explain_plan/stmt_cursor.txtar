@@ -1,0 +1,30 @@
+Synthetic cursor Showplan with separate populate and fetch operations.
+
+-- stmt_cursor.xml --
+<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan">
+  <BatchSequence>
+    <Batch>
+      <Statements>
+        <StmtCursor StatementType="DECLARE CURSOR">
+          <CursorPlan CursorName="demo_cursor" CursorActualType="FastForward"
+              CursorRequestedType="FastForward" CursorConcurrency="Read Only" ForwardOnly="true">
+            <Operation OperationType="PopulateQuery">
+              <QueryPlan>
+                <RelOp PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="5">
+                  <TableScan><Object Table="[SourceRows]" /></TableScan>
+                </RelOp>
+              </QueryPlan>
+            </Operation>
+            <Operation OperationType="FetchQuery">
+              <QueryPlan>
+                <RelOp PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="1">
+                  <TableScan><Object Table="[CursorWorktable]" /></TableScan>
+                </RelOp>
+              </QueryPlan>
+            </Operation>
+          </CursorPlan>
+        </StmtCursor>
+      </Statements>
+    </Batch>
+  </BatchSequence>
+</ShowPlanXML>
