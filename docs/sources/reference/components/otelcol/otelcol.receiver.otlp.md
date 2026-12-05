@@ -184,7 +184,8 @@ To send telemetry signals to `otelcol.receiver.otlp` with HTTP/JSON, POST to:
 
 Receiving profiles is an [experimental][] feature.
 To receive profiles, set the `stability.level` [flag][] to `experimental` and add at least one consumer to `output.profiles`.
-For OTLP over HTTP, the upstream OpenTelemetry Collector receiver always uses `/v1development/profiles`.
+You can't configure the profiles path.
+The upstream OpenTelemetry Collector receiver always uses `/v1development/profiles`.
 
 [experimental]: https://grafana.com/docs/release-life-cycle/
 [flag]: https://grafana.com/docs/alloy/<ALLOY_VERSION>/reference/cli/run/
@@ -276,7 +277,7 @@ otelcol.exporter.otlphttp "default" {
 ### Receive and export profiles
 
 To run this example, set the `stability.level` [flag][] to `experimental`.
-The example receives profiles over OTLP gRPC or HTTP and exports them over OTLP gRPC.
+The example receives profiles over OTLP gRPC or HTTP and exports them over OTLP gRPC:
 
 ```alloy
 otelcol.receiver.otlp "profiles" {
