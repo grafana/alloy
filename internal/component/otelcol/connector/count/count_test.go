@@ -262,7 +262,27 @@ func TestArguments_UnmarshalAlloy(t *testing.T) {
 			require.NoError(t, err)
 
 			actual := actualConfig.(*countconnector.Config)
+			tc.expected.Profiles = map[string]countconnector.MetricInfo{
+				"profile.count": {
+					Description: "The number of profiles observed.",
+					Attributes:  []countconnector.AttributeConfig{},
+				},
+			}
 			require.Equal(t, tc.expected, *actual)
 		})
 	}
+}
+
+func TestInvalidProfileConditions(t *testing.T) {
+	var args count.Arguments
+	require.NoError(t, syntax.Unmarshal([]byte(`
+		profiles {
+			name = "profile.count"
+			conditions = ["invalid condition"]
+		}
+		output {}
+	`), &args))
+
+	_, err := args.Convert()
+	require.ErrorContains(t, err, "profiles condition")
 }
