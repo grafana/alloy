@@ -4,8 +4,11 @@ package irsymcache
 
 import (
 	"debug/elf"
+	"debug/pe"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -22,12 +25,13 @@ import (
 )
 
 var errUnknownFile = errors.New("unknown file")
+var errPEExecutable = errors.New("PE executable")
 var vdsoPathName = libpf.Intern(process.VdsoPathName)
 
 type cachedMarker int
 
 var cached cachedMarker = 1
-var erroredMarker cachedMarker = 2
+var noTable cachedMarker = 2
 
 type Table interface {
 	Lookup(addr uint64) (SourceInfo, error)
@@ -118,7 +122,7 @@ func NewFSCache(logger *slog.Logger, impl TableFactory, opt Options) (*Resolver,
 			return id.Hash32()
 		})
 	cache.SetOnEvict(func(id libpf.FileID, marker cachedMarker) {
-		if marker == erroredMarker {
+		if marker == noTable {
 			return
 		}
 		// Close and remove the memory-mapped table to prevent memory leak
@@ -206,9 +210,13 @@ func (c *Resolver) ObserveExecutable(fid libpf.FileID, md *reporter.ExecutableMe
 	pid := md.Process.PID()
 	t1 := time.Now()
 	err := c.convert(fid, md)
+	if err == errPEExecutable {
+		c.cache.Add(fid, noTable)
+		return nil
+	}
 	duration := time.Since(t1)
 	if err != nil {
-		c.cache.Add(fid, erroredMarker)
+		c.cache.Add(fid, noTable)
 		if !errors.Is(err, syscall.ESRCH) && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, elf.ErrNoSymbols) {
 			c.logger.Error("conversion failed",
 				"fid", fid.StringNoQuotes(), "elf", md.MappingFile.Value().FileName.String(),
@@ -261,6 +269,15 @@ func (c *Resolver) convert(
 		return errors.New("failed to open elf os file")
 	}
 
+	// PE images can be symbolized by the .NET interpreter without an ELF table.
+	isPE, err := isPEExecutable(src)
+	if err != nil {
+		return err
+	}
+	if isPE {
+		return errPEExecutable
+	}
+
 	dst, err = os.Create(tableFilePath)
 	if err != nil {
 		return err
@@ -275,6 +292,64 @@ func (c *Resolver) convert(
 	}
 	c.cache.Add(fid, cached)
 	return nil
+}
+
+// isPEExecutable checks the image headers. .NET ReadyToRun images can use
+// runtime-specific COFF machine values.
+func isPEExecutable(src *os.File) (bool, error) {
+	var dosHeader [64]byte
+	if _, err := src.ReadAt(dosHeader[:], 0); err != nil {
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		return false, err
+	}
+	if string(dosHeader[:2]) != "MZ" {
+		return false, nil
+	}
+	peOffset := binary.LittleEndian.Uint32(dosHeader[0x3c:])
+	if peOffset < uint32(len(dosHeader)) {
+		return false, nil
+	}
+
+	// The PE signature is followed by the 20-byte COFF header and the
+	// optional header. Executable images must have an optional header.
+	const optionalOffset = 4 + 20
+	var header [optionalOffset + 2]byte
+	if _, err := src.ReadAt(header[:], int64(peOffset)); err != nil {
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		return false, err
+	}
+	if string(header[:4]) != "PE\x00\x00" {
+		return false, nil
+	}
+	coff := header[4:optionalOffset]
+	optionalSize := binary.LittleEndian.Uint16(coff[16:18])
+	characteristics := binary.LittleEndian.Uint16(coff[18:20])
+	if characteristics&pe.IMAGE_FILE_EXECUTABLE_IMAGE == 0 {
+		return false, nil
+	}
+
+	// The fixed fields precede the variable-length data directory array.
+	var minOptionalSize uint16
+	switch binary.LittleEndian.Uint16(header[optionalOffset:]) {
+	case 0x10b: // PE32
+		minOptionalSize = 96
+	case 0x20b: // PE32+
+		minOptionalSize = 112
+	default:
+		return false, nil
+	}
+	if optionalSize < minOptionalSize {
+		return false, nil
+	}
+	info, err := src.Stat()
+	if err != nil {
+		return false, err
+	}
+	return int64(peOffset)+optionalOffset+int64(optionalSize) <= info.Size(), nil
 }
 
 func (c *Resolver) convertAsync(src, dst *os.File) error {
@@ -297,7 +372,7 @@ func (c *Resolver) ResolveAddress(
 ) (SourceInfo, error) {
 
 	v, known := c.cache.Get(fid)
-	if !known || v == erroredMarker {
+	if !known || v == noTable {
 		return SourceInfo{}, errUnknownFile
 	}
 
