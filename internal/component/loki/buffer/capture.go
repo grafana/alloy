@@ -6,6 +6,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/grafana/loki/pkg/push"
+
 	"github.com/grafana/alloy/internal/component/common/loki"
 )
 
@@ -37,6 +39,7 @@ func (c *Component) runReceiver(ctx context.Context) {
 				case c.queue <- e:
 				default:
 					c.metrics.droppedEntries.WithLabelValues("", reasonQueueFull).Inc()
+					c.noteLostToQueue(e)
 				}
 				continue
 			}
@@ -134,7 +137,43 @@ func (c *Component) runWriter(ctx context.Context, receiverDone <-chan struct{})
 				c.flushAll(ws)
 				c.evictAll(ws, time.Now())
 			})
+			c.saveState()
 		}
+	}
+}
+
+func (c *Component) noteLostToQueue(e loki.Entry) {
+	v := c.view.Load()
+	if v == nil || len(v.live) == 0 {
+		return
+	}
+	name, _, lbls, ok := v.route(e)
+	if !ok {
+		return
+	}
+	if act := v.matchLive(time.Now(), name, lbls, e.Line); act != nil {
+		c.store.addForwardLost(act.label, name, reasonQueueFull, 1)
+	}
+}
+
+// saveState writes the state file if anything changed, so forwarding counts
+// and evictions survive a crash.
+func (c *Component) saveState() {
+	// updatePartitionMeta can't recreate the meta of a partition Update just
+	// removed, so this doesn't need c.mu.
+	for _, p := range c.view.Load().partitions {
+		c.store.updatePartitionMeta(p.name, p.getMeta())
+	}
+
+	if err := c.store.saveIfDirty(); err != nil {
+		c.noteDiskError(err)
+		c.warns.warn(c.opts.Logger, "state-save", "failed to save activation state", "err", err)
+	}
+}
+
+func (c *Component) syncPartitionMetaLocked() {
+	for name, p := range c.partitions {
+		c.store.updatePartitionMeta(name, p.getMeta())
 	}
 }
 
@@ -143,25 +182,22 @@ func (c *Component) runWriter(ctx context.Context, receiverDone <-chan struct{})
 func (c *Component) capture(ws *writerState, e loki.Entry) {
 	v := c.view.Load()
 
-	name := string(e.Labels[v.label])
-	p, ok := v.partitions[name]
+	name, p, lbls, ok := v.route(e)
 	if !ok {
 		c.metrics.droppedEntries.WithLabelValues("", reasonUnknownPartition).Inc()
 		return
 	}
 
-	lbls := withoutLabel(e.Labels, v.label)
-
 	// Entries that match a live activation go to forward_to instead of
 	// waiting for a replay. They keep everything they were received with
 	// except the partition label, and get no replay marker.
 	if len(v.live) > 0 {
-		now := time.Now()
-		for _, act := range v.live {
-			if now.Before(act.until) && act.selector.Matches(lbls, e.Line) {
-				c.forward(ws, name, lbls, e)
-				return
+		if act := v.matchLive(time.Now(), name, lbls, e.Line); act != nil {
+			if act.id != "" {
+				e.StructuredMetadata = withMetadata(e.StructuredMetadata, ActivationMetadataName, act.id)
 			}
+			c.forward(ws, name, act.label, lbls, e)
+			return
 		}
 	}
 
@@ -175,6 +211,20 @@ func (c *Component) capture(ws *writerState, e loki.Entry) {
 	if b.bytes >= p.batchBytes {
 		c.flush(ws, p, b)
 	}
+}
+
+// withMetadata returns a copy of meta with name set to value. The input is
+// shared with other receivers of the same fanout, so it must not be modified.
+func withMetadata(meta push.LabelsAdapter, name, value string) push.LabelsAdapter {
+	out := make(push.LabelsAdapter, 0, len(meta)+1)
+	out = append(out, meta...)
+	for i := range out {
+		if out[i].Name == name {
+			out[i].Value = value
+			return out
+		}
+	}
+	return append(out, push.LabelAdapter{Name: name, Value: value})
 }
 
 func (c *Component) flushAll(ws *writerState) {

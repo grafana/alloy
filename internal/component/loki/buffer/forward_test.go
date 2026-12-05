@@ -106,8 +106,141 @@ func TestForwardSpoolOverflow(t *testing.T) {
 			require.Eventually(t, func() bool {
 				return testutil.ToFloat64(c.metrics.forwardedEntries.WithLabelValues("p"))+dropped() == float64(total)
 			}, waitTimeout, 10*time.Millisecond)
+
+			// The activation is told about every entry it didn't get. The
+			// forwarder adds its counts once a second.
+			label := activationLabel("", identityKey(args.Activations[0]))
+			require.Eventually(t, func() bool {
+				return activationReportFor(t, c, label).partitions["p"].forwarded == int64(total)-int64(dropped())
+			}, waitTimeout, 10*time.Millisecond)
+			rep := activationReportFor(t, c, label).partitions["p"]
+			require.Equal(t, int64(dropped()), rep.lost[reasonSpoolFull]+rep.lost[reasonQueueFull])
 		})
 	}
+}
+
+func TestForwardActivation(t *testing.T) {
+	now := time.Now()
+	activation := func(id string, from time.Time, partitions ...string) ActivationArguments {
+		act := testActivation(t, `{app="a"}`, from, now.Add(time.Hour))
+		act.ID = id
+		if len(partitions) > 0 {
+			act.Partitions = partitions
+		}
+		return act
+	}
+
+	tests := []struct {
+		name        string
+		activations []ActivationArguments
+		// wantID is the activation entries are forwarded for, or empty if
+		// they are stored instead.
+		wantID string
+	}{
+		{
+			name:        "marks and counts entries for the matching activation",
+			activations: []ActivationArguments{activation("act-1", now)},
+			wantID:      "act-1",
+		},
+		{
+			name:        "the activation with the earliest from wins",
+			activations: []ActivationArguments{activation("b", now), activation("z", now.Add(-time.Minute))},
+			wantID:      "z",
+		},
+		{
+			name:        "doesn't forward entries of partitions the activation doesn't name",
+			activations: []ActivationArguments{activation("act-1", now, "q")},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := testArgs(testPartition("p"), testPartition("q"))
+			args.Activations = tt.activations
+			h := startHarness(t, t.TempDir(), args)
+			c := h.component(t)
+
+			const total = 10
+			for i := range total {
+				h.send(t, testLogEntry("p", "a", now, fmt.Sprintf("live %02d", i)))
+			}
+
+			if tt.wantID == "" {
+				h.waitCaptured(t, "p", total)
+				require.Empty(t, h.out.Entries())
+				return
+			}
+			requireForwardedOnce(t, h, total)
+			for _, e := range h.out.Entries() {
+				require.Equal(t, tt.wantID, metadataValue(e, ActivationMetadataName))
+			}
+			require.Eventually(t, func() bool {
+				return activationReportFor(t, c, tt.wantID).partitions["p"].forwarded == total
+			}, waitTimeout, 10*time.Millisecond)
+		})
+	}
+}
+
+func TestDrainForward(t *testing.T) {
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		paused  bool
+		// want is how many of the three waiting entries are forwarded.
+		want int
+	}{
+		{name: "forwards spooled and queued entries", timeout: time.Minute, want: 3},
+		{name: "gives up at the timeout", timeout: 100 * time.Millisecond, paused: true},
+		{name: "does nothing without a timeout", timeout: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, out := newTestComponent(t)
+			c.forwardDrainTimeout.Store(int64(tt.timeout))
+			if tt.paused {
+				out.Pause()
+				t.Cleanup(out.Resume)
+			}
+
+			b := newBatch()
+			for _, line := range []string{"s0", "s1"} {
+				b.add(spoolLabels(model.LabelSet{"app": "a"}, "p", ""), entryAt(time.Now(), line).entry)
+			}
+			c.flushSpool(b, spoolForce)
+			c.live <- liveEntry{partition: "p", entry: loki.NewEntry(model.LabelSet{"app": "a"}, entryAt(time.Now(), "l0").entry)}
+
+			start := time.Now()
+			c.drainForward()
+			require.Less(t, time.Since(start), tt.timeout+waitTimeout)
+			if tt.want > 0 {
+				require.Eventually(t, func() bool { return len(out.Entries()) == tt.want }, waitTimeout, 10*time.Millisecond)
+			} else {
+				require.Empty(t, out.Entries())
+			}
+
+			// Like the next run would, forward what is on disk: every waiting
+			// entry, including the ones the drain sent.
+			out.Resume()
+			c.spoolLive()
+			require.NoError(t, c.forwardSpooled(t.Context(), true))
+			require.Eventually(t, func() bool { return len(out.Entries()) == tt.want+3 }, waitTimeout, 10*time.Millisecond)
+		})
+	}
+}
+
+// activationReportFor returns what the metrics show for the activation with
+// label.
+func activationReportFor(t *testing.T, c *Component, label string) activationReport {
+	t.Helper()
+	reports, _ := c.store.reports(time.Now())
+	for _, r := range reports {
+		if r.label == label {
+			return r
+		}
+	}
+	require.FailNow(t, "no report for activation "+label)
+	return activationReport{}
 }
 
 func TestForwardSurvivesRestart(t *testing.T) {
@@ -134,7 +267,7 @@ func TestForwardSpooledResumesFromCursor(t *testing.T) {
 	c, out := newTestComponent(t)
 	for _, line := range []string{"r0", "r1", "r2"} {
 		b := newBatch()
-		b.add(spoolLabels(model.LabelSet{"app": "a"}, "p"), entryAt(time.Now(), line).entry)
+		b.add(spoolLabels(model.LabelSet{"app": "a"}, "p", ""), entryAt(time.Now(), line).entry)
 		require.NoError(t, c.spool.append(b, false))
 	}
 	segs, err := c.spool.p.segments()
@@ -143,7 +276,7 @@ func TestForwardSpooledResumesFromCursor(t *testing.T) {
 
 	// The first two records were forwarded before a restart.
 	c.spool.cursor = spoolCursor{Segment: first, Record: 2}
-	require.NoError(t, c.forwardSpooled(t.Context()))
+	require.NoError(t, c.forwardSpooled(t.Context(), true))
 
 	require.Eventually(t, func() bool { return len(out.Entries()) == 1 }, waitTimeout, 10*time.Millisecond)
 	e := out.Entries()[0]

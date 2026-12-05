@@ -12,6 +12,7 @@ import (
 
 	"github.com/alecthomas/units"
 	"github.com/grafana/loki/pkg/push"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
@@ -119,6 +120,59 @@ func TestBufferActivationCutover(t *testing.T) {
 	}
 	require.Positive(t, replayed)
 	require.Positive(t, forwarded)
+}
+
+func TestBufferDetectsUncleanStop(t *testing.T) {
+	dataPath := t.TempDir()
+	args := testArgs(testPartition("p"))
+	unclean := func(h *harness) int64 {
+		_, n := h.component(t).store.reports(time.Now())
+		return n
+	}
+
+	h := startHarness(t, dataPath, args)
+	h.stop()
+	h = startHarness(t, dataPath, args)
+	require.Zero(t, unclean(h), "a clean stop isn't counted")
+	h.stop()
+
+	// A crash leaves the marker of the running component behind.
+	require.NoError(t, os.WriteFile(filepath.Join(dataPath, runningFile), nil, 0o644))
+	h = startHarness(t, dataPath, args)
+	require.Equal(t, int64(1), unclean(h))
+	h.stop()
+
+	// The count survives later clean restarts.
+	h = startHarness(t, dataPath, args)
+	require.Equal(t, int64(1), unclean(h))
+}
+
+func TestBufferKeepsDataWhenAPartitionFailsToOpen(t *testing.T) {
+	dataPath := t.TempDir()
+	h := startHarness(t, dataPath, testArgs(testPartition("a")))
+	h.send(t, testLogEntry("a", "a", time.Now(), "kept"))
+	h.waitCaptured(t, "a", 1)
+	h.stop()
+
+	// A file where partition b's directory should be makes opening it fail.
+	require.NoError(t, os.WriteFile(filepath.Join(dataPath, partitionsDir, "b"), nil, 0o644))
+	opts := component.Options{
+		ID:            "loki.buffer.test",
+		Logger:        logging.NewSlogNop(),
+		DataPath:      dataPath,
+		Registerer:    prometheus.NewRegistry(),
+		OnStateChange: func(component.Exports) {},
+	}
+	_, err := New(opts, testArgs(testPartition("a"), testPartition("b")))
+	require.Error(t, err)
+
+	segs, err := listSegments(filepath.Join(dataPath, partitionsDir, "a"))
+	require.NoError(t, err)
+	var size int64
+	for _, s := range segs {
+		size += s.size
+	}
+	require.Positive(t, size, "partition a still holds its entries")
 }
 
 func TestBufferRemovePartition(t *testing.T) {

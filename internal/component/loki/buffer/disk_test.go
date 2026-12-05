@@ -44,6 +44,10 @@ func TestMakeRoomKeepsNewestEntries(t *testing.T) {
 	require.Equal(t, fmt.Sprintf("%02d", records-1), stored[len(stored)-1].entries[0].Line[:2])
 	require.Zero(t, testutil.ToFloat64(c.metrics.droppedEntries.WithLabelValues("p", reasonDiskFull)))
 	require.Zero(t, testutil.ToFloat64(c.metrics.droppedEntries.WithLabelValues("p", reasonWriteError)))
+
+	// Removing entries to make room moves where the partition's coverage
+	// starts.
+	require.False(t, p.getMeta().EvictedThrough.IsZero())
 }
 
 func TestSpoolTakesRoomFromPartitions(t *testing.T) {
@@ -78,7 +82,7 @@ func TestSpoolTakesRoomFromPartitions(t *testing.T) {
 	c.diskFree = fakeDisk(units.Base2Bytes(dirSize(t, dirs...))+8*units.MiB-512*units.KiB, dirs...)
 
 	b := newBatch()
-	b.add(spoolLabels(model.LabelSet{"app": "a"}, "older"), entryAt(now, "live line").entry)
+	b.add(spoolLabels(model.LabelSet{"app": "a"}, "older", ""), entryAt(now, "live line").entry)
 	require.True(t, c.flushSpool(b, spoolKeep))
 
 	// The globally oldest segments went first, all from "older".

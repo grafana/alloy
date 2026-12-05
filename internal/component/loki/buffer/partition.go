@@ -58,6 +58,7 @@ type partition struct {
 	wl     *wlog.WL
 	closed bool
 	buf    []byte
+	meta   partitionMeta
 }
 
 func openPartition(logger *slog.Logger, dir string, cfg PartitionArguments) (*partition, error) {
@@ -75,6 +76,35 @@ func openPartition(logger *slog.Logger, dir string, cfg PartitionArguments) (*pa
 		cfg:         cfg,
 		wl:          wl,
 	}, nil
+}
+
+// partitionMetaFor returns what the partition at dir holds when no saved
+// metadata exists. A partition that already has data has held it at least
+// since its oldest segment was last written.
+func partitionMetaFor(dir string, now time.Time) partitionMeta {
+	segs, err := listSegments(dir)
+	if err == nil && len(segs) > 0 && segs[0].size > 0 && segs[0].mtime.Before(now) {
+		return partitionMeta{CreatedAt: segs[0].mtime}
+	}
+	return partitionMeta{CreatedAt: now}
+}
+
+func (p *partition) getMeta() partitionMeta {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.meta
+}
+
+func (p *partition) setMeta(m partitionMeta) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.meta = m
+}
+
+func (p *partition) noteEvictedLocked(mtime time.Time) {
+	if mtime.After(p.meta.EvictedThrough) {
+		p.meta.EvictedThrough = mtime
+	}
 }
 
 func (p *partition) config() PartitionArguments {
@@ -212,11 +242,15 @@ func (p *partition) evict(now time.Time) (int64, error) {
 	}
 
 	keepFrom := -1
+	var evicted time.Time
 	for i := 0; i < len(segs)-1; i++ {
 		s := segs[i]
 		if total > int64(p.cfg.MaxBytes) || now.Sub(s.mtime) > p.cfg.MaxAge {
 			total -= s.size
 			keepFrom = segs[i+1].index
+			if s.mtime.After(evicted) {
+				evicted = s.mtime
+			}
 			continue
 		}
 		break
@@ -226,6 +260,7 @@ func (p *partition) evict(now time.Time) (int64, error) {
 		if err := p.wl.Truncate(keepFrom); err != nil {
 			return total, err
 		}
+		p.noteEvictedLocked(evicted)
 	}
 	return total, nil
 }
@@ -244,10 +279,19 @@ func (p *partition) oldestClosed() (segmentInfo, bool) {
 	return segs[0], true
 }
 
-// dropThrough removes segment k and every segment before it. Segment k must
-// be closed.
-func (p *partition) dropThrough(k int) error {
-	return p.truncate(k + 1)
+// dropThrough removes segment s and every segment before it. Segment s must
+// be the oldest closed segment.
+func (p *partition) dropThrough(s segmentInfo) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errPartitionClosed
+	}
+	if err := p.wl.Truncate(s.index + 1); err != nil {
+		return err
+	}
+	p.noteEvictedLocked(s.mtime)
+	return nil
 }
 
 // truncate removes the segments below index before.

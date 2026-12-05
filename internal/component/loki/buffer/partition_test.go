@@ -100,8 +100,25 @@ func TestPartitionEvict(t *testing.T) {
 			segs, err = p.segments()
 			require.NoError(t, err)
 			require.Equal(t, tt.wantFirst, segs[0].index)
+
+			// The newest removed segment bounds what the partition still
+			// covers.
+			require.WithinDuration(t, now.Add(-tt.ageOf(tt.wantFirst-1)), p.getMeta().EvictedThrough, time.Second)
 		})
 	}
+}
+
+func TestPartitionMetaFor(t *testing.T) {
+	now := time.Now()
+	p := newTestPartition(t, testPartition("p"))
+	require.Equal(t, now, partitionMetaFor(p.dir, now).CreatedAt, "a partition without data starts now")
+
+	writeEntries(t, p, entryAt(now, "line"))
+	_, err := p.snapshot()
+	require.NoError(t, err)
+	written := now.Add(-time.Hour)
+	require.NoError(t, os.Chtimes(wlog.SegmentName(p.dir, 0), written, written))
+	require.WithinDuration(t, written, partitionMetaFor(p.dir, now).CreatedAt, time.Second, "existing data counts from its oldest write")
 }
 
 func TestPartitionSnapshotAndReopen(t *testing.T) {

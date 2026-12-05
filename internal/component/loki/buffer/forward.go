@@ -30,6 +30,10 @@ const (
 	// spoolPartitionLabel carries the partition of a spooled entry. It is
 	// removed before the entry is forwarded.
 	spoolPartitionLabel model.LabelName = "__loki_buffer_partition__"
+
+	// spoolActivationLabel carries the label of the activation a spooled
+	// entry is forwarded for. It is removed before the entry is forwarded.
+	spoolActivationLabel model.LabelName = "__loki_buffer_activation__"
 )
 
 var errSpoolFull = errors.New("forward spool is full")
@@ -47,21 +51,23 @@ const (
 )
 
 // liveEntry is an entry to forward because it matches a live activation.
+// activation is the label the activation is counted under.
 type liveEntry struct {
-	partition string
-	entry     loki.Entry
+	partition  string
+	activation string
+	entry      loki.Entry
 }
 
 // forward hands e to the forwarder without blocking the writer. If the live
 // queue is full, e waits in the spool on disk instead. c.captureMu must be
 // held.
-func (c *Component) forward(ws *writerState, partition string, lbls model.LabelSet, e loki.Entry) {
+func (c *Component) forward(ws *writerState, partition, activation string, lbls model.LabelSet, e loki.Entry) {
 	fwd := e
 	fwd.Labels = lbls
 	select {
-	case c.live <- liveEntry{partition: partition, entry: fwd}:
+	case c.live <- liveEntry{partition: partition, activation: activation, entry: fwd}:
 	default:
-		ws.spool.add(spoolLabels(lbls, partition), e.Entry)
+		ws.spool.add(spoolLabels(lbls, partition, activation), e.Entry)
 		if ws.spool.bytes >= c.spool.p.batchBytes {
 			c.flushWriterSpool(ws)
 		}
@@ -94,12 +100,11 @@ func (c *Component) moveToLive(b *batch) {
 	rest := newBatch()
 	full := false
 	for _, s := range b.streams {
-		partition := string(s.labels[spoolPartitionLabel])
-		lbls := withoutLabel(s.labels, spoolPartitionLabel)
+		lbls, partition, activation := splitSpoolLabels(s.labels)
 		for _, e := range s.entries {
 			if !full {
 				select {
-				case c.live <- liveEntry{partition: partition, entry: loki.NewEntry(lbls.Clone(), e)}:
+				case c.live <- liveEntry{partition: partition, activation: activation, entry: loki.NewEntry(lbls.Clone(), e)}:
 					continue
 				default:
 					full = true
@@ -111,10 +116,23 @@ func (c *Component) moveToLive(b *batch) {
 	*b = *rest
 }
 
-func spoolLabels(lbls model.LabelSet, partition string) model.LabelSet {
+func spoolLabels(lbls model.LabelSet, partition, activation string) model.LabelSet {
 	out := lbls.Clone()
 	out[spoolPartitionLabel] = model.LabelValue(partition)
+	if activation != "" {
+		out[spoolActivationLabel] = model.LabelValue(activation)
+	}
 	return out
+}
+
+func splitSpoolLabels(lbls model.LabelSet) (model.LabelSet, string, string) {
+	out := make(model.LabelSet, len(lbls))
+	for k, v := range lbls {
+		if k != spoolPartitionLabel && k != spoolActivationLabel {
+			out[k] = v
+		}
+	}
+	return out, string(lbls[spoolPartitionLabel]), string(lbls[spoolActivationLabel])
 }
 
 // flushSpool appends b to the spool and resets it. It returns false if the
@@ -128,7 +146,7 @@ func (c *Component) flushSpool(b *batch, mode spoolMode) bool {
 	// space from any partition.
 	c.makeRoom(c.spool.p.dir, c.spool.p.segmentSize, c.partitionList())
 
-	counts := entriesByPartition(b)
+	counts := entriesBySource(b)
 	err := c.spool.append(b, mode == spoolForce)
 	if err != nil && mode == spoolKeep {
 		if !errors.Is(err, errSpoolFull) {
@@ -142,8 +160,8 @@ func (c *Component) flushSpool(b *batch, mode spoolMode) bool {
 	reason := ""
 	switch {
 	case err == nil:
-		for partition, n := range counts {
-			c.metrics.spooledEntries.WithLabelValues(partition).Add(float64(n))
+		for src, n := range counts {
+			c.metrics.spooledEntries.WithLabelValues(src.partition).Add(float64(n))
 		}
 		select {
 		case c.spoolSignal <- struct{}{}:
@@ -161,16 +179,25 @@ func (c *Component) flushSpool(b *batch, mode spoolMode) bool {
 		c.noteDiskError(err)
 		c.warns.warn(c.opts.Logger, "spool-drop", "dropping entries to forward: failed to write them to the forward spool", "err", err)
 	}
-	for partition, n := range counts {
-		c.metrics.droppedEntries.WithLabelValues(partition, reason).Add(float64(n))
+	for src, n := range counts {
+		c.metrics.droppedEntries.WithLabelValues(src.partition, reason).Add(float64(n))
+		if src.activation != "" {
+			c.store.addForwardLost(src.activation, src.partition, reason, int64(n))
+		}
 	}
 	return true
 }
 
-func entriesByPartition(b *batch) map[string]int {
-	counts := make(map[string]int, 1)
+type entrySource struct {
+	partition  string
+	activation string
+}
+
+func entriesBySource(b *batch) map[entrySource]int {
+	counts := make(map[entrySource]int, 1)
 	for _, s := range b.streams {
-		counts[string(s.labels[spoolPartitionLabel])] += len(s.entries)
+		src := entrySource{partition: string(s.labels[spoolPartitionLabel]), activation: string(s.labels[spoolActivationLabel])}
+		counts[src] += len(s.entries)
 	}
 	return counts
 }
@@ -181,9 +208,43 @@ func (c *Component) spoolLive() {
 	b := newBatch()
 	for range len(c.live) {
 		le := <-c.live
-		b.add(spoolLabels(le.entry.Labels, le.partition), le.entry.Entry)
+		b.add(spoolLabels(le.entry.Labels, le.partition, le.activation), le.entry.Entry)
 	}
 	c.flushSpool(b, spoolForce)
+}
+
+// drainForward forwards entries still waiting in the spool and the live
+// queue for up to the forward_drain_timeout, so they arrive before a stop
+// instead of after the next start. Run calls it after the forwarder stopped
+// and before it spools the rest.
+func (c *Component) drainForward() {
+	timeout := time.Duration(c.forwardDrainTimeout.Load())
+	if timeout <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	defer c.flushForwarded()
+
+	// Everything sent here also stays on disk, so it is forwarded again
+	// after a restart if the destination didn't get it before the stop.
+	if err := c.forwardSpooled(ctx, false); err != nil {
+		return
+	}
+	kept := newBatch()
+	defer c.flushSpool(kept, spoolForce)
+	for {
+		select {
+		case le := <-c.live:
+			kept.add(spoolLabels(le.entry.Labels, le.partition, le.activation), le.entry.Entry)
+			if err := c.fanout.Send(ctx, le.entry); err != nil {
+				return
+			}
+			c.countForwarded(le.partition, le.activation, le.entry)
+		default:
+			return
+		}
+	}
 }
 
 // runForwarder sends entries that match a live activation to forward_to,
@@ -192,9 +253,10 @@ func (c *Component) spoolLive() {
 func (c *Component) runForwarder(ctx context.Context) {
 	ticker := time.NewTicker(flushInterval)
 	defer ticker.Stop()
+	defer c.flushForwarded()
 
 	for {
-		if err := c.forwardSpooled(ctx); err != nil {
+		if err := c.forwardSpooled(ctx, true); err != nil {
 			return
 		}
 
@@ -214,27 +276,44 @@ func (c *Component) runForwarder(ctx context.Context) {
 				// Keep the entry for the next run. A receiver that got it
 				// before the error gets it again.
 				b := newBatch()
-				b.add(spoolLabels(le.entry.Labels, le.partition), le.entry.Entry)
+				b.add(spoolLabels(le.entry.Labels, le.partition, le.activation), le.entry.Entry)
 				c.flushSpool(b, spoolForce)
 				return
 			}
-			c.countForwarded(le.partition, le.entry)
+			c.countForwarded(le.partition, le.activation, le.entry)
 		case <-c.spoolSignal:
 		case <-ticker.C:
+			c.flushForwarded()
 		}
 	}
 }
 
-func (c *Component) countForwarded(partition string, e loki.Entry) {
+func (c *Component) countForwarded(partition, activation string, e loki.Entry) {
 	c.metrics.forwardedEntries.WithLabelValues(partition).Inc()
 	c.metrics.forwardedBytes.WithLabelValues(partition).Add(float64(e.Size()))
+	if activation != "" {
+		if c.fwdPending == nil {
+			c.fwdPending = map[entrySource]int64{}
+		}
+		c.fwdPending[entrySource{partition: partition, activation: activation}]++
+	}
 }
 
-// forwardSpooled sends every spooled entry that wasn't sent yet. It only
-// returns an error when ctx is canceled.
-func (c *Component) forwardSpooled(ctx context.Context) error {
+// flushForwarded adds the forwarded entries counted since the last call to
+// the store.
+func (c *Component) flushForwarded() {
+	for src, n := range c.fwdPending {
+		c.store.addForwarded(src.activation, src.partition, n)
+	}
+	clear(c.fwdPending)
+}
+
+// forwardSpooled sends every spooled entry that wasn't sent yet. Unless
+// advance is set, it leaves them in the spool to be sent again on the next
+// run. It only returns an error when ctx is canceled.
+func (c *Component) forwardSpooled(ctx context.Context, advance bool) error {
 	s := c.spool
-	if time.Now().Before(s.retryAt) || !s.pending.Swap(false) {
+	if advance && (time.Now().Before(s.retryAt) || !s.pending.Swap(false)) {
 		return nil
 	}
 
@@ -255,34 +334,37 @@ func (c *Component) forwardSpooled(ctx context.Context) error {
 		return failed(err)
 	}
 
+	cur := s.cursor
 	for _, seg := range segs {
 		if seg.index >= cut {
 			break
 		}
-		if seg.index < s.cursor.Segment {
+		if seg.index < cur.Segment {
 			continue
 		}
-		if seg.index > s.cursor.Segment {
-			s.cursor = spoolCursor{Segment: seg.index}
+		if seg.index > cur.Segment {
+			cur = spoolCursor{Segment: seg.index}
 		}
 
 		err := readSegment(s.p.dir, seg.index, func(rec int, streams []stream) error {
-			if rec < s.cursor.Record {
+			if rec < cur.Record {
 				return nil
 			}
 			for _, st := range streams {
-				partition := string(st.labels[spoolPartitionLabel])
-				lbls := withoutLabel(st.labels, spoolPartitionLabel)
+				lbls, partition, activation := splitSpoolLabels(st.labels)
 				for _, e := range st.entries {
 					entry := loki.NewEntry(lbls.Clone(), e)
 					if err := c.fanout.Send(ctx, entry); err != nil {
 						return err
 					}
-					c.countForwarded(partition, entry)
+					c.countForwarded(partition, activation, entry)
 				}
 			}
-			s.cursor.Record = rec + 1
-			s.saveCursor(c.opts.Logger, false)
+			cur.Record = rec + 1
+			if advance {
+				s.cursor = cur
+				s.saveCursor(c.opts.Logger, false)
+			}
 			return nil
 		})
 
@@ -295,7 +377,11 @@ func (c *Component) forwardSpooled(ctx context.Context) error {
 			c.warns.warn(c.opts.Logger, "spool-corrupt", "skipping the unreadable rest of a forward spool segment", "segment", seg.index, "err", err)
 		}
 
-		s.cursor = spoolCursor{Segment: seg.index + 1}
+		cur = spoolCursor{Segment: seg.index + 1}
+		if !advance {
+			continue
+		}
+		s.cursor = cur
 		s.saveCursor(c.opts.Logger, true)
 		if err := s.p.truncate(seg.index + 1); err != nil {
 			c.warns.warn(c.opts.Logger, "spool-truncate", "failed to remove forwarded spool segments", "err", err)

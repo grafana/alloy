@@ -62,7 +62,7 @@ func (c *Component) makeRoom(dir string, segmentSize int, victims []*partition) 
 			return
 		}
 
-		if err := oldest.dropThrough(oldestSeg.index); err != nil {
+		if err := oldest.dropThrough(oldestSeg); err != nil {
 			c.noteDiskError(err)
 			c.warns.warn(c.opts.Logger, "disk-low-error:"+oldest.name, "failed to remove old entries to make room on the disk", "partition", oldest.name, "err", err)
 			return

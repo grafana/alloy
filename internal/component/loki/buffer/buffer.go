@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +51,11 @@ const (
 	liveQueueSize = 1_000
 
 	partitionsDir = "partitions"
+
+	// runningFile exists in the data directory while the component runs. If
+	// it is there when the component starts, the last run didn't stop
+	// cleanly.
+	runningFile = "running"
 )
 
 var (
@@ -68,13 +75,22 @@ type Component struct {
 	store    *stateStore
 	limiter  *rate.Limiter
 
-	replayMaxBytes  atomic.Int64
-	blockOnOverflow atomic.Bool
-	replaySignal    chan struct{}
-	spoolSignal     chan struct{}
+	// addedReplays counts the replays Update added, so counting can make way
+	// for them.
+	addedReplays atomic.Int64
+
+	replayMaxBytes      atomic.Int64
+	blockOnOverflow     atomic.Bool
+	forwardDrainTimeout atomic.Int64
+	replaySignal        chan struct{}
+	spoolSignal         chan struct{}
 	// roomFreed is signaled when the forwarder makes room in the spool or the
 	// live queue for entries the writer holds.
 	roomFreed chan struct{}
+
+	// fwdPending counts forwarded entries by source until the forwarder adds
+	// them to the store. Only the forwarder uses it.
+	fwdPending map[entrySource]int64
 
 	// warns limits how often disk errors are logged.
 	warns warnLimiter
@@ -112,10 +128,45 @@ type view struct {
 }
 
 // liveActivation forwards matching entries instead of storing them until
-// until.
+// until. id is stamped on forwarded entries when set, and label names the
+// activation in metrics. partitions limits it to those partitions; nil means
+// all of them.
 type liveActivation struct {
-	selector logql.Selector
-	until    time.Time
+	selector   logql.Selector
+	from       time.Time
+	until      time.Time
+	id         string
+	label      string
+	partitions map[string]struct{}
+}
+
+// matchLive returns the live activation an entry of partition is forwarded
+// for, or nil. When several match, the one with the earliest from wins, and
+// then the smallest label; Update keeps live in that order.
+func (v *view) matchLive(now time.Time, partition string, lbls model.LabelSet, line string) *liveActivation {
+	for i := range v.live {
+		act := &v.live[i]
+		if !now.Before(act.until) {
+			continue
+		}
+		if act.partitions != nil {
+			if _, ok := act.partitions[partition]; !ok {
+				continue
+			}
+		}
+		if act.selector.Matches(lbls, line) {
+			return act
+		}
+	}
+	return nil
+}
+
+func (v *view) route(e loki.Entry) (name string, p *partition, lbls model.LabelSet, ok bool) {
+	name = string(e.Labels[v.label])
+	if p, ok = v.partitions[name]; !ok {
+		return name, nil, nil, false
+	}
+	return name, p, withoutLabel(e.Labels, v.label), true
 }
 
 // New creates a new loki.buffer component.
@@ -134,6 +185,10 @@ func newComponent(o component.Options, args Arguments, queueSize int) (*Componen
 		// is better than not buffering at all.
 		o.Logger.Warn("failed to load activation state, starting with an empty state", "err", err)
 	}
+	if _, err := os.Stat(filepath.Join(o.DataPath, runningFile)); err == nil {
+		o.Logger.Warn("loki.buffer didn't stop cleanly last time; entries it hadn't written to disk yet may be lost")
+		store.noteUncleanRestart()
+	}
 
 	c := &Component{
 		opts:         o,
@@ -149,6 +204,7 @@ func newComponent(o component.Options, args Arguments, queueSize int) (*Componen
 		diskFree:     freeBytes,
 		partitions:   map[string]*partition{},
 	}
+	registerActivationCollector(o.Registerer, store)
 
 	if err := c.removeUnconfiguredPartitions(args); err != nil {
 		return nil, err
@@ -173,6 +229,12 @@ func newComponent(o component.Options, args Arguments, queueSize int) (*Componen
 // removeUnconfiguredPartitions deletes the data of partitions that were
 // removed from the config while Alloy wasn't running.
 func (c *Component) removeUnconfiguredPartitions(args Arguments) error {
+	configured := make(map[string]struct{}, len(args.Partitions))
+	for _, p := range args.Partitions {
+		configured[p.Name] = struct{}{}
+	}
+	c.store.retainPartitionMeta(configured)
+
 	dir := filepath.Join(c.opts.DataPath, partitionsDir)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -180,11 +242,6 @@ func (c *Component) removeUnconfiguredPartitions(args Arguments) error {
 	}
 	if err != nil {
 		return err
-	}
-
-	configured := make(map[string]struct{}, len(args.Partitions))
-	for _, p := range args.Partitions {
-		configured[p.Name] = struct{}{}
 	}
 	for _, e := range entries {
 		if _, ok := configured[e.Name()]; ok {
@@ -200,14 +257,24 @@ func (c *Component) removeUnconfiguredPartitions(args Arguments) error {
 
 // Run implements component.Component.
 func (c *Component) Run(ctx context.Context) error {
+	running := filepath.Join(c.opts.DataPath, runningFile)
+	if err := os.WriteFile(running, nil, 0o644); err != nil {
+		c.opts.Logger.Warn("failed to mark the data directory as in use; an unclean stop won't be detected", "err", err)
+	}
+
 	defer func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.stopped = true
 		c.closePartitionsLocked()
 		c.spool.close()
+		c.syncPartitionMetaLocked()
 		if err := c.store.save(); err != nil {
 			c.opts.Logger.Warn("failed to save activation state", "err", err)
+			return
+		}
+		if err := os.Remove(running); err != nil && !errors.Is(err, os.ErrNotExist) {
+			c.opts.Logger.Warn("failed to mark the data directory as no longer in use", "err", err)
 		}
 	}()
 
@@ -222,7 +289,7 @@ func (c *Component) Run(ctx context.Context) error {
 	wg.Go(func() { c.runReplay(ctx) })
 	wg.Wait()
 
-	// Keep entries that are still waiting to be forwarded for the next run.
+	c.drainForward()
 	c.spoolLive()
 	return nil
 }
@@ -239,18 +306,30 @@ func (c *Component) Update(args component.Arguments) error {
 
 	// Open new partitions first, so a failure leaves the running config
 	// untouched.
+	now := time.Now()
 	opened := map[string]*partition{}
 	for _, cfg := range newArgs.Partitions {
 		if _, ok := c.partitions[cfg.Name]; ok {
 			continue
 		}
-		p, err := openPartition(c.opts.Logger, filepath.Join(c.opts.DataPath, partitionsDir, cfg.Name), cfg)
+		dir := filepath.Join(c.opts.DataPath, partitionsDir, cfg.Name)
+		meta, ok := c.store.partitionMeta(cfg.Name)
+		if !ok {
+			meta = partitionMetaFor(dir, now)
+		}
+		p, err := openPartition(c.opts.Logger, dir, cfg)
 		if err != nil {
+			// Keep the data of the others; they may hold entries from an
+			// earlier run.
 			for _, p := range opened {
-				_ = p.remove()
+				_ = p.close()
 			}
 			return err
 		}
+		if !ok {
+			meta = c.store.createPartitionMeta(cfg.Name, meta)
+		}
+		p.setMeta(meta)
 		opened[cfg.Name] = p
 	}
 
@@ -272,13 +351,29 @@ func (c *Component) Update(args component.Arguments) error {
 		}
 	}
 
-	now := time.Now()
 	live := make([]liveActivation, 0, len(newArgs.Activations))
 	for _, act := range newArgs.Activations {
-		if now.Before(act.Until) {
-			live = append(live, liveActivation{selector: act.Selector, until: act.Until})
+		if !now.Before(act.Until) {
+			continue
 		}
+		la := liveActivation{selector: act.Selector, from: act.From, until: act.Until, id: act.ID, label: act.ID}
+		if la.label == "" {
+			la.label = activationLabel("", identityKey(act))
+		}
+		if act.Partitions != nil {
+			la.partitions = make(map[string]struct{}, len(act.Partitions))
+			for _, name := range act.Partitions {
+				la.partitions[name] = struct{}{}
+			}
+		}
+		live = append(live, la)
 	}
+	slices.SortFunc(live, func(a, b liveActivation) int {
+		if c := a.from.Compare(b.from); c != 0 {
+			return c
+		}
+		return strings.Compare(a.label, b.label)
+	})
 
 	// Write pending entries, close the active segments for new replays and
 	// swap the view without capturing anything in between. A new replay
@@ -317,15 +412,22 @@ func (c *Component) Update(args component.Arguments) error {
 			c.opts.Logger.Warn("failed to delete data of removed partition", "partition", p.name, "err", err)
 		}
 		c.metrics.deletePartition(p.name)
+		c.store.deletePartitionMeta(p.name)
+	}
+	if err := c.store.saveIfDirty(); err != nil {
+		c.noteDiskError(err)
+		c.opts.Logger.Warn("failed to save activation state", "err", err)
 	}
 
 	c.limiter.SetLimit(rate.Limit(newArgs.ReplayRateLimit))
 	c.limiter.SetBurst(int(newArgs.ReplayRateLimit))
 	c.replayMaxBytes.Store(int64(newArgs.ReplayMaxBytes))
 	c.blockOnOverflow.Store(newArgs.BlockOnOverflow)
+	c.forwardDrainTimeout.Store(int64(newArgs.ForwardDrainTimeout))
 	c.fanout.UpdateChildren(newArgs.ForwardTo)
 
 	if added {
+		c.addedReplays.Inc()
 		c.signalReplay()
 	}
 	return nil
