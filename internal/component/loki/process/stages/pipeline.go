@@ -185,8 +185,6 @@ type PipelineConsumer struct {
 func (p *PipelineConsumer) Consume(ctx context.Context, batch loki.Batch) error {
 	entries := make([]Entry, 0, batch.EntryLen())
 	for _, stream := range batch.Streams() {
-		entries = slices.Grow(entries[:0], len(stream.Entries))
-
 		for _, e := range stream.Entries {
 			// Stages modify labels in place and the batch is only borrowed, so every
 			// entry needs its own labels.
@@ -194,12 +192,15 @@ func (p *PipelineConsumer) Consume(ctx context.Context, batch loki.Batch) error 
 			entry := loki.NewEntryWithCreatedUnixMicro(stream.Labels.Clone(), stream.Created(), e)
 			entries = append(entries, Entry{Extracted: make(map[string]any), Entry: entry})
 		}
-
-		if err := p.inner.process(ctx, entries); err != nil {
-			return err
-		}
 	}
-	return nil
+
+	// An empty batch has nothing for the stages to do.
+	if len(entries) == 0 {
+		return nil
+	}
+
+	// A failed batch is retried as a whole, so stages must see it as one call.
+	return p.inner.process(ctx, entries)
 }
 
 // Stop flushes any state the stages still hold, such as cri partial lines that
