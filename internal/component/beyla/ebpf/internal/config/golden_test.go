@@ -51,9 +51,9 @@ var durationType = reflect.TypeOf(time.Duration(0))
 func populatedArguments() Arguments {
 	var args Arguments
 	fillValue(reflect.ValueOf(&args).Elem(), 0)
-	args.Discovery.Survey[0].Service.ServiceName = nil
-	args.Discovery.Survey[0].Service.ServiceNamespace = nil
-	for _, services := range []Services{args.Injector.Instrument, args.Injector.ExcludeInstrument} {
+	args.Config.Discovery.Survey[0].Service.ServiceName = nil
+	args.Config.Discovery.Survey[0].Service.ServiceNamespace = nil
+	for _, services := range []Services{args.Config.Injector.Instrument, args.Config.Injector.ExcludeInstrument} {
 		services[0].ServiceName = nil
 		services[0].ServiceNamespace = nil
 	}

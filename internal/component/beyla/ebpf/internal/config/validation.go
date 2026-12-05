@@ -298,83 +298,97 @@ func (args SurveyServices) Validate() error {
 	return nil
 }
 
-// Validate validates the Arguments configuration
+// Validate validates the Arguments configuration. When configs is set, the
+// rules that depend on the whole configuration are skipped here and run on the
+// merged result instead (see Effective).
 func (args *Arguments) Validate() error {
-	exceptionsEnabled := args.Exceptions.enabled(false)
-	if exceptionsEnabled && (args.Output == nil || len(args.Output.Logs) == 0) {
+	return args.validate(len(args.Configs) == 0)
+}
+
+// validate validates the Arguments configuration. The rules that depend on
+// several sections, or on the output block, only apply to a complete
+// configuration, so complete is false for a fragment and for an inline block
+// that is merged with fragments later.
+func (args *Arguments) validate(complete bool) error {
+	exceptionsEnabled := args.Config.Exceptions.enabled(false)
+	if complete && exceptionsEnabled && (args.Output == nil || len(args.Output.Logs) == 0) {
 		return fmt.Errorf("exceptions require output.logs")
 	}
 
-	hasAppFeature := args.Metrics.hasAppFeature()
+	hasAppFeature := args.Config.Metrics.hasAppFeature()
 
-	if args.TracePrinter == "" {
-		args.TracePrinter = "disabled"
-	} else if !validTracePrinter(args.TracePrinter) {
-		return fmt.Errorf("trace_printer: invalid value %q. Valid values are: %s", args.TracePrinter, strings.Join(tracePrinterValues, ", "))
+	if args.Config.TracePrinter == "" {
+		// Don't inject the default into a fragment, or it would override an
+		// explicit value from an earlier fragment when merged.
+		if complete {
+			args.Config.TracePrinter = "disabled"
+		}
+	} else if !validTracePrinter(args.Config.TracePrinter) {
+		return fmt.Errorf("trace_printer: invalid value %q. Valid values are: %s", args.Config.TracePrinter, strings.Join(tracePrinterValues, ", "))
 	}
 
-	if err := args.Metrics.Validate(); err != nil {
+	if err := args.Config.Metrics.Validate(); err != nil {
 		return err
 	}
 
-	if err := args.Traces.Validate(); err != nil {
+	if err := args.Config.Traces.Validate(); err != nil {
 		return err
 	}
-	if err := args.NameResolver.Validate(); err != nil {
+	if err := args.Config.NameResolver.Validate(); err != nil {
 		return err
 	}
-	if err := args.CloudMetadata.Validate(); err != nil {
+	if err := args.Config.CloudMetadata.Validate(); err != nil {
 		return err
 	}
-	if err := args.PeerMetadata.Validate(); err != nil {
+	if err := args.Config.PeerMetadata.Validate(); err != nil {
 		return err
 	}
-	if args.NameResolver.ECS.RefreshInterval != 0 && args.CloudMetadata.RefreshInterval != 0 {
+	if args.Config.NameResolver.ECS.RefreshInterval != 0 && args.Config.CloudMetadata.RefreshInterval != 0 {
 		return fmt.Errorf("name_resolver.ecs.refresh_interval is deprecated and can't be combined with cloud_metadata.refresh_interval; set only cloud_metadata.refresh_interval")
 	}
-	if args.Discovery.InstrumentAllLocal && (len(args.Discovery.Instrument) > 0 || len(args.Discovery.Services) > 0 ||
+	if args.Config.Discovery.InstrumentAllLocal && (len(args.Config.Discovery.Instrument) > 0 || len(args.Config.Discovery.Services) > 0 ||
 		args.Port != "" || args.ExecutableName != "") {
 
 		return fmt.Errorf("discovery.instrument_all_local can't be combined with discovery.instrument, discovery.services, open_port, or executable_name")
 	}
-	if err := args.Discovery.Survey.Validate(); err != nil {
+	if err := args.Config.Discovery.Survey.Validate(); err != nil {
 		return fmt.Errorf("invalid survey configuration: %s", err.Error())
 	}
-	if err := args.Injector.Instrument.rejectServiceIdentity("injector.instrument"); err != nil {
+	if err := args.Config.Injector.Instrument.rejectServiceIdentity("injector.instrument"); err != nil {
 		return err
 	}
-	if err := args.Injector.ExcludeInstrument.rejectServiceIdentity("injector.exclude_instrument"); err != nil {
+	if err := args.Config.Injector.ExcludeInstrument.rejectServiceIdentity("injector.exclude_instrument"); err != nil {
 		return err
 	}
-	if v := args.Discovery.ProcessContextPollInterval; v != nil && *v < 0 {
+	if v := args.Config.Discovery.ProcessContextPollInterval; v != nil && *v < 0 {
 		return fmt.Errorf("discovery.process_context_poll_interval must be greater than or equal to 0")
 	}
-	if err := args.DotnetRuntimeMetrics.Validate(); err != nil {
+	if err := args.Config.DotnetRuntimeMetrics.Validate(); err != nil {
 		return err
 	}
-	if args.EBPF.KafkaConsumerGroupCacheSize < 0 {
+	if args.Config.EBPF.KafkaConsumerGroupCacheSize < 0 {
 		return fmt.Errorf("ebpf.kafka_consumer_group_cache_size must be greater than 0 when set")
 	}
-	if args.EBPF.KafkaConsumerGroupTTL < 0 {
+	if args.Config.EBPF.KafkaConsumerGroupTTL < 0 {
 		return fmt.Errorf("ebpf.kafka_consumer_group_ttl must be greater than 0 when set")
 	}
-	if v := args.EBPF.GoHTTPClientBufferTimeout; v != nil && *v < 0 {
+	if v := args.Config.EBPF.GoHTTPClientBufferTimeout; v != nil && *v < 0 {
 		return fmt.Errorf("ebpf.go_http_client_buffer_timeout must be greater than or equal to 0")
 	}
 
 	// If traces block is defined with instrumentations, output section must be defined
-	if len(args.Traces.Instrumentations) > 0 || args.Traces.Sampler.Name != "" {
+	if complete && (len(args.Config.Traces.Instrumentations) > 0 || args.Config.Traces.Sampler.Name != "") {
 		if args.Output == nil {
 			return fmt.Errorf("traces block is defined but output section is missing. When using traces configuration, you must define an output block")
 		}
 	}
 
-	if hasAppFeature {
+	if complete && hasAppFeature {
 		// Check if any discovery method is configured (new or legacy)
-		hasAnyDiscovery := len(args.Discovery.Services) > 0 ||
-			len(args.Discovery.Survey) > 0 ||
-			len(args.Discovery.Instrument) > 0 ||
-			args.Discovery.InstrumentAllLocal
+		hasAnyDiscovery := len(args.Config.Discovery.Services) > 0 ||
+			len(args.Config.Discovery.Survey) > 0 ||
+			len(args.Config.Discovery.Instrument) > 0 ||
+			args.Config.Discovery.InstrumentAllLocal
 
 		if !hasAnyDiscovery {
 			return fmt.Errorf("discovery.services, discovery.instrument, discovery.survey, or discovery.instrument_all_local is required when application features are enabled")
@@ -386,12 +400,12 @@ func (args *Arguments) Validate() error {
 		name     string
 		services Services
 	}{
-		{"discovery", args.Discovery.Services},
-		{"instrument", args.Discovery.Instrument},
-		{"exclude_services", args.Discovery.ExcludeServices},
-		{"exclude_instrument", args.Discovery.ExcludeInstrument},
-		{"default_exclude_services", args.Discovery.DefaultExcludeServices},
-		{"default_exclude_instrument", args.Discovery.DefaultExcludeInstrument},
+		{"discovery", args.Config.Discovery.Services},
+		{"instrument", args.Config.Discovery.Instrument},
+		{"exclude_services", args.Config.Discovery.ExcludeServices},
+		{"exclude_instrument", args.Config.Discovery.ExcludeInstrument},
+		{"default_exclude_services", args.Config.Discovery.DefaultExcludeServices},
+		{"default_exclude_instrument", args.Config.Discovery.DefaultExcludeInstrument},
 	} {
 		if err := section.services.Validate(); err != nil {
 			return fmt.Errorf("invalid %s configuration: %w", section.name, err)
@@ -399,27 +413,27 @@ func (args *Arguments) Validate() error {
 	}
 
 	// Validate per-service samplers for legacy services
-	for i, service := range args.Discovery.Services {
+	for i, service := range args.Config.Discovery.Services {
 		if err := service.Sampler.Validate(); err != nil {
 			return fmt.Errorf("invalid sampler configuration in discovery.services[%d]: %s", i, err.Error())
 		}
 	}
 
 	// Validate per-service samplers for new instrument field
-	for i, service := range args.Discovery.Instrument {
+	for i, service := range args.Config.Discovery.Instrument {
 		if err := service.Sampler.Validate(); err != nil {
 			return fmt.Errorf("invalid sampler configuration in discovery.instrument[%d]: %s", i, err.Error())
 		}
 	}
 
 	// Validate per-service samplers for survey field
-	for i, service := range args.Discovery.Survey {
+	for i, service := range args.Config.Discovery.Survey {
 		if err := service.Service.Sampler.Validate(); err != nil {
 			return fmt.Errorf("invalid sampler configuration in discovery.survey[%d]: %s", i, err.Error())
 		}
 	}
 
-	if args.InternalMetrics.Exporter == "otel" && (args.Output == nil || len(args.Output.Metrics) == 0) {
+	if complete && args.Config.InternalMetrics.Exporter == "otel" && (args.Output == nil || len(args.Output.Metrics) == 0) {
 		return fmt.Errorf("internal_metrics.exporter = \"otel\" requires output.metrics to be configured")
 	}
 
