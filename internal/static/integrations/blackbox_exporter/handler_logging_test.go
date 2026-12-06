@@ -80,3 +80,30 @@ func TestMetricsHandler_ProbeLogsFollowLogLevel(t *testing.T) {
 		require.Contains(t, got, "level=DEBUG")
 	})
 }
+
+// Since blackbox_exporter v0.30.0 a target URL that has a host is no longer
+// URL-decoded a second time, so escapes reach the probed server as written.
+func TestMetricsHandler_TargetURLNotDecodedTwice(t *testing.T) {
+	var gotRequestURI string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRequestURI = r.RequestURI
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	cfg := DefaultConfig
+	cfg.BlackboxConfig = util.RawYAML(testModuleYAML)
+	integration, err := New(slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), &cfg)
+	require.NoError(t, err)
+	h, err := integration.MetricsHandler()
+	require.NoError(t, err)
+
+	rawTarget := server.URL + "/a%2Fb%2Bc+d?x=1%26y%2B2&q=a+b"
+	q := url.Values{"target": {rawTarget}, "module": {"http_2xx"}}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics?"+q.Encode(), nil))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "probe_success 1")
+	require.Equal(t, "/a%2Fb%2Bc+d?x=1%26y%2B2&q=a+b", gotRequestURI)
+}
