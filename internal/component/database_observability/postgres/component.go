@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/grafana/ckit/shard"
-	"github.com/lib/pq"
 	pg_collector "github.com/prometheus-community/postgres_exporter/collector"
 	pg_exporter "github.com/prometheus-community/postgres_exporter/exporter"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -32,6 +31,7 @@ import (
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/cluster"
 	http_service "github.com/grafana/alloy/internal/service/http"
+	"github.com/grafana/alloy/internal/util/postgresdsn"
 	"github.com/grafana/alloy/syntax"
 	"github.com/grafana/alloy/syntax/alloytypes"
 )
@@ -322,9 +322,8 @@ func (a *Arguments) Validate() error {
 	}
 
 	if len(a.Databases) == 0 {
-		_, err := pq.ParseURL(string(a.DataSourceName)) //nolint:staticcheck // pq.ParseURL is deprecated but needed for URL validation
-		if err != nil {
-			return err
+		if _, err := postgresdsn.Parse(string(a.DataSourceName)); err != nil {
+			return fmt.Errorf("cannot parse DSN: %w", err)
 		}
 		if a.PrometheusExporter != nil && len(a.Targets) > 0 {
 			return fmt.Errorf("prometheus_exporter and targets are mutually exclusive: use prometheus_exporter to embed the exporter, or targets to scrape an external one")
@@ -363,7 +362,7 @@ func (a *Arguments) Validate() error {
 			return fmt.Errorf("database_instance %q: %w", db.Name, err)
 		}
 		if other, ok := servers[key]; ok {
-			return fmt.Errorf("database_instance blocks %q and %q resolve to the same server %q", other, db.Name, key)
+			return fmt.Errorf("database_instance blocks %q and %q resolve to the same server", other, db.Name)
 		}
 		servers[key] = db.Name
 
