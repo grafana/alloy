@@ -781,6 +781,10 @@ type appender struct {
 	// Pointers to the series referenced by each element of pendingMetadata.
 	// Series lock is not held on elements.
 	metadataSeries []*memSeries
+
+	// Set through SetOptions. The scrape loop sets it for staleness markers,
+	// which must be dropped if the series already has a newer sample.
+	discardOutOfOrder bool
 }
 
 var _ storage.Appender = (*appender)(nil)
@@ -797,6 +801,10 @@ func (a *appender) Append(ref storage.SeriesRef, l labels.Labels, t int64, v flo
 
 	series.Lock()
 	defer series.Unlock()
+
+	if a.isOutOfOrder(series, t) {
+		return 0, storage.ErrOutOfOrderSample
+	}
 
 	// NOTE(rfratto): always modify pendingSamples and sampleSeries together.
 	a.pendingSamples = append(a.pendingSamples, record.RefSample{
@@ -926,6 +934,10 @@ func (a *appender) AppendHistogram(ref storage.SeriesRef, l labels.Labels, t int
 	series.Lock()
 	defer series.Unlock()
 
+	if a.isOutOfOrder(series, t) {
+		return 0, storage.ErrOutOfOrderSample
+	}
+
 	switch {
 	case h != nil:
 		// NOTE(rfratto): always modify pendingHistograms and histogramSeries
@@ -1028,9 +1040,22 @@ func (a *appender) UpdateMetadata(ref storage.SeriesRef, labels labels.Labels, m
 	return ref, nil
 }
 
-func (a *appender) SetOptions(_ *storage.AppendOptions) {
-	// TODO: implement this later
-	// TODO: currently only opts.DiscardOutOfOrder is available as an option. It is not supported in Alloy.
+// SetOptions applies to the samples appended after it is called. Out-of-order
+// samples are accepted by default; DiscardOutOfOrder rejects them.
+func (a *appender) SetOptions(opts *storage.AppendOptions) {
+	a.discardOutOfOrder = opts != nil && opts.DiscardOutOfOrder
+}
+
+// isOutOfOrder reports whether a sample at t must be rejected because
+// DiscardOutOfOrder is set and t is not after the last committed sample of
+// the series. Prometheus agent mode makes the same check when it has no
+// out-of-order window. The caller must hold the series lock.
+func (a *appender) isOutOfOrder(series *memSeries, t int64) bool {
+	if !a.discardOutOfOrder || t > series.lastTs {
+		return false
+	}
+	a.w.metrics.totalOutOfOrderSamples.Inc()
+	return true
 }
 
 // AppendHistogramSTZeroSample appends a synthetic empty histogram at the start
@@ -1234,6 +1259,7 @@ func (a *appender) clearData() {
 	a.histogramSeries = a.histogramSeries[:0]
 	a.floatHistogramSeries = a.floatHistogramSeries[:0]
 	a.metadataSeries = a.metadataSeries[:0]
+	a.discardOutOfOrder = false
 }
 
 func (a *appender) Rollback() error {
