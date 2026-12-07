@@ -15,6 +15,7 @@ import (
 	"github.com/grafana/alloy/syntax/alloytypes"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter"
 	otelcomponent "go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/config/configcompression"
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
 	"go.opentelemetry.io/collector/pipeline"
 )
@@ -40,12 +41,13 @@ type Arguments struct {
 	Queue otelcol.QueueArguments `alloy:"sending_queue,block,optional"`
 	Retry otelcol.RetryArguments `alloy:"retry_on_failure,block,optional"`
 
-	URL            string             `alloy:"url,attr,optional"`
-	Format         string             `alloy:"format,attr,optional"`
-	Auth           Authentication     `alloy:"auth,block"`
-	Container      TelemetryContainer `alloy:"container,block,optional"`
-	BlobNameFormat BlobNameFormat     `alloy:"blob_name_format,block,optional"`
-	AppendBlob     AppendBlob         `alloy:"append_blob,block,optional"`
+	URL            string                 `alloy:"url,attr,optional"`
+	Format         string                 `alloy:"format,attr,optional"`
+	Compression    configcompression.Type `alloy:"compression,attr,optional"`
+	Auth           Authentication         `alloy:"auth,block"`
+	Container      TelemetryContainer     `alloy:"container,block,optional"`
+	BlobNameFormat BlobNameFormat         `alloy:"blob_name_format,block,optional"`
+	AppendBlob     AppendBlob             `alloy:"append_blob,block,optional"`
 
 	// DebugMetrics configures component internal metrics. Optional.
 	DebugMetrics otelcolCfg.DebugMetricsArguments `alloy:"debug_metrics,block,optional"`
@@ -60,6 +62,7 @@ var (
 func (args *Arguments) SetToDefault() {
 	args.Timeout = 30 * time.Second
 	args.Format = "json"
+	args.Compression = "none"
 	args.Queue.SetToDefault()
 	args.Retry.SetToDefault()
 	args.DebugMetrics.SetToDefault()
@@ -94,6 +97,7 @@ func (args Arguments) Convert() (otelcomponent.Config, error) {
 	cfg.Container = args.Container.Convert()
 	cfg.BlobNameFormat = args.BlobNameFormat.Convert()
 	cfg.FormatType = args.Format
+	cfg.Compression = args.Compression
 	cfg.AppendBlob = args.AppendBlob.Convert()
 	cfg.TimeoutSettings = exporterhelper.TimeoutConfig{Timeout: args.Timeout}
 

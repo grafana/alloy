@@ -116,7 +116,8 @@ func TestConfig(t *testing.T) {
 					TemplateEnabled:          false,
 					TimeParserEnabled:        true,
 				},
-				FormatType: "json",
+				FormatType:  "json",
+				Compression: "none",
 				AppendBlob: azureblobexporter.AppendBlob{
 					Enabled:   false,
 					Separator: "\n",
@@ -137,6 +138,7 @@ func TestConfig(t *testing.T) {
 			timeout = "12s"
 			url = "https://explicit.blob.core.windows.net"
 			format = "proto"
+			compression = "zstd"
 			auth {
 				type = "service_principal"
 				tenant_id = "tid"
@@ -204,7 +206,8 @@ func TestConfig(t *testing.T) {
 					TimeParserRanges:         []string{"start", "end"},
 					Params:                   map[string]string{"env": "prod"},
 				},
-				FormatType: "proto",
+				FormatType:  "proto",
+				Compression: "zstd",
 				AppendBlob: azureblobexporter.AppendBlob{
 					Enabled:   true,
 					Separator: "\r\n",
@@ -258,6 +261,13 @@ func TestValidate(t *testing.T) {
 				args.Format = "invalid"
 			},
 			wantErr: "unknown format type: invalid",
+		},
+		{
+			name: "unknown compression",
+			mutate: func(args *azureblob.Arguments) {
+				args.Compression = "lz4"
+			},
+			wantErr: "unknown compression type",
 		},
 		{
 			name: "missing connection string",

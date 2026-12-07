@@ -7,7 +7,8 @@ otelcol.receiver.otlp "default" {
 }
 
 otelcol.exporter.azureblob "default" {
-	url = "https://example.blob.core.windows.net"
+	url         = "https://example.blob.core.windows.net"
+	compression = "gzip"
 
 	auth {
 		connection_string = "DefaultEndpointsProtocol=https;AccountName=devstoreaccount1;AccountKey=dGVzdGtleQ==;EndpointSuffix=core.windows.net"

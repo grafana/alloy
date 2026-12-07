@@ -10,6 +10,7 @@ import (
 	"github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componentstatus"
+	"go.opentelemetry.io/collector/config/configcompression"
 )
 
 func init() {
@@ -51,12 +52,13 @@ func (azureBlobExporterConverter) ConvertAndAppend(state *State, id componentsta
 
 func toAzureBlobExporter(cfg *azureblobexporter.Config) *azureblob.Arguments {
 	return &azureblob.Arguments{
-		Timeout: cfg.TimeoutSettings.Timeout,
-		Queue:   toQueueArguments(cfg.QueueSettings),
-		Retry:   toRetryArguments(cfg.BackOffConfig),
-		URL:     cfg.URL,
-		Format:  cfg.FormatType,
-		Auth:    toAzureBlobAuth(cfg.Auth),
+		Timeout:     cfg.TimeoutSettings.Timeout,
+		Queue:       toQueueArguments(cfg.QueueSettings),
+		Retry:       toRetryArguments(cfg.BackOffConfig),
+		URL:         cfg.URL,
+		Format:      cfg.FormatType,
+		Compression: toAzureBlobCompression(cfg.Compression),
+		Auth:        toAzureBlobAuth(cfg.Auth),
 		Container: azureblob.TelemetryContainer{
 			Logs:    cfg.Container.Logs,
 			Metrics: cfg.Container.Metrics,
@@ -80,6 +82,15 @@ func toAzureBlobAuth(cfg azureblobexporter.Authentication) azureblob.Authenticat
 		ConnectionString:   alloytypes.Secret(cfg.ConnectionString),
 		FederatedTokenFile: cfg.FederatedTokenFile,
 	}
+}
+
+// toAzureBlobCompression maps the upstream "no compression" value (empty
+// string) to the Alloy default so it isn't emitted in the converted config.
+func toAzureBlobCompression(c configcompression.Type) configcompression.Type {
+	if c == "" {
+		return "none"
+	}
+	return c
 }
 
 func toAzureBlobNameFormat(cfg azureblobexporter.BlobNameFormat) azureblob.BlobNameFormat {

@@ -21,6 +21,7 @@ exporters:
       template_enabled: false
       time_parser_enabled: true
     format: json
+    compression: gzip
     append_blob:
       enabled: false
       separator: "\n"

@@ -47,13 +47,18 @@ otelcol.exporter.azureblob "<LABEL>" {
 
 You can use the following arguments with `otelcol.exporter.azureblob`:
 
-| Name      | Type       | Description                                      | Default  | Required |
-| --------- | ---------- | ------------------------------------------------ | -------- | -------- |
-| `format`  | `string`   | Format used to encode telemetry data.            | `"json"` | no       |
-| `timeout` | `duration` | Timeout for each attempt to send data to Azure.  | `"30s"`  | no       |
-| `url`     | `string`   | Azure Storage account URL.                       |          | no       |
+| Name          | Type       | Description                                         | Default  | Required |
+| ------------- | ---------- | --------------------------------------------------- | -------- | -------- |
+| `compression` | `string`   | Compression algorithm applied to uploaded blobs.    | `"none"` | no       |
+| `format`      | `string`   | Format used to encode telemetry data.               | `"json"` | no       |
+| `timeout`     | `duration` | Timeout for each attempt to send data to Azure.     | `"30s"`  | no       |
+| `url`         | `string`   | Azure Storage account URL.                          |          | no       |
+
+The `compression` argument must be one of `none`, `gzip`, or `zstd`.
+When compression is enabled, the matching file extension, `.gz` or `.zst`, is appended to the blob name.
 
 The `format` argument must be either `json` or `proto`.
+
 The `url` argument is required unless `auth.type` is `connection_string`.
 
 ## Blocks
