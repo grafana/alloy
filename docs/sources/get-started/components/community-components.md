@@ -59,7 +59,7 @@ For component selection guidance:
 
 - [Choose a component][] - Get guidance on selecting the right component for your needs
 
-[backward-compatibility]: ../../../introduction/backward-compatibility/
+[backward-compatibility]: ../../../reference/release-information/backward-compatibility/
 [Component reference]: ../../../reference/components/
 [Configure components]: ../configure-components/
 [Choose a component]: ../../../collect/choose-component/
