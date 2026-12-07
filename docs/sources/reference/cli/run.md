@@ -83,7 +83,7 @@ To enable and use an experimental feature, you must set the `stability.level` [f
 The `--windows.priority` flag is in [Public preview][] and is not covered by {{< param "FULL_PRODUCT_NAME" >}} [backward compatibility][] guarantees.
 
 [Public preview]: https://grafana.com/docs/release-life-cycle/
-[backward compatibility]: ../../../introduction/backward-compatibility/
+[backward compatibility]: ../../release-information/backward-compatibility/
 {{< /admonition >}}
 
 ### Deprecated flags
@@ -185,10 +185,10 @@ Refer to [alloy convert][] for more details on how `extra-args` work.
 [alloy convert]: ../convert/
 [clustering]:  ../../../get-started/clustering/
 [configure-clustering]: ../../../configure/clustering/configure-alloy/
-[in-memory HTTP traffic]: ../../../get-started/component_controller/#in-memory-traffic
+[in-memory HTTP traffic]: ../../../get-started/components/component-controller/#in-memory-traffic
 [data collection]: ../../../data-collection/
 [support bundle]: ../../../troubleshoot/support_bundle/
-[component controller]: ../../../get-started/component_controller/
+[component controller]: ../../../get-started/components/component-controller/
 [UI]: ../../../troubleshoot/debug/#clustering-page
 [`/debug/pprof`]: http://pkg.go.dev/net/http/pprof
 [GraphQL API]: ../../http/graphql/

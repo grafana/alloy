@@ -119,7 +119,7 @@ Refer to [Debug clustering issues][debugging] for additional troubleshooting inf
 Now that you understand how clustering works with {{< param "PRODUCT_NAME" >}} components, explore these topics:
 
 - [Deploy {{< param "PRODUCT_NAME" >}}][deploy] - Set up clustered deployments in production environments.
-- [Monitor {{< param "PRODUCT_NAME" >}}][monitor] - Learn about monitoring cluster health and performance.
+- [Set up meta-monitoring][monitor] - Collect metrics, logs, and traces from {{< param "PRODUCT_NAME" >}}.
 - [Troubleshooting][debugging] - Debug clustering issues and interpret cluster metrics.
 
 For detailed configuration:
@@ -136,4 +136,4 @@ For detailed configuration:
 [debugging]: ../../troubleshoot/debug/#debug-clustering-issues
 [components]: ../../reference/components/
 [deploy]: ../../set-up/deploy/
-[monitor]: ../../monitor/
+[monitor]: ../../collect/metamonitoring/

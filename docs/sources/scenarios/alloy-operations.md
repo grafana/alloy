@@ -1,6 +1,6 @@
 ---
 canonical: https://grafana.com/docs/alloy/latest/scenarios/alloy-operations/
-description: Runnable scenarios that run, scale, and monitor Grafana Alloy itself
+description: Cluster and monitor Grafana Alloy, and load credentials from HashiCorp Vault
 menuTitle: Alloy operations
 review_date: 2026-11-17
 title: Grafana Alloy operations scenarios

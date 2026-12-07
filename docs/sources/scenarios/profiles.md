@@ -1,6 +1,6 @@
 ---
 canonical: https://grafana.com/docs/alloy/latest/scenarios/profiles/
-description: Runnable scenarios that collect continuous profiles with Grafana Alloy
+description: Profile Go and Java applications and Linux hosts with Grafana Alloy
 menuTitle: Profiles
 review_date: 2026-11-17
 title: Profiles scenarios
