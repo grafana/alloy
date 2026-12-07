@@ -1,0 +1,120 @@
+# Values for the Alloy Helm chart (operations/helm/charts/alloy).
+image:
+  registry: docker.io
+  repository: alloy-beyla-variables
+  tag: dev
+  pullPolicy: Never
+
+controller:
+  # One Alloy (and so one Beyla process) per node.
+  type: daemonset
+  # Beyla needs to see the processes of the other pods on the node.
+  hostPID: true
+
+alloy:
+  # beyla.config and the variable components are experimental.
+  stabilityLevel: experimental
+  securityContext:
+    privileged: true
+    runAsUser: 0
+  configMap:
+    content: |
+      // The variable components share values between modules that can't
+      // reference each other, like the pipelines of Fleet Management.
+      //
+      // This module runs the one Beyla process. It owns a variable.list, which it
+      // exports so other modules can add their Beyla configs to it.
+      declare "beyla_agent" {
+        argument "metrics" {}
+        argument "traces" {}
+
+        variable.list "configs" {
+          type = "capsule"
+        }
+
+        // The settings here are merged last and win over every config in the list
+        // (log_level ends up "info").
+        beyla.ebpf "default" {
+          configs   = variable.list.configs.value
+          log_level = "info"
+
+          output {
+            metrics = argument.metrics.value
+            traces  = argument.traces.value
+          }
+        }
+
+        export "configs" {
+          value = variable.list.configs
+        }
+      }
+
+      // This module selects the services to instrument. It doesn't know where
+      // beyla.ebpf is: it gets the list as an argument and appends its configs.
+      declare "service_configs" {
+        argument "configs" {}
+
+        beyla.config "payments" {
+          log_level = "debug"
+
+          discovery {
+            instrument {
+              name       = "payments"
+              namespace  = "demo"
+              open_ports = "8080"
+            }
+          }
+        }
+
+        variable.append "payments" {
+          variable = argument.configs.value
+          value    = beyla.config.payments.config
+        }
+
+        beyla.config "checkout" {
+          metrics {
+            features = ["application"]
+          }
+
+          discovery {
+            instrument {
+              name       = "checkout"
+              namespace  = "demo"
+              open_ports = "9090"
+            }
+          }
+        }
+
+        variable.append "checkout" {
+          variable = argument.configs.value
+          value    = beyla.config.checkout.config
+        }
+      }
+
+      beyla_agent "main" {
+        metrics = [otelcol.exporter.prometheus.default.input]
+        traces  = [otelcol.exporter.otlp.tempo.input]
+      }
+
+      service_configs "main" {
+        configs = beyla_agent.main.configs
+      }
+
+      otelcol.exporter.prometheus "default" {
+        forward_to = [prometheus.remote_write.prometheus.receiver]
+      }
+
+      prometheus.remote_write "prometheus" {
+        endpoint {
+          url = "http://prometheus-server.prometheus.svc:9090/api/v1/write"
+        }
+      }
+
+      otelcol.exporter.otlp "tempo" {
+        client {
+          endpoint = "tempo.tempo.svc:4317"
+          tls {
+            insecure = true
+          }
+        }
+      }

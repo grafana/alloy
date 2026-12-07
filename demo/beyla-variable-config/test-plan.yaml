@@ -1,0 +1,47 @@
+---
+apiVersion: helm-chart-toolbox.grafana.com/v1
+kind: TestPlan
+name: beyla-variable-config
+
+subject:
+  releaseName: alloy
+  path: ../../operations/helm/charts/alloy
+  namespace: alloy
+  valuesFile: values.yaml
+
+cluster:
+  type: kind
+  name: beyla-variables
+  configFile: kind-config.yaml
+
+dependencies:
+  # Built by `make image`. Loaded into the cluster for the Alloy chart to use.
+  - image: alloy-beyla-variables:dev
+  - preset: prometheus
+  - preset: tempo
+  # Two small HTTP services for Beyla to instrument, plus a load generator.
+  - file: workloads.yaml
+
+tests:
+  - type: kubernetes-objects-test
+    values:
+      checks:
+        - kind: DaemonSet
+          name: alloy
+          namespace: alloy
+  - type: query-test
+    values:
+      tests:
+        - env:
+            PROMETHEUS_URL: http://prometheus-server.prometheus.svc:9090/api/v1/query
+            TEMPO_URL: http://tempo.tempo.svc:3200/api/search
+          queries:
+            # Both services are instrumented, each selected by a beyla.config in the service_configs module.
+            - query: http_server_request_duration_seconds_count{service_name="payments"}
+              type: promql
+            - query: http_server_request_duration_seconds_count{service_name="checkout"}
+              type: promql
+            - query: '{resource.service.name="payments"}'
+              type: traceql
+            - query: '{resource.service.name="checkout"}'
+              type: traceql

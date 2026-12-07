@@ -25,6 +25,11 @@ make test    # builds the image, then runs helm-test
 make clean   # deletes the cluster
 ```
 
+The image doesn't include the Alloy UI by default. Add `UI=1` to build it in
+(`make test UI=1`). That needs Node, and the first build takes longer. To see the UI,
+port-forward to the Alloy pod with `kubectl -n alloy port-forward ds/alloy 12345`
+and open <http://localhost:12345>.
+
 `helm-test` is re-entrant, so you can run it again after changing `values.yaml`.
 The Alloy pod is privileged with `hostPID` so that Beyla can see the other pods'
 processes.
