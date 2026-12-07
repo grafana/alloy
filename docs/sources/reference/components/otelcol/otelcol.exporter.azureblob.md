@@ -160,16 +160,7 @@ The following arguments are supported:
 
 The `retry_on_failure` block configures retry backoff for failed requests.
 
-The following arguments are supported:
-
-| Name                   | Type       | Description                              | Default | Required |
-| ---------------------- | ---------- | ---------------------------------------- | ------- | -------- |
-| `enabled`              | `bool`     | Enable retries.                          | `true`  | no       |
-| `initial_interval`     | `duration` | Initial backoff interval.                | `5s`    | no       |
-| `randomization_factor` | `float`    | Randomization factor for backoff jitter. | `0.5`   | no       |
-| `multiplier`           | `float`    | Exponential backoff multiplier.          | `1.5`   | no       |
-| `max_interval`         | `duration` | Maximum backoff interval.                | `30s`   | no       |
-| `max_elapsed_time`     | `duration` | Maximum total retry time.                | `5m`    | no       |
+{{< docs/shared lookup="reference/components/otelcol-retry-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 ### `sending_queue`
 
