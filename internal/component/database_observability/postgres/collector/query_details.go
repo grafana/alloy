@@ -80,10 +80,9 @@ type QueryDetails struct {
 	// lastEmittedAt records the wall-clock time at which OP_QUERY_ASSOCIATION
 	// was last emitted for a query, including its fingerprint when enabled.
 	lastEmittedAt map[queryDetailsKey]time.Time
-	// unvalidated tracks queries whose parsed tables were emitted before schema
-	// collection populated the database in tableRegistry, so they can be
-	// re-emitted once when schema collection becomes available.
-	unvalidated map[queryDetailsKey]struct{}
+	// unvalidated tracks missing schemas per query. An empty schema means the
+	// database had no metadata when an unqualified reference was validated.
+	unvalidated map[queryDetailsKey]map[schema]struct{}
 	now         func() time.Time
 
 	logger  *slog.Logger
@@ -107,7 +106,7 @@ func NewQueryDetails(args QueryDetailsArguments) (*QueryDetails, error) {
 		enableErrorLogsProcessing: args.EnableErrorLogsProcessing,
 		normalizer:                sqllexer.NewNormalizer(sqllexer.WithCollectTables(true), sqllexer.WithCollectComments(true), sqllexer.WithKeepIdentifierQuotation(true)),
 		lastEmittedAt:             map[queryDetailsKey]time.Time{},
-		unvalidated:               map[queryDetailsKey]struct{}{},
+		unvalidated:               map[queryDetailsKey]map[schema]struct{}{},
 		now:                       time.Now,
 		logger:                    args.Logger.With("collector", QueryDetailsCollector),
 		running:                   &atomic.Bool{},
@@ -188,17 +187,20 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 			fp, fpErr = fingerprint.Fingerprint(queryText)
 		}
 		key := queryDetailsKey{database: databaseName, queryID: queryID, fingerprint: fp}
-		hasDatabase := c.tableRegistry != nil && c.tableRegistry.SchemasForDatabase(databaseName) != nil
+		var schemas databaseTables
+		if c.tableRegistry != nil {
+			schemas = c.tableRegistry.tablesForDatabase(databaseName)
+		}
 		if last, ok := c.lastEmittedAt[key]; ok && now.Sub(last) < database_observability.EmitInterval {
-			if _, pending := c.unvalidated[key]; !pending || !hasDatabase {
+			if missing := c.unvalidated[key]; len(missing) == 0 || !schemas.containsAll(missing) {
 				continue
 			}
 		}
 
-		pendingValidation := c.emit(databaseName, queryID, queryText, fp, fpErr, hasDatabase)
+		missingSchemas := c.emit(databaseName, queryID, queryText, fp, fpErr, schemas)
 		c.lastEmittedAt[key] = now
-		if pendingValidation {
-			c.unvalidated[key] = struct{}{}
+		if len(missingSchemas) > 0 {
+			c.unvalidated[key] = missingSchemas
 		} else {
 			delete(c.unvalidated, key)
 		}
@@ -214,9 +216,8 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 }
 
 // emit logs the query association and any table names parsed from the query.
-// It returns true when parsed tables were emitted without schema data, so the
-// query can be re-emitted once schema collection populates tableRegistry.
-func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string, fpErr error, hasDatabase bool) bool {
+// It returns the schemas that were unavailable during validation.
+func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string, fpErr error, schemas databaseTables) map[schema]struct{} {
 	if fpErr != nil {
 		c.logger.Warn("could not compute query fingerprint; emitting query_association without fingerprint", "queryid", queryID, "err", fpErr)
 	} else if c.enableErrorLogsProcessing && fp == "" {
@@ -226,7 +227,7 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 	queryText, err := removeComments(c.normalizer, queryText)
 	if err != nil {
 		c.logger.Error("failed to remove comments", "err", err)
-		return false
+		return nil
 	}
 
 	var body string
@@ -244,26 +245,34 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 	tables, err := tokenizeTableNames(c.normalizer, queryText)
 	if err != nil {
 		c.logger.Error("failed to tokenize table names", "err", err)
-		return false
+		return nil
 	}
 
 	if len(tables) == 0 {
-		return false
+		return nil
 	}
 
+	var missingSchemas map[schema]struct{}
 	parsedTables := make([]database_observability.ParsedTable, 0, len(tables))
 	for _, table := range tables {
 		validated := false
 		resolvedTable := table
 		if c.tableRegistry != nil {
-			resolvedTable, validated = c.tableRegistry.IsValid(databaseName, table)
+			schemaName, tableName := parseSchemaQualifiedIfAny(table)
+			if !schemas.hasSchema(schemaName) {
+				if missingSchemas == nil {
+					missingSchemas = make(map[schema]struct{})
+				}
+				missingSchemas[schemaName] = struct{}{}
+			}
+			resolvedTable, validated = schemas.resolve(table, schemaName, tableName)
 		}
 		parsedTables = append(parsedTables, database_observability.ParsedTable{Table: resolvedTable, Validated: validated})
 	}
 	tablesJSON, err := json.Marshal(parsedTables)
 	if err != nil {
 		c.logger.Error("failed to encode parsed tables", "err", err)
-		return false
+		return nil
 	}
 	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 		logging.LevelInfo,
@@ -271,7 +280,25 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 		fmt.Sprintf(`queryid=%q datname=%q tables=%q`, queryID, databaseName, tablesJSON),
 	)
 
-	return c.tableRegistry != nil && !hasDatabase
+	return missingSchemas
+}
+
+// hasSchema checks for any database metadata for an unqualified reference.
+func (schemas databaseTables) hasSchema(name schema) bool {
+	if name == "" {
+		return schemas != nil
+	}
+	_, ok := schemas[name]
+	return ok
+}
+
+func (schemas databaseTables) containsAll(required map[schema]struct{}) bool {
+	for name := range required {
+		if !schemas.hasSchema(name) {
+			return false
+		}
+	}
+	return true
 }
 
 // pruneThrottle drops entries whose last emission was at least EmitInterval ago.

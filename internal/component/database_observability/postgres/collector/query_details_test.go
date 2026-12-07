@@ -725,6 +725,60 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
+	t.Run("a missing referenced schema bypasses throttling once available", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		logs := loki.NewCollectingHandler()
+		defer logs.Stop()
+		registry := NewTableRegistry()
+		c, err := NewQueryDetails(QueryDetailsArguments{
+			DB: db, StatementsLimit: 100, EntryHandler: logs,
+			TableRegistry: registry, Logger: util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+
+		customers := &tableInfo{database: "shop", schema: "public", tableName: "customers"}
+		orders := &tableInfo{database: "shop", schema: "reporting", tableName: "orders"}
+		registry.SetTablesForDatabase("shop", []*tableInfo{customers})
+		start := time.Now()
+		poll := func(elapsed time.Duration) {
+			t.Helper()
+			c.now = func() time.Time { return start.Add(elapsed) }
+			mock.ExpectQuery(fmt.Sprintf(selectQueriesFromActivity, exclusionClause, "", 100)).
+				WithoutArgs().RowsWillBeClosed().
+				WillReturnRows(sqlmock.NewRows([]string{"queryid", "query", "datname"}).
+					AddRow("42", `SELECT * FROM public.customers JOIN reporting.orders ON true`, "shop"))
+			require.NoError(t, c.fetchAndAssociate(t.Context()))
+		}
+		poll(0)
+		poll(time.Minute)
+		registry.SetTablesForDatabase("shop", []*tableInfo{customers, orders})
+		poll(2 * time.Minute)
+		poll(3 * time.Minute)
+
+		logs.Stop()
+		var validations []map[string]bool
+		for _, entry := range logs.Received() {
+			if entry.Labels["op"] != database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2 {
+				continue
+			}
+			var tables []database_observability.ParsedTable
+			require.NoError(t, json.Unmarshal([]byte(parseLogfmt(t, entry.Line)["tables"]), &tables))
+			validated := make(map[string]bool, len(tables))
+			for _, table := range tables {
+				validated[table.Table] = table.Validated
+			}
+			validations = append(validations, validated)
+		}
+		require.Equal(t, []map[string]bool{
+			{"public.customers": true, "reporting.orders": false},
+			{"public.customers": true, "reporting.orders": true},
+		}, validations)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("same queryid is throttled independently per database", func(t *testing.T) {
 		defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
 

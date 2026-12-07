@@ -203,6 +203,9 @@ type (
 	table    string
 )
 
+// databaseTables is immutable once published in the registry.
+type databaseTables map[schema]map[table]struct{}
+
 // TableRegistry is a source-of-truth cache that keeps track of databases, schemas, tables
 type TableRegistry struct {
 	mu     sync.RWMutex
@@ -216,9 +219,9 @@ func NewTableRegistry() *TableRegistry {
 }
 
 func (tr *TableRegistry) SetTablesForDatabase(database database, tablesInfo []*tableInfo) {
-	var schemas map[schema]map[table]struct{}
+	var schemas databaseTables
 	if len(tablesInfo) > 0 {
-		schemas = make(map[schema]map[table]struct{})
+		schemas = make(databaseTables)
 		for _, tblInfo := range tablesInfo {
 			if schemas[tblInfo.schema] == nil {
 				schemas[tblInfo.schema] = make(map[table]struct{})
@@ -249,14 +252,18 @@ func (tr *TableRegistry) PruneDatabases(discovered map[database]struct{}) {
 	}
 }
 
+// tablesForDatabase returns a snapshot that remains valid after a registry update.
+func (tr *TableRegistry) tablesForDatabase(database database) databaseTables {
+	tr.mu.RLock()
+	defer tr.mu.RUnlock()
+	return tr.tables[database]
+}
+
 // SchemasForDatabase returns the known schema names for a database, or nil if the
 // database is unknown to the registry.
 func (tr *TableRegistry) SchemasForDatabase(database database) []string {
-	tr.mu.RLock()
-	defer tr.mu.RUnlock()
-
-	schemas, ok := tr.tables[database]
-	if !ok {
+	schemas := tr.tablesForDatabase(database)
+	if schemas == nil {
 		return nil
 	}
 
@@ -270,15 +277,11 @@ func (tr *TableRegistry) SchemasForDatabase(database database) []string {
 // IsValid returns whether or not a given database and parsed table name exists in the source-of-truth table registry.
 // It also returns the resolved table name, which may differ from the input (e.g. lowercased due to PostgreSQL's identifier folding).
 func (tr *TableRegistry) IsValid(database database, parsedTableName string) (string, bool) {
-	tr.mu.RLock()
-	defer tr.mu.RUnlock()
-
-	schemas, ok := tr.tables[database]
-	if !ok {
-		return parsedTableName, false
-	}
-
 	schemaName, tableName := parseSchemaQualifiedIfAny(parsedTableName)
+	return tr.tablesForDatabase(database).resolve(parsedTableName, schemaName, tableName)
+}
+
+func (schemas databaseTables) resolve(parsedTableName string, schemaName schema, tableName table) (string, bool) {
 	switch schemaName {
 	case "": // parsedTableName isn't schema-qualified, e.g. SELECT * FROM table_name.
 		// table name can only be validated as "exists somewhere in the database", see limitation: https://github.com/grafana/alloy/issues/4815
