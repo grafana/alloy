@@ -100,14 +100,27 @@ The `auth` block configures authentication with Azure Blob Storage.
 
 The following arguments are supported:
 
-| Name                   | Type     | Description                                                                                                                             | Default               | Required |
-| ---------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | -------- |
-| `type`                 | `string` | Authentication type: `connection_string`, `service_principal`, `system_managed_identity`, `user_managed_identity`, `workload_identity`. | `"connection_string"` | no       |
-| `tenant_id`            | `string` | Microsoft Entra tenant ID for service principal.                                                                                        |                       | no       |
-| `client_id`            | `string` | Microsoft Entra client ID for service principal or user-managed identity.                                                               |                       | no       |
-| `client_secret`        | `secret` | Microsoft Entra client secret for service principal.                                                                                    |                       | no       |
-| `connection_string`    | `secret` | Azure Storage connection string.                                                                                                        |                       | no       |
-| `federated_token_file` | `string` | Path to federated token for workload identity.                                                                                          |                       | no       |
+| Name                   | Type     | Description                                              | Default               | Required |
+| ---------------------- | -------- | -------------------------------------------------------- | --------------------- | -------- |
+| `client_id`            | `string` | Microsoft Entra application (client) ID.                 |                       | no       |
+| `client_secret`        | `secret` | Microsoft Entra client secret.                           |                       | no       |
+| `connection_string`    | `secret` | Azure Storage connection string.                         |                       | no       |
+| `federated_token_file` | `string` | Path to the projected service account token file.        |                       | no       |
+| `tenant_id`            | `string` | Microsoft Entra tenant ID.                               |                       | no       |
+| `type`                 | `string` | Authentication type.                                     | `"connection_string"` | no       |
+
+The `type` argument determines which other arguments are required:
+
+| `type`                    | Required arguments                                 |
+| ------------------------- | -------------------------------------------------- |
+| `connection_string`       | `connection_string`                                |
+| `service_principal`       | `tenant_id`, `client_id`, `client_secret`          |
+| `system_managed_identity` | None                                               |
+| `user_managed_identity`   | `client_id`                                        |
+| `workload_identity`       | `tenant_id`, `client_id`, `federated_token_file`   |
+
+Arguments that don't apply to the selected `type` are ignored.
+When `type` is `connection_string`, the storage account endpoint comes from the connection string and the `url` argument is ignored.
 
 ### `container`
 
