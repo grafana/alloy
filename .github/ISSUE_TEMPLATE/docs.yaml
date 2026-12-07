@@ -210,6 +210,10 @@ body:
       - remote.kubernetes.secret
       - remote.s3
       - remote.vault
+      - variable.alias
+      - variable.append
+      - variable.list
+      - variable.set
       # End components list
   - type: textarea
     id: feedback

@@ -285,6 +285,32 @@ components:
       Added to Alloy in v1.13.0 (2026-02-05). Reason awaiting human review for
       further details.
     expires: 2027-04-19
+  - name: variable.alias
+    stability: experimental
+    reason: |-
+      Gives a name to a value that other components set, so parts of a
+      configuration that can't reference each other can share it. The semantics
+      might change, for example how it works across modules.
+    expires: 2027-06-18
+  - name: variable.append
+    stability: experimental
+    reason: |-
+      Adds a value to a variable.list from another part of the configuration.
+      The semantics might change, for example how it works across modules.
+    expires: 2027-06-18
+  - name: variable.list
+    stability: experimental
+    reason: |-
+      Collects values that other components append, so parts of a configuration
+      that can't reference each other can share them. The semantics might
+      change, for example how it works across modules.
+    expires: 2027-06-18
+  - name: variable.set
+    stability: experimental
+    reason: |-
+      Sets the value of a variable.alias from another part of the configuration.
+      The semantics might change, for example how it works across modules.
+    expires: 2027-06-18
 features:
   - name: GraphQL API endpoint
     stability: experimental

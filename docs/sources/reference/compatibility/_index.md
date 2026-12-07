@@ -120,6 +120,11 @@ The following components, grouped by namespace, _export_ Targets.
 - [`prometheus.exporter.windows`](../components/prometheus/prometheus.exporter.windows)
 {{< /collapse >}}
 
+{{< collapse title="variable" >}}
+- [`variable.alias`](../components/variable/variable.alias)
+- [`variable.list`](../components/variable/variable.list)
+{{< /collapse >}}
+
 <!-- END GENERATED SECTION: EXPORTERS OF Targets -->
 
 <!-- NOTE: this title is used as an anchor in links. Do not change. -->
@@ -167,6 +172,12 @@ The following components, grouped by namespace, _consume_ Targets.
 - [`pyroscope.scrape`](../components/pyroscope/pyroscope.scrape)
 {{< /collapse >}}
 
+{{< collapse title="variable" >}}
+- [`variable.alias`](../components/variable/variable.alias)
+- [`variable.append`](../components/variable/variable.append)
+- [`variable.set`](../components/variable/variable.set)
+{{< /collapse >}}
+
 <!-- END GENERATED SECTION: CONSUMERS OF Targets -->
 
 ## Prometheus `MetricsReceiver`
@@ -196,6 +207,11 @@ The following components, grouped by namespace, _export_ Prometheus `MetricsRece
 - [`prometheus.remote_write`](../components/prometheus/prometheus.remote_write)
 {{< /collapse >}}
 
+{{< collapse title="variable" >}}
+- [`variable.alias`](../components/variable/variable.alias)
+- [`variable.list`](../components/variable/variable.list)
+{{< /collapse >}}
+
 <!-- END GENERATED SECTION: EXPORTERS OF Prometheus `MetricsReceiver` -->
 
 <!-- NOTE: this title is used as an anchor in links. Do not change. -->
@@ -218,6 +234,12 @@ The following components, grouped by namespace, _consume_ Prometheus `MetricsRec
 - [`prometheus.receive_http`](../components/prometheus/prometheus.receive_http)
 - [`prometheus.relabel`](../components/prometheus/prometheus.relabel)
 - [`prometheus.scrape`](../components/prometheus/prometheus.scrape)
+{{< /collapse >}}
+
+{{< collapse title="variable" >}}
+- [`variable.alias`](../components/variable/variable.alias)
+- [`variable.append`](../components/variable/variable.append)
+- [`variable.set`](../components/variable/variable.set)
 {{< /collapse >}}
 
 <!-- END GENERATED SECTION: CONSUMERS OF Prometheus `MetricsReceiver` -->
@@ -250,6 +272,11 @@ The following components, grouped by namespace, _export_ Loki `LogsReceiver`.
 
 {{< collapse title="otelcol" >}}
 - [`otelcol.receiver.loki`](../components/otelcol/otelcol.receiver.loki)
+{{< /collapse >}}
+
+{{< collapse title="variable" >}}
+- [`variable.alias`](../components/variable/variable.alias)
+- [`variable.list`](../components/variable/variable.list)
 {{< /collapse >}}
 
 <!-- END GENERATED SECTION: EXPORTERS OF Loki `LogsReceiver` -->
@@ -296,6 +323,12 @@ The following components, grouped by namespace, _consume_ Loki `LogsReceiver`.
 
 {{< collapse title="otelcol" >}}
 - [`otelcol.exporter.loki`](../components/otelcol/otelcol.exporter.loki)
+{{< /collapse >}}
+
+{{< collapse title="variable" >}}
+- [`variable.alias`](../components/variable/variable.alias)
+- [`variable.append`](../components/variable/variable.append)
+- [`variable.set`](../components/variable/variable.set)
 {{< /collapse >}}
 
 <!-- END GENERATED SECTION: CONSUMERS OF Loki `LogsReceiver` -->
@@ -357,6 +390,11 @@ The following components, grouped by namespace, _export_ OpenTelemetry `otelcol.
 - [`otelcol.processor.tail_sampling`](../components/otelcol/otelcol.processor.tail_sampling)
 - [`otelcol.processor.transform`](../components/otelcol/otelcol.processor.transform)
 - [`otelcol.receiver.googlecloudpubsub`](../components/otelcol/otelcol.receiver.googlecloudpubsub)
+{{< /collapse >}}
+
+{{< collapse title="variable" >}}
+- [`variable.alias`](../components/variable/variable.alias)
+- [`variable.list`](../components/variable/variable.list)
 {{< /collapse >}}
 
 <!-- END GENERATED SECTION: EXPORTERS OF OpenTelemetry `otelcol.Consumer` -->
@@ -426,6 +464,12 @@ The following components, grouped by namespace, _consume_ OpenTelemetry `otelcol
 - [`otelcol.receiver.zipkin`](../components/otelcol/otelcol.receiver.zipkin)
 {{< /collapse >}}
 
+{{< collapse title="variable" >}}
+- [`variable.alias`](../components/variable/variable.alias)
+- [`variable.append`](../components/variable/variable.append)
+- [`variable.set`](../components/variable/variable.set)
+{{< /collapse >}}
+
 <!-- END GENERATED SECTION: CONSUMERS OF OpenTelemetry `otelcol.Consumer` -->
 
 ## Pyroscope `ProfilesReceiver`
@@ -448,6 +492,11 @@ The following components, grouped by namespace, _export_ Pyroscope `ProfilesRece
 - [`pyroscope.write`](../components/pyroscope/pyroscope.write)
 {{< /collapse >}}
 
+{{< collapse title="variable" >}}
+- [`variable.alias`](../components/variable/variable.alias)
+- [`variable.list`](../components/variable/variable.list)
+{{< /collapse >}}
+
 <!-- END GENERATED SECTION: EXPORTERS OF Pyroscope `ProfilesReceiver` -->
 
 <!-- NOTE: this title is used as an anchor in links. Do not change. -->
@@ -464,6 +513,12 @@ The following components, grouped by namespace, _consume_ Pyroscope `ProfilesRec
 - [`pyroscope.receive_http`](../components/pyroscope/pyroscope.receive_http)
 - [`pyroscope.relabel`](../components/pyroscope/pyroscope.relabel)
 - [`pyroscope.scrape`](../components/pyroscope/pyroscope.scrape)
+{{< /collapse >}}
+
+{{< collapse title="variable" >}}
+- [`variable.alias`](../components/variable/variable.alias)
+- [`variable.append`](../components/variable/variable.append)
+- [`variable.set`](../components/variable/variable.set)
 {{< /collapse >}}
 
 <!-- END GENERATED SECTION: CONSUMERS OF Pyroscope `ProfilesReceiver` -->
