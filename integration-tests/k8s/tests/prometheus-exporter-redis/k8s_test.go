@@ -52,4 +52,13 @@ func TestPrometheusExporterRedis(t *testing.T) {
 		"redis_memory_used_bytes",
 		"redis_memory_used_rss_bytes",
 	})
+
+	// The seed job writes keys to db0 and db1, so keyspace metrics must carry
+	// a per-database label for both.
+	for _, db := range []string{"db0", "db1"} {
+		mimir.QueryMetricsWithLabelMatch(t, testName, []string{
+			"redis_db_keys",
+			"redis_db_keys_expiring",
+		}, map[string]string{"db": db})
+	}
 }

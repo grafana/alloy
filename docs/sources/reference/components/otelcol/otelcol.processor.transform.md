@@ -71,8 +71,8 @@ For example, the OTTL statement `set(description, "Sum") where type == "Sum"` ca
 
 Raw strings are generally more convenient for writing OTTL statements.
 
-[strings]: ../../../../get-started/configuration-syntax/expressions/types_and_values/#strings
-[raw-strings]: ../../../../get-started/configuration-syntax/expressions/types_and_values/#raw-strings
+[strings]: ../../../../get-started/expressions/types_and_values/#strings
+[raw-strings]: ../../../../get-started/expressions/types_and_values/#raw-strings
 {{< /admonition >}}
 
 {{< admonition type="note" >}}
