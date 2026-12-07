@@ -1,20 +1,20 @@
 [tools]
 go = "1.27.4"
-task = "3.39.2"
-golangci-lint = "2.14.0"
+task = "3.55.0"
+golangci-lint = "2.15.0"
 govulncheck = "1.10.0"
 
-node = "24.16.0"
+node = "24.23.0"
 
-python = "3.14.10"
-uv = "0.13.8"
+python = "3.15.2"
+uv = "0.13.12"
 
-kind = "0.24.0"
+kind = "0.33.0"
 
-shellcheck = "0.11.0"
+shellcheck = "0.12.0"
 
-helm = "3.20.0"
-helm-docs = "1.14.2"
+helm = "3.22.1"
+helm-docs = "1.15.1"
 yamllint = "1.38.0"
 
 [tool_alias]
