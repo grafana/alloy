@@ -132,12 +132,12 @@ The following arguments are supported:
 | `metrics_format`              | `string`            | Blob name format for metrics.                     | `"2006/01/02/metrics_15_04_05.json"` | no       |
 | `logs_format`                 | `string`            | Blob name format for logs.                        | `"2006/01/02/logs_15_04_05.json"`    | no       |
 | `traces_format`               | `string`            | Blob name format for traces.                      | `"2006/01/02/traces_15_04_05.json"`  | no       |
-| `serial_num_enabled`          | `bool`              | Whether to append a random serial number.         | `true`                               | no       |
-| `serial_num_range`            | `int`               | Upper limit for the random serial suffix.         | `10000`                              | no       |
-| `serial_num_before_extension` | `bool`              | Place serial before file extension.               | `false`                              | no       |
+| `serial_num_enabled`          | `boolean`           | Whether to append a random serial number.         | `true`                               | no       |
+| `serial_num_range`            | `number`            | Upper limit for the random serial suffix.         | `10000`                              | no       |
+| `serial_num_before_extension` | `boolean`           | Place serial before file extension.               | `false`                              | no       |
 | `timezone`                    | `string`            | Timezone used when formatting blob names.         |                                      | no       |
-| `template_enabled`            | `bool`              | Enable Go template expansion in blob name format. | `false`                              | no       |
-| `time_parser_enabled`         | `bool`              | Enable time parsing in blob name format.          | `true`                               | no       |
+| `template_enabled`            | `boolean`           | Enable Go template expansion in blob name format. | `false`                              | no       |
+| `time_parser_enabled`         | `boolean`           | Enable time parsing in blob name format.          | `true`                               | no       |
 | `time_parser_ranges`          | `list(string)`      | Time ranges used by the time parser.              |                                      | no       |
 | `params`                      | `map(string)`       | Additional template parameters.                   | `{}`                                 | no       |
 
@@ -149,7 +149,7 @@ The following arguments are supported:
 
 | Name        | Type      | Description                            | Default | Required |
 | ----------- | --------- | -------------------------------------- | ------- | -------- |
-| `enabled`   | `bool`    | Enable append blob mode.               | `false` | no       |
+| `enabled`   | `boolean` | Enable append blob mode.               | `false` | no       |
 | `separator` | `string`  | Separator used when appending content. | `"\n"`  | no       |
 
 ### `debug_metrics`
