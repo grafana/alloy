@@ -18,6 +18,8 @@
 ##   test                  Run tests
 ##   lint                  Lint code
 ##   govulncheck           Run govulncheck across all Go modules
+##   stabilitycheck        Check non-GA component tracking in stability.yaml
+##   stabilitycheck-update Format stability.yaml and scaffold missing entries
 ##   integration-test      Run integration tests
 ##   integration-test-k8s            Run Kubernetes integration tests (CI mode)
 ##   integration-test-k8s-local-dev  Run Kubernetes integration tests via interactive menu
@@ -26,6 +28,7 @@
 ##
 ##   binaries        Compiles all binaries.
 ##   alloy           Compiles Alloy to $(ALLOY_BINARY) (auto-downloads Beyla if needed)
+##   alloy-darwin    Compiles release-ready macOS binaries to dist/ (macOS host only)
 ##   alloy-service   Compiles internal/cmd/alloy-service to $(SERVICE_BINARY)
 ##   download-beyla  Download Beyla binaries for embedding
 ##
@@ -39,8 +42,8 @@
 ##
 ## Targets for packaging:
 ##
-##   dist                 Produce release assets for everything.
-##   dist-alloy-binaries  Produce release-ready Alloy binaries.
+##   dist                 Produce release assets for everything except macOS.
+##   dist-alloy-binaries  Produce release-ready Alloy binaries (except macOS).
 ##   dist-alloy-packages  Produce release-ready DEB and RPM packages.
 ##   dist-alloy-installer Produce a Windows installer for Alloy.
 ##   dist-alloy-mixin-zip Produce release-ready Alloy mixin dashboard archive.
@@ -70,6 +73,7 @@
 ## Environment variables:
 ##
 ##   USE_CONTAINER        Set to 1 to enable proxying commands to build container
+##                        (not supported for GOOS=darwin: build natively on a Mac)
 ##   ALLOY_IMAGE          Image name:tag built by `make alloy-image`
 ##   ALLOY_IMAGE_DISTROLESS Image name:tag built by `make alloy-image-distroless`
 ##   ALLOY_IMAGE_WINDOWS  Image name:tag built by `make alloy-image-windows`
@@ -102,7 +106,7 @@ BUILDER_USER         		?= $(shell whoami)
 BUILDER_HOST         		?= $(shell hostname)
 # OCB (OpenTelemetry Collector Builder) version. Keep in sync with the OTel
 # Collector core version in collector/builder-config.yaml.
-BUILDER_VERSION      		?= v0.162.0
+BUILDER_VERSION      		?= v0.164.0
 JSONNET              		?= go run github.com/google/go-jsonnet/cmd/jsonnet@v0.20.0
 JB                   		?= go run github.com/jsonnet-bundler/jsonnet-bundler/cmd/jb@v0.6.0
 GRIZZLY              		?= go run github.com/grafana/grizzly/cmd/grr@v0.7.1
@@ -124,8 +128,8 @@ BEYLA_SCHEMA_DIR     := $(BEYLA_CONFIG_DIR)/gen
 BEYLA_ARTIFACTS_DIR  := $(BEYLA_SCHEMA_DIR)/beyla
 BEYLA_VERSION_FILE   := $(BEYLA_ARTIFACTS_DIR)/beyla_version.yaml
 BEYLA_VERSION        := $(shell awk '$$1=="version:"{print $$2}' $(BEYLA_VERSION_FILE) 2>/dev/null)
-BEYLA_BINARY_AMD64   := $(BEYLA_BINARY_DIR)/binaries/amd64/beyla
-BEYLA_BINARY_ARM64   := $(BEYLA_BINARY_DIR)/binaries/arm64/beyla
+BEYLA_BINARY_AMD64   := $(BEYLA_BINARY_DIR)/binaries/amd64/beyla.zst
+BEYLA_BINARY_ARM64   := $(BEYLA_BINARY_DIR)/binaries/arm64/beyla.zst
 BEYLA_BINARY_STAMP   := $(BEYLA_BINARY_DIR)/.beyla-binary-version
 BEYLA_SCHEMA         := $(BEYLA_ARTIFACTS_DIR)/schema.json
 
@@ -235,6 +239,19 @@ test:
 govulncheck:
 	go run -C tools ./cmd govulncheck --tags=$(GOVULNCHECK_TAGS)
 
+.PHONY: stabilitycheck
+# Fail when a non-GA component is not tracked, or its entry is stale, in
+# stability.yaml. Enumerates the component registry at runtime (see
+# internal/cmd/stabilitycheck/).
+stabilitycheck:
+	go run ./internal/cmd/stabilitycheck
+
+.PHONY: stabilitycheck-update
+# Format stability.yaml: add TODO entries for untracked non-GA components and
+# sort both sections. Pass EXPIRES=YYYY-MM-DD to set the expiry for new entries.
+stabilitycheck-update:
+	go run ./internal/cmd/stabilitycheck --update $(if $(EXPIRES),--expires=$(EXPIRES))
+
 test-packages:
 ifeq ($(USE_CONTAINER),1)
 	$(RERUN_IN_CONTAINER)
@@ -245,7 +262,7 @@ endif
 
 .PHONY: integration-test-docker
 integration-test-docker:
-	cd integration-tests/docker && $(GO_ENV) go run . --test-timeout=15m
+	cd integration-tests/docker && $(GO_ENV) go run . --test-timeout=15m $(RUN_ARGS)
 
 .PHONY: integration-test-k8s
 integration-test-k8s:
@@ -318,7 +335,7 @@ $(BEYLA_SCHEMA):
 	curl -fsSL -o $@ \
 	  "https://raw.githubusercontent.com/grafana/beyla/$(BEYLA_VERSION)/docs/config-schema.json"
 
-alloy: generate-ui generate-source-code beyla
+alloy: check-container-goos generate-ui generate-source-code beyla
 ifeq ($(USE_CONTAINER),1)
 	$(RERUN_IN_CONTAINER)
 else
@@ -326,14 +343,14 @@ else
 endif
 
 # alloy-service is not included in binaries since it's Windows-only.
-alloy-service:
+alloy-service: check-container-goos
 ifeq ($(USE_CONTAINER),1)
 	$(RERUN_IN_CONTAINER)
 else
 	$(GO_ENV) go build $(GO_FLAGS) -o $(SERVICE_BINARY) ./internal/cmd/alloy-service
 endif
 
-alloylint:
+alloylint: check-container-goos
 ifeq ($(USE_CONTAINER),1)
 	$(RERUN_IN_CONTAINER)
 else
@@ -357,7 +374,7 @@ alloy-image:
 	DOCKER_BUILDKIT=1 docker build $(DOCKER_FLAGS) -t $(ALLOY_IMAGE) -f Dockerfile .
 
 alloy-image-distroless:
-	DOCKER_BUILDKIT=1 docker build $(DOCKER_FLAGS) -t $(ALLOY_IMAGE_DISTROLESS) -f Dockerfile.chisel .
+	DOCKER_BUILDKIT=1 docker build $(DOCKER_FLAGS) --build-arg SKIP_CODE_GENERATION=$(SKIP_CODE_GENERATION) -t $(ALLOY_IMAGE_DISTROLESS) -f Dockerfile.chisel .
 
 # Test fixture image used by the k8s integration tests as a Prometheus scrape
 # target. The runner builds this alongside alloy-image so the tests don't have

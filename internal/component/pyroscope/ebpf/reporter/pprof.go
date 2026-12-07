@@ -83,7 +83,6 @@ func (p *PPROFReporter) ReportTraceEvent(trace *libpf.Trace, meta *samples.Trace
 	}
 
 	key := samples.ResourceKey{
-		APMServiceName: meta.APMServiceName,
 		ContainerID:    meta.ContainerID,
 		PID:            int64(meta.PID),
 		ExecutablePath: meta.ExecutablePath,
@@ -114,18 +113,21 @@ func (p *PPROFReporter) ReportTraceEvent(trace *libpf.Trace, meta *samples.Trace
 	}
 	if events, exists := rtp.Events[meta.ProfileType][sampleKey]; exists {
 		events.Timestamps = append(events.Timestamps, uint64(meta.Timestamp))
-		events.Values = append(events.Values, meta.Value)
+		events.Values = meta.ProfileType.AppendValues(events.Values, meta)
 		return nil
 	}
 
 	rtp.Events[meta.ProfileType][sampleKey] = &samples.TraceEvents{
 		Frames:     trace.Frames,
 		Timestamps: []uint64{uint64(meta.Timestamp)},
-		Values:     []int64{meta.Value},
+		Values:     meta.ProfileType.AppendValues(nil, meta),
 		Labels:     trace.CustomLabels,
 	}
 	return nil
 }
+
+// SetSnapshotSource is a no-op: probe snapshots (e.g. live heap) are not exported by this reporter.
+func (p *PPROFReporter) SetSnapshotSource(samples.SnapshotSource) {}
 
 func (p *PPROFReporter) Start(ctx context.Context) error {
 	ctx, cancelReporting := context.WithCancel(ctx)
@@ -201,21 +203,23 @@ func (p *PPROFReporter) createProfile(resourceKey samples.ResourceKey, profileTy
 			p.log.Error("failed to create profile builder", "err", err)
 			return nil
 		}
-		fakeMapping := b.FakeMapping()
 
 		s := b.NewSample(len(traceInfo.Frames))
 		comm := sampleKey.Comm.String()
-		sampleLabels := map[string][]string{}
+		sampleLabels := make(map[string][]string, len(traceInfo.Labels))
+		for k, v := range traceInfo.Labels {
+			sampleLabels[k.String()] = []string{v.String()}
+		}
 		if comm != "" && p.cfg.CommMode.Label() {
 			sampleLabels["comm"] = []string{comm}
 		}
 		if p.cfg.PIDLabel {
 			sampleLabels["pid"] = []string{strconv.FormatInt(resourceKey.PID, 10)}
 		}
-		if sampleKey.SpanID != libpf.InvalidAPMSpanID {
+		if sampleKey.SpanID != libpf.InvalidSpanID {
 			sampleLabels["span_id"] = []string{hex.EncodeToString(sampleKey.SpanID[:])}
 		}
-		if sampleKey.TraceID != libpf.InvalidAPMTraceID {
+		if sampleKey.TraceID != libpf.InvalidTraceID {
 			sampleLabels["trace_id"] = []string{hex.EncodeToString(sampleKey.TraceID[:])}
 		}
 		if len(sampleLabels) > 0 {
@@ -254,7 +258,7 @@ func (p *PPROFReporter) createProfile(resourceKey samples.ResourceKey, profileTy
 					mapping.BuildID = pfMapping.GnuBuildID
 				}
 			} else {
-				mapping = fakeMapping
+				mapping = b.FakeMapping(fr.Type)
 			}
 
 			location, fresh = b.Location(mapping, fr.AddressOrLineno, fr.FunctionName, fr.SourceLine)
@@ -275,7 +279,6 @@ func (p *PPROFReporter) createProfile(resourceKey samples.ResourceKey, profileTy
 								fr.SourceFile,
 							),
 						}}
-						location.Mapping.HasFunctions = true
 					}
 
 				default:
@@ -288,7 +291,6 @@ func (p *PPROFReporter) createProfile(resourceKey samples.ResourceKey, profileTy
 								libpf.Intern("[unknown]"),
 							)},
 						}
-						location.Mapping.HasFunctions = true
 					} else if fr.FunctionName != libpf.NullString {
 						location.Line = []profile.Line{{
 							Line: int64(fr.SourceLine),
@@ -297,8 +299,6 @@ func (p *PPROFReporter) createProfile(resourceKey samples.ResourceKey, profileTy
 								fr.SourceFile,
 							)},
 						}
-						location.Mapping.HasFunctions = true
-						location.Mapping.HasLineNumbers = true
 					}
 				}
 			}
@@ -359,7 +359,6 @@ func (p *PPROFReporter) symbolizeNativeFrame(
 			return
 		}
 		name = p.demangle(name)
-		loc.Mapping.HasFunctions = true
 		line := profile.Line{Function: b.Function(name, si.FilePath)}
 		loc.Line = append(loc.Line, line)
 	})
@@ -375,5 +374,4 @@ func (p *PPROFReporter) symbolizeStub(b *ProfileBuilder, location *profile.Locat
 			fr.SourceFile,
 		),
 	}}
-	location.Mapping.HasFunctions = true
 }

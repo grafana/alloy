@@ -352,7 +352,7 @@ func TestNewPipelineStopsOnFailure(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
 	cfgs := loadConfig(`
-	stage.replace {
+	stage.drop {
 		expression = "[unclosed"
 	}
 	stage.match {
@@ -431,7 +431,7 @@ func runPipelineTest(t *testing.T, cfgs []StageConfig, entries []Entry, expected
 		require.NoError(t, check.metrics(registry))
 	}
 
-	p.stop()
+	p.stop(t.Context())
 	collectedMut.Lock()
 	defer collectedMut.Unlock()
 	assertEntriesUnordered(t, expected, collected, check)

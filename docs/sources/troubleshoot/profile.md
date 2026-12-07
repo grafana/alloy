@@ -90,7 +90,7 @@ pyroscope.write "default" {
 
 Refer to [Estimate resource usage][res-usage] for more information about the expected resource consumption in {{< param "PRODUCT_NAME" >}}.
 
-[res-usage]: ../../introduction/estimate-resource-usage/
+[res-usage]: ../../set-up/estimate-resource-usage/
 
 ## {{% param "PRODUCT_NAME" %}} consumes an abnormally large amount of resources
 
