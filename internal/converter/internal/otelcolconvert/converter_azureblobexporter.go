@@ -6,6 +6,7 @@ import (
 	"github.com/grafana/alloy/internal/component/otelcol/exporter/azureblob"
 	"github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/converter/internal/common"
+	"github.com/grafana/alloy/syntax/alloytypes"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componentstatus"
@@ -75,8 +76,8 @@ func toAzureBlobAuth(cfg azureblobexporter.Authentication) azureblob.Authenticat
 		Type:               string(cfg.Type),
 		TenantID:           cfg.TenantID,
 		ClientID:           cfg.ClientID,
-		ClientSecret:       cfg.ClientSecret,
-		ConnectionString:   cfg.ConnectionString,
+		ClientSecret:       alloytypes.Secret(cfg.ClientSecret),
+		ConnectionString:   alloytypes.Secret(cfg.ConnectionString),
 		FederatedTokenFile: cfg.FederatedTokenFile,
 	}
 }

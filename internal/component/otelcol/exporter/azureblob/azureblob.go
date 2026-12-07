@@ -12,6 +12,7 @@ import (
 	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
 	"github.com/grafana/alloy/internal/component/otelcol/exporter"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/alloytypes"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter"
 	otelcomponent "go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
@@ -123,12 +124,12 @@ func (args Arguments) DebugMetricsConfig() otelcolCfg.DebugMetricsArguments {
 type Authentication struct {
 	// Supported: connection_string, service_principal, system_managed_identity,
 	// user_managed_identity, workload_identity
-	Type               string `alloy:"type,attr,optional"`
-	TenantID           string `alloy:"tenant_id,attr,optional"`
-	ClientID           string `alloy:"client_id,attr,optional"`
-	ClientSecret       string `alloy:"client_secret,attr,optional"`
-	ConnectionString   string `alloy:"connection_string,attr,optional"`
-	FederatedTokenFile string `alloy:"federated_token_file,attr,optional"`
+	Type               string            `alloy:"type,attr,optional"`
+	TenantID           string            `alloy:"tenant_id,attr,optional"`
+	ClientID           string            `alloy:"client_id,attr,optional"`
+	ClientSecret       alloytypes.Secret `alloy:"client_secret,attr,optional"`
+	ConnectionString   alloytypes.Secret `alloy:"connection_string,attr,optional"`
+	FederatedTokenFile string            `alloy:"federated_token_file,attr,optional"`
 }
 
 func (a *Authentication) SetToDefault() {
@@ -140,8 +141,8 @@ func (a Authentication) Convert() azureblobexporter.Authentication {
 		Type:               azureblobexporter.AuthType(a.Type),
 		TenantID:           a.TenantID,
 		ClientID:           a.ClientID,
-		ClientSecret:       a.ClientSecret,
-		ConnectionString:   a.ConnectionString,
+		ClientSecret:       string(a.ClientSecret),
+		ConnectionString:   string(a.ConnectionString),
 		FederatedTokenFile: a.FederatedTokenFile,
 	}
 }

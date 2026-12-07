@@ -100,8 +100,8 @@ The following arguments are supported:
 | `type`                 | `string` | Authentication type: `connection_string`, `service_principal`, `system_managed_identity`, `user_managed_identity`, `workload_identity`. | `"connection_string"` | no       |
 | `tenant_id`            | `string` | Microsoft Entra tenant ID for service principal.                                                                                        |                       | no       |
 | `client_id`            | `string` | Microsoft Entra client ID for service principal or user-managed identity.                                                               |                       | no       |
-| `client_secret`        | `string` | Microsoft Entra client secret for service principal.                                                                                    |                       | no       |
-| `connection_string`    | `string` | Azure Storage connection string.                                                                                                        |                       | no       |
+| `client_secret`        | `secret` | Microsoft Entra client secret for service principal.                                                                                    |                       | no       |
+| `connection_string`    | `secret` | Azure Storage connection string.                                                                                                        |                       | no       |
 | `federated_token_file` | `string` | Path to federated token for workload identity.                                                                                          |                       | no       |
 
 ### `container`
