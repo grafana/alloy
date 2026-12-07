@@ -96,3 +96,14 @@ define RERUN_IN_CONTAINER
 		$(foreach var, $(PROPAGATE_VARS), -e "$(var)=$(subst ",\",$($(var)))") \
 		$(BUILD_IMAGE) make -f $(PARENT_MAKEFILE) $@
 endef
+
+# Rejects USE_CONTAINER=1 with GOOS=darwin. macOS binaries must be built
+# natively on a Mac, not cross-compiled in the build container. Targets that
+# compile binaries list this as their first prerequisite so the check runs
+# before any other work.
+.PHONY: check-container-goos
+check-container-goos:
+ifeq ($(USE_CONTAINER),1)
+	$(if $(filter darwin,$(GOOS)),$(error Building for GOOS=darwin in the build container is not supported. Build natively on a Mac without USE_CONTAINER=1))
+endif
+	@:
