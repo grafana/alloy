@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/grafana/ckit/peer"
 	"github.com/grafana/ckit/shard"
 	"github.com/grafana/loki/pkg/push"
+	pg_collector "github.com/prometheus-community/postgres_exporter/collector"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
@@ -114,6 +116,8 @@ func Test_defaultExclusions(t *testing.T) {
 		"azure_sys",
 		"cloudsqladmin",
 		"rdsadmin",
+		"template0",
+		"template1",
 	}, args.ExcludeDatabases)
 
 	assert.Equal(t, []string{
@@ -607,8 +611,8 @@ func TestQuerySamples_ExcludeCurrentUser_LocalPrecedence(t *testing.T) {
 
 	// regexes for the query_samples collector to verify users clause
 	const (
-		regexNoCurrentUser   = `AND d\.datname NOT IN \('azure_maintenance', 'alloydbadmin', 'alloydbmetadata', 'azure_sys', 'cloudsqladmin', 'rdsadmin'\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
-		regexWithCurrentUser = `AND d\.datname NOT IN \('azure_maintenance', 'alloydbadmin', 'alloydbmetadata', 'azure_sys', 'cloudsqladmin', 'rdsadmin'\)\s*AND s\.usesysid != \(select oid from pg_roles where rolname = current_user\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
+		regexNoCurrentUser   = `AND d\.datname NOT IN \('azure_maintenance', 'alloydbadmin', 'alloydbmetadata', 'azure_sys', 'cloudsqladmin', 'rdsadmin', 'template0', 'template1'\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
+		regexWithCurrentUser = `AND d\.datname NOT IN \('azure_maintenance', 'alloydbadmin', 'alloydbmetadata', 'azure_sys', 'cloudsqladmin', 'rdsadmin', 'template0', 'template1'\)\s*AND s\.usesysid != \(select oid from pg_roles where rolname = current_user\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
 	)
 
 	t.Run("local override unset inherits top-level cascade", func(t *testing.T) {
@@ -2400,11 +2404,11 @@ func Test_resolveExporterArgs(t *testing.T) {
 		)
 
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 			"top_level",
 		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 			"top_level",
 		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
 		assert.Equal(t, []string{
@@ -2437,11 +2441,11 @@ func Test_resolveExporterArgs(t *testing.T) {
 		)
 
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 			"autodiscovery_only",
 		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 			"stat_statements_only",
 		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
 		assert.Equal(t, []string{
@@ -2485,10 +2489,10 @@ func Test_resolveExporterArgs(t *testing.T) {
 		)
 
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
 		assert.Equal(t, []string{
 			"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin",
@@ -2500,10 +2504,10 @@ func Test_resolveExporterArgs(t *testing.T) {
 		exporterArgs := applyExporterExclusions(resolveExporterArgs(nil), nil, nil, nil, nil, sql.NullString{})
 
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
 		assert.Equal(t, []string{
 			"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin",
@@ -2522,15 +2526,138 @@ func Test_resolveExporterArgs(t *testing.T) {
 
 		assert.Equal(t, []string{"rdsadmin", "app_db"}, exporterArgs.AutoDiscovery.DatabaseAllowlist)
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "template0", "template1",
 		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "template0", "template1",
 		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
 		assert.Equal(t, []string{
 			"azuresu", "cloudsqladmin", "db-o11y",
 		}, exporterArgs.StatStatementFlags.ExcludeUsers)
 	})
+}
+
+func Test_buildExporterCollectorFilters(t *testing.T) {
+	excludedDatabases := []string{"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1"}
+	excludedUsers := []string{"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin", "alloy_monitor"}
+
+	excludedDatabasesWithoutRDSAdmin := []string{"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "template0", "template1"}
+
+	tests := []struct {
+		name     string
+		config   string
+		expected exporterCollectorFilters
+	}{
+		{
+			name: "defaults give every collector the exclusions and no inclusions",
+			expected: exporterCollectorFilters{
+				statStatements: pg_collector.StatStatementsConfig{
+					Limit:            100,
+					ExcludeDatabases: excludedDatabases,
+					ExcludeUsers:     excludedUsers,
+				},
+				statDatabase: pg_collector.StatDatabaseConfig{ExcludeDatabases: excludedDatabases},
+				locks:        pg_collector.LocksConfig{ExcludeDatabases: excludedDatabases},
+			},
+		},
+		{
+			name: "top-level database filters reach all three collectors",
+			config: `
+				include_databases = ["orders"]
+				exclude_databases = ["legacy"]
+			`,
+			expected: exporterCollectorFilters{
+				statStatements: pg_collector.StatStatementsConfig{
+					Limit:            100,
+					IncludeDatabases: []string{"orders"},
+					ExcludeDatabases: append(slices.Clone(excludedDatabases), "legacy"),
+					ExcludeUsers:     excludedUsers,
+				},
+				statDatabase: pg_collector.StatDatabaseConfig{
+					IncludeDatabases: []string{"orders"},
+					ExcludeDatabases: append(slices.Clone(excludedDatabases), "legacy"),
+				},
+				locks: pg_collector.LocksConfig{
+					IncludeDatabases: []string{"orders"},
+					ExcludeDatabases: append(slices.Clone(excludedDatabases), "legacy"),
+				},
+			},
+		},
+		{
+			name:   "an included default-excluded database is removed from the exclusions",
+			config: `include_databases = ["orders", "rdsadmin"]`,
+			expected: exporterCollectorFilters{
+				statStatements: pg_collector.StatStatementsConfig{
+					Limit:            100,
+					IncludeDatabases: []string{"orders", "rdsadmin"},
+					ExcludeDatabases: excludedDatabasesWithoutRDSAdmin,
+					ExcludeUsers:     excludedUsers,
+				},
+				statDatabase: pg_collector.StatDatabaseConfig{
+					IncludeDatabases: []string{"orders", "rdsadmin"},
+					ExcludeDatabases: excludedDatabasesWithoutRDSAdmin,
+				},
+				locks: pg_collector.LocksConfig{
+					IncludeDatabases: []string{"orders", "rdsadmin"},
+					ExcludeDatabases: excludedDatabasesWithoutRDSAdmin,
+				},
+			},
+		},
+		{
+			name: "a nested autodiscovery allowlist doesn't reach the collector filters",
+			config: `
+				prometheus_exporter {
+					autodiscovery {
+						database_allowlist = ["orders", "rdsadmin"]
+					}
+				}
+			`,
+			expected: exporterCollectorFilters{
+				statStatements: pg_collector.StatStatementsConfig{
+					Limit:            100,
+					ExcludeDatabases: excludedDatabases,
+					ExcludeUsers:     excludedUsers,
+				},
+				statDatabase: pg_collector.StatDatabaseConfig{ExcludeDatabases: excludedDatabases},
+				locks:        pg_collector.LocksConfig{ExcludeDatabases: excludedDatabases},
+			},
+		},
+		{
+			name:   "an included current user stays in include_users and in exclude_users",
+			config: `include_users = ["app_user", "alloy_monitor"]`,
+			expected: exporterCollectorFilters{
+				statStatements: pg_collector.StatStatementsConfig{
+					Limit:            100,
+					ExcludeDatabases: excludedDatabases,
+					IncludeUsers:     []string{"app_user", "alloy_monitor"},
+					ExcludeUsers:     excludedUsers,
+				},
+				statDatabase: pg_collector.StatDatabaseConfig{ExcludeDatabases: excludedDatabases},
+				locks:        pg_collector.LocksConfig{ExcludeDatabases: excludedDatabases},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := `
+				data_source_name = "postgresql://user:pass@localhost:5432/db"
+				forward_to       = []
+			` + tt.config
+			var args Arguments
+			require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+			exporterArgs := applyExporterExclusions(
+				resolveExporterArgs(args.PrometheusExporter),
+				args.ExcludeDatabases,
+				args.IncludeDatabases,
+				args.ExcludeUsers,
+				args.IncludeUsers,
+				sql.NullString{String: "alloy_monitor", Valid: true},
+			)
+
+			assert.Equal(t, tt.expected, buildExporterCollectorFilters(args, exporterArgs))
+		})
+	}
 }
 
 func Test_query_details_stat_statements_different_limits_warning(t *testing.T) {
@@ -2869,6 +2996,25 @@ func TestValidate_IncludeAndExcludeDatabasesAndUsers(t *testing.T) {
 		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
 		require.Equal(t, []string{"app_db"}, args.IncludeDatabases)
 		require.Equal(t, []string{"app_user"}, args.IncludeUsers)
+	})
+
+	t.Run("accepts include lists overlapping nested stat_statements exclude lists", func(t *testing.T) {
+		cfg := `
+			data_source_name  = "postgresql://user:pass@localhost:5432/db"
+			forward_to        = []
+			include_databases = ["app_db", "shared_db"]
+			include_users     = ["app_user", "shared_user"]
+			prometheus_exporter {
+				stat_statements {
+					exclude_databases = ["shared_db"]
+					exclude_users     = ["shared_user"]
+				}
+			}
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		require.Equal(t, []string{"app_db", "shared_db"}, args.IncludeDatabases)
+		require.Equal(t, []string{"app_user", "shared_user"}, args.IncludeUsers)
 	})
 }
 
