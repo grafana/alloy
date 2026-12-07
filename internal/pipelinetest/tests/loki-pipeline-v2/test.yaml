@@ -14,7 +14,7 @@ config: |
   }
 
   loki.process "p" {
-    forward_to = [loki.write.no_wal.receiver, loki.write.wal.receiver, loki.echo.e.receiver]
+    forward_to = [loki.secretfilter.s.receiver]
 
     stage.logfmt {
       mapping = { level = "" }
@@ -23,6 +23,11 @@ config: |
     stage.labels {
       values = { level = "" }
     }
+  }
+
+  loki.secretfilter "s" {
+    forward_to  = [loki.write.no_wal.receiver, loki.write.wal.receiver, loki.echo.e.receiver]
+    redact_with = "***REDACTED***"
   }
 
   loki.echo "e" {}
@@ -54,14 +59,14 @@ config: |
 assert:
   loki:
     - type: count
-      count: 3
+      count: 4
       match:
         labels:
           mode: partial
           values:
             write: no_wal
     - type: count
-      count: 3
+      count: 4
       match:
         labels:
           mode: partial
@@ -85,3 +90,21 @@ assert:
             level: warn
             write: wal
         line: 'ts=2026-10-15T12:00:01Z level=warn msg="second line"'
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            service_name: app
+            level: info
+            write: no_wal
+        line: 'ts=2026-10-15T12:00:03Z level=info msg="api token token:***REDACTED*** failed"'
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            service_name: app
+            level: info
+            write: wal
+        line: 'ts=2026-10-15T12:00:03Z level=info msg="api token token:***REDACTED*** failed"'
