@@ -36,7 +36,6 @@ func TestDebugMetricsConfig(t *testing.T) {
 			`,
 			expected: otelcolCfg.DebugMetricsArguments{
 				DisableHighCardinalityMetrics: true,
-				Level:                         otelcolCfg.LevelDetailed,
 			},
 		},
 		{
@@ -44,7 +43,6 @@ func TestDebugMetricsConfig(t *testing.T) {
 			agentCfg: validConfig,
 			expected: otelcolCfg.DebugMetricsArguments{
 				DisableHighCardinalityMetrics: true,
-				Level:                         otelcolCfg.LevelDetailed,
 			},
 		},
 		{
@@ -56,7 +54,6 @@ func TestDebugMetricsConfig(t *testing.T) {
 			`,
 			expected: otelcolCfg.DebugMetricsArguments{
 				DisableHighCardinalityMetrics: false,
-				Level:                         otelcolCfg.LevelDetailed,
 			},
 		},
 		{
@@ -68,19 +65,6 @@ func TestDebugMetricsConfig(t *testing.T) {
 			`,
 			expected: otelcolCfg.DebugMetricsArguments{
 				DisableHighCardinalityMetrics: true,
-				Level:                         otelcolCfg.LevelDetailed,
-			},
-		},
-		{
-			testName: "explicit_debug_level",
-			agentCfg: validConfig + `
-			debug_metrics {
-				level = "none"
-			}
-			`,
-			expected: otelcolCfg.DebugMetricsArguments{
-				DisableHighCardinalityMetrics: true,
-				Level:                         otelcolCfg.LevelNone,
 			},
 		},
 	}
