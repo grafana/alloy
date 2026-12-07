@@ -12,6 +12,8 @@
 #   ZIGCC_SYSTEMD_INCLUDE             Dir containing only a systemd/ link to the libsystemd headers (default /opt/zigcc/include).
 #
 # Darwin is intentionally unsupported: it needs an Apple SDK and is built on macOS runners instead.
+#
+# shellcheck disable=SC2054 # Commas are part of -Wl, flags, not separators.
 set -euo pipefail
 
 case "$(basename "$0")" in
@@ -94,4 +96,22 @@ else
   esac
 fi
 
-exec zig "$mode" -target "$target" "${extra[@]}" "$@"
+# In zig cc, -s and -g override each other and the last one wins.
+# GCC and clang treat them independently.
+# `go build -ldflags=-s` puts -s early in the host link command, followed by -g from the default CGO_LDFLAGS, so Zig would keep the symbol table and debug info.
+# Strip at the linker instead, which doesn't depend on flag order.
+# PE binaries (Windows) are not affected.
+post=()
+case "$target" in
+  *windows*) ;;
+  *)
+    for arg in "$@"; do
+      if [ "$arg" = "-s" ]; then
+        post+=(-Wl,--strip-all)
+        break
+      fi
+    done
+    ;;
+esac
+
+exec zig "$mode" -target "$target" "${extra[@]}" "$@" "${post[@]}"
