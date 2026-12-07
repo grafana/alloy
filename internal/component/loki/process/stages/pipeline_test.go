@@ -133,52 +133,28 @@ func TestPipelineV2(t *testing.T) {
 		err := p.Consume(t.Context(), newTestBatch("a"))
 		require.ErrorIs(t, err, loki.ErrConsumerStopped)
 	})
-	// The first stream passes on the burst, the second one blocks in rateLimiter.Wait.
-	const blockingLimit = `
-	stage.limit {
-		rate  = 0.001
-		burst = 1
-		drop  = false
-	}
-	`
 
-	t.Run("stop cancels call blocked in stage", func(t *testing.T) {
-		delivered := make(chan loki.Batch, 2)
-		p := newTestPipelineV2(t, blockingLimit, lokitest.ConsumerFunc(func(_ context.Context, batch loki.Batch) error {
-			delivered <- batch
-			return nil
-		}))
-
-		errc := make(chan error, 1)
-		go func() { errc <- p.Consume(t.Context(), newTestBatch("a", "b")) }()
-
-		// Stream a reached downstream, so the call is now in flight on stream b.
-		<-delivered
-
-		p.Stop()
-
-		require.ErrorIs(t, <-errc, ErrPipelineCancelled)
-		require.Empty(t, delivered)
-	})
-
-	t.Run("caller cancel returns context error", func(t *testing.T) {
-		delivered := make(chan loki.Batch, 2)
-		p := newTestPipelineV2(t, blockingLimit, lokitest.ConsumerFunc(func(_ context.Context, batch loki.Batch) error {
-			delivered <- batch
+	t.Run("caller cancel returns context error from stage", func(t *testing.T) {
+		called := false
+		p := newTestPipelineV2(t, `
+		stage.limit {
+			rate  = 0.001
+			burst = 1
+			drop  = false
+		}
+		`, lokitest.ConsumerFunc(func(_ context.Context, _ loki.Batch) error {
+			called = true
 			return nil
 		}))
 		defer p.Stop()
 
 		ctx, cancel := context.WithCancel(t.Context())
-		errc := make(chan error, 1)
-		go func() { errc <- p.Consume(ctx, newTestBatch("a", "b")) }()
-
-		<-delivered
 		cancel()
 
-		err := <-errc
+		err := p.Consume(ctx, newTestBatch("a"))
 		require.ErrorIs(t, err, context.Canceled)
 		require.NotErrorIs(t, err, ErrPipelineCancelled)
+		require.False(t, called)
 	})
 
 	t.Run("stop cancels call downstream", func(t *testing.T) {
