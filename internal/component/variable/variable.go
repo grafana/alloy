@@ -207,12 +207,53 @@ func (v *Variable) publish() {
 	v.onChange(exports)
 }
 
-// valueLocked combines the values. The caller must hold v.mut.
+// DebugInfo describes a variable for the UI: the settings, and which component
+// contributed which value.
+type DebugInfo struct {
+	Kind  string `alloy:"kind,attr"`
+	Type  string `alloy:"type,attr"`
+	Const bool   `alloy:"const,attr"`
+	// Initial is the value argument of the variable. It is null if not set.
+	Initial any `alloy:"initial_value,attr"`
+	// Contributions are in the order they are applied.
+	Contributions []ContributionInfo `alloy:"contribution,block,optional"`
+}
+
+// ContributionInfo is one value contributed to a variable.
+type ContributionInfo struct {
+	// Component is the ID of the component that contributed the value. The UI
+	// links it to the page of that component.
+	Component string `alloy:"component,attr"`
+	Order     int    `alloy:"order,attr"`
+	Value     any    `alloy:"value,attr"`
+}
+
+func (v *Variable) debugInfo() DebugInfo {
+	v.mut.Lock()
+	defer v.mut.Unlock()
+
+	info := DebugInfo{Kind: string(v.kind), Type: v.typ, Const: v.isConst}
+	switch {
+	case v.kind == KindList && len(v.seed) > 0:
+		info.Initial = v.seed
+	case v.kind == KindAlias && len(v.seed) > 0:
+		info.Initial = v.seed[0]
+	}
+
+	for _, owner := range v.ownersLocked() {
+		c := v.contributions[owner]
+		info.Contributions = append(info.Contributions, ContributionInfo{Component: owner, Order: c.order, Value: c.value})
+	}
+
+	return info
+}
+
+// ownersLocked returns the contributors in the order their values apply. The
+// caller must hold v.mut.
 //
 // Contributions go in order and then by the ID of the contributor, so the
-// result doesn't depend on which one was evaluated first. For a list, they come
-// after the value of the variable itself. For an alias, the last one wins.
-func (v *Variable) valueLocked() any {
+// result doesn't depend on which one was evaluated first.
+func (v *Variable) ownersLocked() []string {
 	owners := make([]string, 0, len(v.contributions))
 	for owner := range v.contributions {
 		owners = append(owners, owner)
@@ -224,6 +265,16 @@ func (v *Variable) valueLocked() any {
 		}
 		return owners[i] < owners[j]
 	})
+
+	return owners
+}
+
+// valueLocked combines the values. The caller must hold v.mut.
+//
+// For a list, the contributions come after the value of the variable itself.
+// For an alias, the last one wins.
+func (v *Variable) valueLocked() any {
+	owners := v.ownersLocked()
 
 	if v.kind == KindList {
 		list := make([]any, 0, len(v.seed)+len(owners))

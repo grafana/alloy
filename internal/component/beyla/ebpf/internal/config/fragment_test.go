@@ -2,6 +2,7 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -41,6 +42,58 @@ func TestValidateFragment(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Empty(t, tt.config.TracePrinter, "a fragment must not get a default that overrides earlier configs")
+		})
+	}
+}
+
+func TestFragment_String(t *testing.T) {
+	enabled := true
+
+	tests := []struct {
+		name     string
+		fragment Fragment
+		want     string
+	}{
+		{"an empty fragment", Fragment{}, ""},
+		{"nothing set", Fragment{Config: &Config{}}, ""},
+		{
+			name: "only what is set",
+			fragment: Fragment{Config: &Config{
+				LogLevel: "debug",
+				Discovery: Discovery{
+					PollInterval: 5 * time.Second,
+					Instrument:   Services{{Name: "payments", OpenPorts: "8080"}, {Name: "checkout"}},
+				},
+				Metrics:    Metrics{Features: []string{"application", "network"}},
+				Attributes: Attributes{ExtraGroupAttributes: map[string][]string{"b": {"y"}, "a": {"x"}}},
+				Exceptions: &Exceptions{Enabled: &enabled},
+			}},
+			want: `exceptions {
+  enabled = true
+}
+log_level = "debug"
+attributes {
+  extra_group_attributes = {"a" = ["x"], "b" = ["y"]}
+}
+discovery {
+  instrument {
+    name = "payments"
+    open_ports = "8080"
+  }
+  instrument {
+    name = "checkout"
+  }
+  poll_interval = "5s"
+}
+metrics {
+  features = ["application", "network"]
+}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.fragment.String())
 		})
 	}
 }

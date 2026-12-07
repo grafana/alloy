@@ -1,5 +1,7 @@
 import { Fragment } from 'react';
+import { Link, useLocation } from 'react-router';
 
+import { ValueType } from '../alloy-syntax-js/types';
 import AsyncStringifiedValue from './AsyncStringifiedValue';
 import styles from './ComponentView.module.css';
 import Table from './Table';
@@ -7,11 +9,19 @@ import { type PartitionedBody } from './types';
 
 interface ComponentBodyProps {
   partition: PartitionedBody;
+  /**
+   * linkComponents makes the value of an attribute named "component" a link to
+   * the page of the component with that ID. Components use it in their debug
+   * info to point at other components, like the contributors of a variable.
+   */
+  linkComponents?: boolean;
 }
 
 const TABLEHEADERS = ['Name', 'Value'];
 
-const ComponentBody = ({ partition }: ComponentBodyProps) => {
+const ComponentBody = ({ partition, linkComponents }: ComponentBodyProps) => {
+  const location = useLocation();
+  const urlPrefix = location.pathname.startsWith('/remotecfg') ? '/remotecfg' : '';
   const sectionClass = partition.key.length === 1 ? '' : styles.nested;
 
   const renderTableData = () => {
@@ -20,11 +30,15 @@ const ComponentBody = ({ partition }: ComponentBodyProps) => {
         <tr key={name}>
           <td className={styles.nameColumn}>{name}</td>
           <td>
-            <pre className={styles.pre}>
-              <code>
-                <AsyncStringifiedValue value={value} />
-              </code>
-            </pre>
+            {linkComponents && name === 'component' && value.type === ValueType.STRING ? (
+              <Link to={urlPrefix + '/component/' + value.value}>{value.value}</Link>
+            ) : (
+              <pre className={styles.pre}>
+                <code>
+                  <AsyncStringifiedValue value={value} />
+                </code>
+              </pre>
+            )}
           </td>
         </tr>
       );
@@ -63,7 +77,7 @@ const ComponentBody = ({ partition }: ComponentBodyProps) => {
         </div>
       </section>
       {partition.inner.map((body) => {
-        return <ComponentBody key={body.key.join('.')} partition={body} />;
+        return <ComponentBody key={body.key.join('.')} partition={body} linkComponents={linkComponents} />;
       })}
     </>
   );

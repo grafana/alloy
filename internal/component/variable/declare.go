@@ -99,7 +99,10 @@ type declaration struct {
 	variable *Variable
 }
 
-var _ component.Component = (*declaration)(nil)
+var (
+	_ component.Component      = (*declaration)(nil)
+	_ component.DebugComponent = (*declaration)(nil)
+)
 
 func newDeclaration(kind Kind, opts component.Options, args declarationArguments) (*declaration, error) {
 	d := &declaration{
@@ -120,6 +123,10 @@ func (d *declaration) Run(ctx context.Context) error {
 
 	return nil
 }
+
+// DebugInfo implements component.DebugComponent. It lists the values that the
+// variable holds, and the components that contributed them.
+func (d *declaration) DebugInfo() any { return d.variable.debugInfo() }
 
 // Update implements component.Component.
 func (d *declaration) Update(args component.Arguments) error {

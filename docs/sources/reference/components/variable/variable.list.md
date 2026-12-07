@@ -77,7 +77,15 @@ The following fields are exported and can be referenced by other components.
 
 ## Debug information
 
-`variable.list` doesn't expose any component-specific debug information.
+`variable.list` exposes the following debug information, which the UI shows on the page of the component:
+
+* `kind`, `type`, and `const`: The settings of the variable.
+* `initial_value`: The `value` argument, or `null` if it isn't set.
+* `contribution`: One block for each value that a component contributed, in the order they apply. Each block has the `component` that contributed the value, its `order`, and the `value`.
+
+The UI links each `component` to the page of that component, including components in other modules.
+Secrets show as `(secret)`.
+A `beyla.config` value shows as the Alloy settings it holds.
 
 ## Debug metrics
 

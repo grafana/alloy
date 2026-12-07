@@ -246,6 +246,16 @@ func TestPipeline_AcrossModules(t *testing.T) {
 	require.Eventually(t, func() bool { return len(seen()) == 2 }, 3*time.Second, 10*time.Millisecond)
 	require.Equal(t, []any{"a", "b"}, seen())
 
+	// The debug info names the components in the other modules.
+	info, err := ctrl.GetComponent(component.ID{ModuleID: "registry.main", LocalID: "variable.list.configs"},
+		component.InfoOptions{GetDebugInfo: true})
+	require.NoError(t, err)
+	var components []string
+	for _, c := range info.DebugInfo.(variable.DebugInfo).Contributions {
+		components = append(components, c.Component)
+	}
+	require.Equal(t, []string{"contributor.a/variable.append.item", "contributor.b/variable.append.item"}, components)
+
 	// Removing a contributor, like disabling its pipeline, takes its value back.
 	reload(modules + `
 		registry "main" {}

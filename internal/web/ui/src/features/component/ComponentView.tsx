@@ -144,7 +144,7 @@ export const ComponentView: FC<ComponentViewProps> = (props) => {
 
         <ComponentBody partition={argsPartition} />
         {exportsPartition && <ComponentBody partition={exportsPartition} />}
-        {debugPartition && <ComponentBody partition={debugPartition} />}
+        {debugPartition && <ComponentBody partition={debugPartition} linkComponents />}
 
         {props.component.referencesTo.length > 0 && (
           <section id="dependencies">

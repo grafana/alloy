@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/alloy/syntax/alloytypes"
+	"github.com/grafana/alloy/syntax/encoding/alloyjson"
 )
 
 type testCapsule struct{}
@@ -206,4 +209,41 @@ func TestVariable_DoesNotPublishWhenNothingChanged(t *testing.T) {
 	require.NoError(t, v.Append("b", 0, withFunc))
 	require.NoError(t, v.Append("b", 0, withFunc))
 	require.Len(t, *published, 3)
+}
+
+func TestVariable_DebugInfo(t *testing.T) {
+	v, _ := newTestVariable(t, KindList, TypeString, true, "seed")
+	require.Equal(t, DebugInfo{Kind: "list", Type: "string", Const: true, Initial: []any{"seed"}}, v.debugInfo())
+
+	v, _ = newTestVariable(t, KindList, TypeAny, false)
+	require.NoError(t, v.Append("module/b", 1, "b"))
+	require.NoError(t, v.Append("module/a", 1, "a"))
+	require.NoError(t, v.Append("module/c", 0, "c"))
+
+	require.Equal(t, DebugInfo{
+		Kind: "list",
+		Type: "any",
+		Contributions: []ContributionInfo{
+			{Component: "module/c", Order: 0, Value: "c"},
+			{Component: "module/a", Order: 1, Value: "a"},
+			{Component: "module/b", Order: 1, Value: "b"},
+		},
+	}, v.debugInfo(), "contributions are in the order they apply")
+
+	alias, _ := newTestVariable(t, KindAlias, TypeAny, false, "default")
+	require.Equal(t, "default", alias.debugInfo().Initial)
+}
+
+func TestVariable_DebugInfoIsShownByTheUI(t *testing.T) {
+	v, _ := newTestVariable(t, KindList, TypeAny, false)
+	require.NoError(t, v.Append("module/a", 0, testCapsule{}))
+	require.NoError(t, v.Append("module/b", 0, alloytypes.Secret("hunter2")))
+
+	// The UI gets the debug info as JSON.
+	body, err := alloyjson.MarshalBody(v.debugInfo())
+	require.NoError(t, err)
+
+	require.Contains(t, string(body), `"module/a"`)
+	require.Contains(t, string(body), "(secret)")
+	require.NotContains(t, string(body), "hunter2")
 }
