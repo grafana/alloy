@@ -675,6 +675,56 @@ func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
 }
 
 func TestQueryDetails_Throttling(t *testing.T) {
+	t.Run("distinct fingerprints for one query ID are throttled independently", func(t *testing.T) {
+		if !fingerprint.Supported() {
+			t.Skip("SQL fingerprinting requires cgo")
+		}
+
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		logs := loki.NewCollectingHandler()
+		defer logs.Stop()
+		c, err := NewQueryDetails(QueryDetailsArguments{
+			DB: db, StatementsLimit: 100, EntryHandler: logs,
+			EnableErrorLogsProcessing: true, Logger: util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+
+		qualified := "SELECT * FROM public.orders"
+		unqualified := "SELECT * FROM orders"
+		qualifiedFP, err := fingerprint.Fingerprint(qualified)
+		require.NoError(t, err)
+		unqualifiedFP, err := fingerprint.Fingerprint(unqualified)
+		require.NoError(t, err)
+		require.NotEqual(t, qualifiedFP, unqualifiedFP)
+
+		start := time.Now()
+		poll := func(elapsed time.Duration) {
+			t.Helper()
+			c.now = func() time.Time { return start.Add(elapsed) }
+			mock.ExpectQuery(fmt.Sprintf(selectQueriesFromActivity, exclusionClause, "", 100)).
+				WithoutArgs().RowsWillBeClosed().
+				WillReturnRows(sqlmock.NewRows([]string{"queryid", "query", "datname"}).
+					AddRow("42", qualified, "shop").
+					AddRow("42", unqualified, "shop"))
+			require.NoError(t, c.fetchAndAssociate(t.Context()))
+		}
+		poll(0)
+		poll(time.Minute)
+
+		logs.Stop()
+		var fingerprints []string
+		for _, entry := range logs.Received() {
+			if entry.Labels["op"] == database_observability.OP_QUERY_ASSOCIATION {
+				fingerprints = append(fingerprints, parseLogfmt(t, entry.Line)["query_fingerprint"])
+			}
+		}
+		require.Equal(t, []string{qualifiedFP, unqualifiedFP}, fingerprints)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("same queryid is throttled independently per database", func(t *testing.T) {
 		defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
 

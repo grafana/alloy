@@ -60,8 +60,9 @@ type QueryDetailsArguments struct {
 }
 
 type queryDetailsKey struct {
-	database database
-	queryID  string
+	database    database
+	queryID     string
+	fingerprint string
 }
 
 type QueryDetails struct {
@@ -77,8 +78,7 @@ type QueryDetails struct {
 	enableErrorLogsProcessing bool
 	normalizer                *sqllexer.Normalizer
 	// lastEmittedAt records the wall-clock time at which OP_QUERY_ASSOCIATION
-	// was last emitted for a (database, queryid), used to throttle logging
-	// to at most one emission per EmitInterval per query.
+	// was last emitted for a query, including its fingerprint when enabled.
 	lastEmittedAt map[queryDetailsKey]time.Time
 	// unvalidated tracks queries whose parsed tables were emitted before schema
 	// collection populated the database in tableRegistry, so they can be
@@ -181,7 +181,13 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 			continue
 		}
 
-		key := queryDetailsKey{database: databaseName, queryID: queryID}
+		var fp string
+		var fpErr error
+		if c.enableErrorLogsProcessing {
+			// Use the raw text to match the fingerprint computed from server logs.
+			fp, fpErr = fingerprint.Fingerprint(queryText)
+		}
+		key := queryDetailsKey{database: databaseName, queryID: queryID, fingerprint: fp}
 		hasDatabase := c.tableRegistry != nil && c.tableRegistry.SchemasForDatabase(databaseName) != nil
 		if last, ok := c.lastEmittedAt[key]; ok && now.Sub(last) < database_observability.EmitInterval {
 			if _, pending := c.unvalidated[key]; !pending || !hasDatabase {
@@ -189,7 +195,7 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 			}
 		}
 
-		pendingValidation := c.emit(databaseName, queryID, queryText, hasDatabase)
+		pendingValidation := c.emit(databaseName, queryID, queryText, fp, fpErr, hasDatabase)
 		c.lastEmittedAt[key] = now
 		if pendingValidation {
 			c.unvalidated[key] = struct{}{}
@@ -210,20 +216,11 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 // emit logs the query association and any table names parsed from the query.
 // It returns true when parsed tables were emitted without schema data, so the
 // query can be re-emitted once schema collection populates tableRegistry.
-func (c *QueryDetails) emit(databaseName database, queryID, queryText string, hasDatabase bool) bool {
-	var fp string
-	if c.enableErrorLogsProcessing {
-		// Fingerprint the raw text BEFORE comment stripping; pg_query
-		// canonicalizes literals at the AST level so the value is stable
-		// across comment-only differences and matches the fingerprint
-		// computed elsewhere from pg_stat_activity / server logs.
-		var fpErr error
-		fp, fpErr = fingerprint.Fingerprint(queryText)
-		if fpErr != nil {
-			c.logger.Warn("could not compute query fingerprint; emitting query_association without fingerprint", "queryid", queryID, "err", fpErr)
-		} else if fp == "" {
-			c.logger.Warn("empty query fingerprint; emitting query_association without fingerprint", "queryid", queryID)
-		}
+func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string, fpErr error, hasDatabase bool) bool {
+	if fpErr != nil {
+		c.logger.Warn("could not compute query fingerprint; emitting query_association without fingerprint", "queryid", queryID, "err", fpErr)
+	} else if c.enableErrorLogsProcessing && fp == "" {
+		c.logger.Warn("empty query fingerprint; emitting query_association without fingerprint", "queryid", queryID)
 	}
 
 	queryText, err := removeComments(c.normalizer, queryText)
