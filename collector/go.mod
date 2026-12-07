@@ -14,7 +14,6 @@ require (
 	github.com/open-telemetry/opentelemetry-collector-contrib/connector/signaltometricsconnector v0.164.1
 	github.com/open-telemetry/opentelemetry-collector-contrib/connector/spanmetricsconnector v0.164.1
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/awss3exporter v0.164.1
-	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter v0.164.1
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/faroexporter v0.164.1
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/fileexporter v0.164.1
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/kafkaexporter v0.164.1
@@ -704,6 +703,7 @@ require (
 	github.com/olekukonko/tablewriter v0.0.5 // indirect
 	github.com/oliver006/redis_exporter v1.86.0 // indirect
 	github.com/open-telemetry/opamp-go v0.25.0 // indirect
+	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter v0.164.1 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/datadogexporter v0.164.1 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/googlecloudexporter v0.164.1 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/googlecloudpubsubexporter v0.164.1 // indirect
