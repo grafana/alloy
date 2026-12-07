@@ -210,10 +210,8 @@ func TestComponentPrunesPersistedPositionsOnStartup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := dockertest.NewServer(t)
-			stoppedID := strings.Repeat("a", 64)
-			removedID := strings.Repeat("b", 64)
-			stoppedName := strings.Repeat("c", 64)
-			server.AddNamedContainer(stoppedID, stoppedName)
+			const stoppedID, removedID = "stopped-id", "removed-id"
+			server.AddContainer(stoppedID)
 			server.Stop(stoppedID, time.Now())
 			if tc.listFail {
 				server.FailList()
@@ -224,7 +222,7 @@ func TestComponentPrunesPersistedPositionsOnStartup(t *testing.T) {
 			logger := logging.NewSlogNop()
 			seed, err := positions.New(logger, cfg)
 			require.NoError(t, err)
-			retainedKeys := []string{positions.CursorKey(stoppedID), positions.CursorKey(stoppedName), positions.CursorKey("container-name"), "/file"}
+			retainedKeys := []string{positions.CursorKey(stoppedID), "/file"}
 			for _, key := range append(retainedKeys, positions.CursorKey(removedID)) {
 				seed.Put(key, "{job=\"one\"}", 42)
 			}
@@ -268,7 +266,7 @@ func TestComponentPrunesPersistedPositionsOnStartup(t *testing.T) {
 	}
 }
 
-func TestComponentPreservesPositionsAfterHostChanges(t *testing.T) {
+func TestComponentPrunesPositionsAfterHostChanges(t *testing.T) {
 	serverA, serverB := dockertest.NewServer(t), dockertest.NewServer(t)
 	idA, idB := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	serverA.AddContainer(idA)
@@ -293,34 +291,21 @@ func TestComponentPreservesPositionsAfterHostChanges(t *testing.T) {
 	assert.Equal(t, "42", cmp.posFile.GetString(keyA, labels))
 	assert.Empty(t, cmp.posFile.GetString(orphan, labels), "initial host should prune orphaned positions")
 
-	args.Labels = map[string]string{"env": "test"}
-	require.NoError(t, cmp.Update(args))
-	cmp.posFile.Put(orphan, labels, 43)
-	cmp.prunePositions(t.Context())
-	assert.Empty(t, cmp.posFile.GetString(orphan, labels), "label changes should keep pruning enabled")
-
-	args.RelabelRules = alloy_relabel.Rules{{Action: alloy_relabel.Drop, Regex: mustNewRegexp(t, "test")}}
-	require.NoError(t, cmp.Update(args))
-	cmp.posFile.Put(orphan, labels, 43)
-	cmp.prunePositions(t.Context())
-	assert.Empty(t, cmp.posFile.GetString(orphan, labels), "relabel changes should keep pruning enabled")
-
 	args.Host = serverB.URL
 	require.NoError(t, cmp.Update(args))
 	cmp.posFile.Put(keyB, labels, 44)
 	cmp.prunePositions(t.Context())
-	assert.Equal(t, "42", cmp.posFile.GetString(keyA, labels), "sweep on B should preserve A's checkpoint")
+	assert.Empty(t, cmp.posFile.GetString(keyA, labels), "sweep on B should prune A's checkpoint")
 	assert.Equal(t, "44", cmp.posFile.GetString(keyB, labels))
 
 	args.Host = serverA.URL
 	require.NoError(t, cmp.Update(args))
 	cmp.prunePositions(t.Context())
-	assert.Equal(t, "42", cmp.posFile.GetString(keyA, labels))
-	assert.Equal(t, "44", cmp.posFile.GetString(keyB, labels), "sweep back on A should preserve B's checkpoint")
+	assert.Empty(t, cmp.posFile.GetString(keyB, labels), "sweep back on A should prune B's checkpoint")
 }
 
 func TestComponentPrunesUsingCurrentContainerList(t *testing.T) {
-	for _, change := range []string{"checkpoint writes", "host change", "cancellation"} {
+	for _, change := range []string{"target scheduled during listing", "host change", "cancellation"} {
 		t.Run(change, func(t *testing.T) {
 			server := dockertest.NewServer(t)
 			args := GetDefaultArguments()
@@ -333,11 +318,16 @@ func TestComponentPrunesUsingCurrentContainerList(t *testing.T) {
 			listStarted := make(chan struct{})
 			releaseList := make(chan struct{})
 			release := sync.OnceFunc(func() { close(releaseList) })
-			cmp.client = &blockingListClient{started: listStarted, release: releaseList}
+			cmp.client = &blockingListClient{APIClient: cmp.client, started: listStarted, release: releaseList}
 
-			key := positions.CursorKey(strings.Repeat("a", 64))
-			cmp.posFile.Put(key, "{job=\"unchanged\"}", 42)
-			cmp.posFile.Put(key, "{job=\"updated\"}", 43)
+			id := strings.Repeat("a", 64)
+			server.AddContainer(id)
+			key := positions.CursorKey(id)
+			target := discovery.NewTargetFromMap(map[string]string{dockerLabelContainerID: id})
+			labels := target.LabelSet().String()
+			const unscheduledLabels = `{job="old"}`
+			cmp.posFile.Put(key, labels, 42)
+			cmp.posFile.Put(key, unscheduledLabels, 43)
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -349,6 +339,7 @@ func TestComponentPrunesUsingCurrentContainerList(t *testing.T) {
 			t.Cleanup(func() {
 				release()
 				<-done
+				cmp.scheduler.Stop()
 				cmp.posFile.Stop()
 			})
 			select {
@@ -358,9 +349,9 @@ func TestComponentPrunesUsingCurrentContainerList(t *testing.T) {
 			}
 
 			switch change {
-			case "checkpoint writes":
-				cmp.posFile.Put(key, "{job=\"updated\"}", 44)
-				cmp.posFile.Put(key, "{job=\"new\"}", 45)
+			case "target scheduled during listing":
+				args.Targets = []discovery.Target{target}
+				require.NoError(t, cmp.Update(args))
 			case "host change":
 				args.Host = dockertest.NewServer(t).URL
 				updated := make(chan error, 1)
@@ -377,13 +368,11 @@ func TestComponentPrunesUsingCurrentContainerList(t *testing.T) {
 			release()
 			<-done
 
-			if change == "checkpoint writes" {
-				assert.Empty(t, cmp.posFile.GetString(key, "{job=\"unchanged\"}"))
-				assert.Equal(t, "44", cmp.posFile.GetString(key, "{job=\"updated\"}"))
-				assert.Equal(t, "45", cmp.posFile.GetString(key, "{job=\"new\"}"))
+			assert.Equal(t, "42", cmp.posFile.GetString(key, labels))
+			if change == "target scheduled during listing" {
+				assert.Empty(t, cmp.posFile.GetString(key, unscheduledLabels))
 			} else {
-				assert.Equal(t, "42", cmp.posFile.GetString(key, "{job=\"unchanged\"}"))
-				assert.Equal(t, "43", cmp.posFile.GetString(key, "{job=\"updated\"}"))
+				assert.Equal(t, "43", cmp.posFile.GetString(key, unscheduledLabels))
 			}
 		})
 	}

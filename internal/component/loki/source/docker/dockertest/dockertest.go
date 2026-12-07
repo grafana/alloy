@@ -31,7 +31,6 @@ type Server struct {
 }
 
 type fakeContainer struct {
-	name       string
 	running    bool
 	finishedAt time.Time
 	lines      []line
@@ -105,11 +104,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	items := make([]container.Summary, 0, len(s.containers))
 	for id, c := range s.containers {
 		if c.running || query.Get("all") == "1" {
-			item := container.Summary{ID: id}
-			if c.name != "" {
-				item.Names = []string{"/" + c.name}
-			}
-			items = append(items, item)
+			items = append(items, container.Summary{ID: id})
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -118,14 +113,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 
 // AddContainer adds a running container without any logs.
 func (s *Server) AddContainer(id string) {
-	s.AddNamedContainer(id, "")
-}
-
-// AddNamedContainer adds a running container with a name reported by container list.
-func (s *Server) AddNamedContainer(id, name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.containers[id] = &fakeContainer{name: name, running: true, changed: make(chan struct{})}
+	s.containers[id] = &fakeContainer{running: true, changed: make(chan struct{})}
 }
 
 // Log appends a stdout line with timestamp ts to the container's logs.

@@ -101,14 +101,13 @@ type Component struct {
 	opts    component.Options
 	metrics *metrics
 
-	mut             sync.RWMutex
-	args            Arguments
-	scheduler       *source.Scheduler[positions.Entry]
-	client          client.APIClient
-	pruningDisabled bool
-	handler         loki.LogsReceiver
-	posFile         positions.Positions
-	rcs             []*relabel.Config
+	mut       sync.RWMutex
+	args      Arguments
+	scheduler *source.Scheduler[positions.Entry]
+	client    client.APIClient
+	handler   loki.LogsReceiver
+	posFile   positions.Positions
+	rcs       []*relabel.Config
 
 	fanout *loki.Fanout
 }
@@ -145,11 +144,9 @@ func New(o component.Options, args Arguments) (*Component, error) {
 
 // Run implements component.Component.
 func (c *Component) Run(ctx context.Context) error {
-	cleanupCtx, cancelCleanup := context.WithCancel(ctx)
-	var cleanup sync.WaitGroup
+	var wg sync.WaitGroup
 	defer func() {
-		cancelCleanup()
-		cleanup.Wait()
+		wg.Wait()
 
 		c.mut.Lock()
 		defer c.mut.Unlock()
@@ -157,16 +154,16 @@ func (c *Component) Run(ctx context.Context) error {
 		c.posFile.Stop()
 	}()
 
-	cleanup.Go(func() {
-		c.prunePositions(cleanupCtx)
+	wg.Go(func() {
+		c.prunePositions(ctx)
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-cleanupCtx.Done():
+			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				c.prunePositions(cleanupCtx)
+				c.prunePositions(ctx)
 			}
 		}
 	})
@@ -176,63 +173,42 @@ func (c *Component) Run(ctx context.Context) error {
 	return nil
 }
 
+// prunePositions removes checkpoints for unscheduled containers absent from Docker.
 func (c *Component) prunePositions(ctx context.Context) {
 	c.mut.RLock()
 	cli := c.client
-	disabled := c.pruningDisabled
 	c.mut.RUnlock()
-	if cli == nil || disabled || ctx.Err() != nil {
+
+	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	result, err := cli.ContainerList(listCtx, client.ContainerListOptions{All: true})
+	if err != nil {
+		if ctx.Err() == nil {
+			c.opts.Logger.Warn("could not list Docker containers for positions cleanup", "err", err)
+		}
 		return
 	}
 
-	var locked bool
-	defer func() {
-		if locked {
-			c.mut.RUnlock()
-		}
-	}()
+	identifiers := make(map[string]struct{}, len(result.Items))
+	for _, item := range result.Items {
+		identifiers[item.ID] = struct{}{}
+	}
 
-	// List after RemoveIf takes its snapshot so new entries and changed
-	// checkpoints survive the request. Share the result across label variants.
-	liveIdentifiers := sync.OnceValue(func() map[string]struct{} {
-		listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		result, err := cli.ContainerList(listCtx, client.ContainerListOptions{All: true})
-		if err != nil {
-			if ctx.Err() == nil {
-				c.opts.Logger.Warn("could not list Docker containers for positions cleanup", "err", err)
-			}
-			return nil
-		}
-
-		identifiers := make(map[string]struct{}, len(result.Items))
-		for _, item := range result.Items {
-			identifiers[item.ID] = struct{}{}
-			for _, name := range item.Names {
-				identifiers[strings.TrimPrefix(name, "/")] = struct{}{}
-			}
-		}
-
-		// Keep the client current until RemoveIf applies its deletions, without
-		// holding the component lock during the Docker request.
-		c.mut.RLock()
-		locked = true
-		if c.pruningDisabled || cli != c.client || listCtx.Err() != nil {
-			return nil
-		}
-		return identifiers
-	})
-
+	c.mut.RLock()
+	defer c.mut.RUnlock()
+	if cli != c.client || listCtx.Err() != nil {
+		return
+	}
 	c.posFile.RemoveIf(func(entry positions.Entry) bool {
-		id, ok := strings.CutPrefix(entry.Path, positions.CursorKey(""))
-		// Only prune identifiers shaped like full IDs. Retain shorter names and
-		// IDs, and check listed names for those that look like full IDs.
-		if !ok || len(id) != 64 || strings.Trim(id, "0123456789abcdef") != "" {
+		if c.scheduler.Contains(entry) {
 			return false
 		}
-		identifiers := liveIdentifiers()
+		id, ok := strings.CutPrefix(entry.Path, positions.CursorKey(""))
+		if !ok {
+			return false
+		}
 		_, exists := identifiers[id]
-		return identifiers != nil && !exists
+		return !exists
 	})
 }
 
@@ -258,12 +234,6 @@ func (c *Component) Update(args component.Arguments) error {
 			return fmt.Errorf("failed to create docker client: %w", err)
 		}
 
-		if c.client != nil && newArgs.Host != c.args.Host {
-			// Checkpoints carry no host identity. Once the host changes, the
-			// component may have checkpoints from multiple daemons for the
-			// rest of its lifetime, even if it returns to the initial host.
-			c.pruningDisabled = true
-		}
 		c.client = client
 		c.rcs = alloy_relabel.ComponentToPromRelabelConfigs(newArgs.RelabelRules)
 		// Stop all tailers because we need to restart them.
@@ -296,13 +266,13 @@ func (c *Component) Update(args component.Arguments) error {
 		c.scheduler,
 		slices.Values(targets),
 		func(target containerTarget) positions.Entry {
-			return positions.Entry{Path: target.containerID, Labels: target.labels.String()}
+			return positions.Entry{Path: positions.CursorKey(target.containerID), Labels: target.labels.String()}
 		},
 		func(target containerTarget) string {
 			return target.containerID
 		},
-		func(entry positions.Entry, target containerTarget) (source.Source[positions.Entry], error) {
-			if entry.Path == "" {
+		func(_ positions.Entry, target containerTarget) (source.Source[positions.Entry], error) {
+			if target.containerID == "" {
 				c.opts.Logger.Debug("docker target did not include container ID label: " + dockerLabelContainerID)
 				return nil, source.ErrSkip
 			}
@@ -312,7 +282,7 @@ func (c *Component) Update(args component.Arguments) error {
 				c.opts.Logger.With("component", "tailer"),
 				c.handler,
 				c.posFile,
-				entry.Path,
+				target.containerID,
 				target.labels,
 				c.rcs,
 				c.client,
