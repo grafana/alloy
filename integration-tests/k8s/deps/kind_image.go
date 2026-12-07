@@ -24,7 +24,7 @@ func ensureKindImage(image string) error {
 		return err
 	}
 	return util.Step(fmt.Sprintf("kind load %s", image), func() error {
-		return harness.RunCommand("kind", "load", "docker-image", image, "--name", cluster)
+		return harness.KindLoadImage(cluster, image)
 	})
 }
 

@@ -11,25 +11,27 @@ type RouteHarvestingConfig struct {
 }
 
 type Discovery struct {
-	BpfPidFilterOff                            bool                  `alloy:"bpf_pid_filter_off,attr,optional"`
-	DefaultExcludeInstrument                   Services              `alloy:"default_exclude_instrument,block,optional"`
-	DefaultExcludeServices                     Services              `alloy:"default_exclude_services,block,optional"`
-	DefaultOtlpGrpcPort                        int                   `alloy:"default_otlp_grpc_port,attr,optional"`
-	DisabledRouteHarvesters                    []string              `alloy:"disabled_route_harvesters,attr,optional"`
-	ExcludeInstrument                          Services              `alloy:"exclude_instrument,block,optional"`
-	ExcludeOTelInstrumentedServices            *bool                 `alloy:"exclude_otel_instrumented_services,attr,optional"`
-	ExcludeOtelInstrumentedServicesSpanMetrics bool                  `alloy:"exclude_otel_instrumented_services_span_metrics,attr,optional"`
-	ExcludeServices                            Services              `alloy:"exclude_services,block,optional"`
-	ExcludedLinuxSystemPaths                   []string              `alloy:"excluded_linux_system_paths,attr,optional"`
-	Instrument                                 Services              `alloy:"instrument,block,optional"`
-	InstrumentAllLocal                         bool                  `alloy:"instrument_all_local,attr,optional"`
-	MinProcessAge                              time.Duration         `alloy:"min_process_age,attr,optional"`
-	PollInterval                               time.Duration         `alloy:"poll_interval,attr,optional"`
-	RouteHarvesterAdvanced                     RouteHarvestingConfig `alloy:"route_harvester_advanced,block,optional"`
-	RouteHarvesterTimeout                      time.Duration         `alloy:"route_harvester_timeout,attr,optional"`
-	Services                                   Services              `alloy:"services,block,optional"`
-	SkipGoSpecificTracers                      bool                  `alloy:"skip_go_specific_tracers,attr,optional"`
-	Survey                                     SurveyServices        `alloy:"survey,block,optional"`
+	BpfPidFilterOff                            bool          `alloy:"bpf_pid_filter_off,attr,optional"`
+	DefaultExcludeInstrument                   Services      `alloy:"default_exclude_instrument,block,optional"`
+	DefaultExcludeServices                     Services      `alloy:"default_exclude_services,block,optional"`
+	DefaultOtlpGrpcPort                        int           `alloy:"default_otlp_grpc_port,attr,optional"`
+	DisabledRouteHarvesters                    []string      `alloy:"disabled_route_harvesters,attr,optional"`
+	ExcludeInstrument                          Services      `alloy:"exclude_instrument,block,optional"`
+	ExcludeOTelInstrumentedServices            *bool         `alloy:"exclude_otel_instrumented_services,attr,optional"`
+	ExcludeOtelInstrumentedServicesSpanMetrics bool          `alloy:"exclude_otel_instrumented_services_span_metrics,attr,optional"`
+	ExcludeServices                            Services      `alloy:"exclude_services,block,optional"`
+	ExcludedLinuxSystemPaths                   []string      `alloy:"excluded_linux_system_paths,attr,optional"`
+	Instrument                                 Services      `alloy:"instrument,block,optional"`
+	InstrumentAllLocal                         bool          `alloy:"instrument_all_local,attr,optional"`
+	MinProcessAge                              time.Duration `alloy:"min_process_age,attr,optional"`
+	PollInterval                               time.Duration `alloy:"poll_interval,attr,optional"`
+	// Pointer preserves an explicit zero, which disables periodic process context reads.
+	ProcessContextPollInterval *time.Duration        `alloy:"process_context_poll_interval,attr,optional"`
+	RouteHarvesterAdvanced     RouteHarvestingConfig `alloy:"route_harvester_advanced,block,optional"`
+	RouteHarvesterTimeout      time.Duration         `alloy:"route_harvester_timeout,attr,optional"`
+	Services                   Services              `alloy:"services,block,optional"`
+	SkipGoSpecificTracers      bool                  `alloy:"skip_go_specific_tracers,attr,optional"`
+	Survey                     SurveyServices        `alloy:"survey,block,optional"`
 }
 
 // SurveyServices are the discovery.survey selectors. They take the same criteria as
@@ -48,24 +50,13 @@ type SocketApps struct {
 }
 
 type EBPFBufferSizes struct {
-	Http     int `alloy:"http,attr,optional"`
-	Kafka    int `alloy:"kafka,attr,optional"`
-	Mssql    int `alloy:"mssql,attr,optional"`
-	Mysql    int `alloy:"mysql,attr,optional"`
-	Postgres int `alloy:"postgres,attr,optional"`
-	Tcp      int `alloy:"tcp,attr,optional"`
-}
-
-type LogEnricherServiceConfig struct {
-	Service Services `alloy:"service,block,optional"`
-}
-
-type LogEnricherConfig struct {
-	AsyncWriterChannelLen int                        `alloy:"async_writer_channel_len,attr,optional"`
-	AsyncWriterWorkers    int                        `alloy:"async_writer_workers,attr,optional"`
-	CacheSize             int                        `alloy:"cache_size,attr,optional"`
-	CacheTtl              time.Duration              `alloy:"cache_ttl,attr,optional"`
-	Services              []LogEnricherServiceConfig `alloy:"services,block,optional"`
+	Aerospike int `alloy:"aerospike,attr,optional"`
+	Http      int `alloy:"http,attr,optional"`
+	Kafka     int `alloy:"kafka,attr,optional"`
+	Mssql     int `alloy:"mssql,attr,optional"`
+	Mysql     int `alloy:"mysql,attr,optional"`
+	Postgres  int `alloy:"postgres,attr,optional"`
+	Tcp       int `alloy:"tcp,attr,optional"`
 }
 
 type EBPFMapsConfig struct {
@@ -91,18 +82,20 @@ type HTTPParsingPolicy struct {
 }
 
 type HTTPParsingMatch struct {
-	CaseSensitive        bool     `alloy:"case_sensitive,attr,optional"`
-	Methods              []string `alloy:"methods,attr,optional"`
-	ObfuscationJsonPaths []string `alloy:"obfuscation_json_paths,attr,optional"`
-	Patterns             []string `alloy:"patterns,attr,optional"`
-	UrlPathPatterns      []string `alloy:"url_path_patterns,attr,optional"`
+	ResponseStatusCode   NumericRange `alloy:"response_status_code,block,optional"`
+	CaseSensitive        bool         `alloy:"case_sensitive,attr,optional"`
+	Methods              []string     `alloy:"methods,attr,optional"`
+	ObfuscationJsonPaths []string     `alloy:"obfuscation_json_paths,attr,optional"`
+	Patterns             []string     `alloy:"patterns,attr,optional"`
+	UrlPathPatterns      []string     `alloy:"url_path_patterns,attr,optional"`
 }
 
 type HTTPParsingRule struct {
-	Action string           `alloy:"action,attr,optional"`
-	Match  HTTPParsingMatch `alloy:"match,block,optional"`
-	Scope  string           `alloy:"scope,attr,optional"`
-	Type   string           `alloy:"type,attr,optional"`
+	ObfuscationString *string          `alloy:"obfuscation_string,attr,optional"`
+	Action            string           `alloy:"action,attr,optional"`
+	Match             HTTPParsingMatch `alloy:"match,block,optional"`
+	Scope             string           `alloy:"scope,attr,optional"`
+	Type              string           `alloy:"type,attr,optional"`
 }
 
 type EnrichmentConfig struct {
@@ -157,22 +150,24 @@ type SQLPPConfig struct {
 }
 
 type HTTPPayloadExtraction struct {
-	Aws           AWSConfig                  `alloy:"aws,block,optional"`
-	Elasticsearch ElasticsearchConfig        `alloy:"elasticsearch,block,optional"`
-	Enrichment    EnrichmentConfig           `alloy:"enrichment,block,optional"`
-	OpenAI        OpenAIPayloadExtraction    `alloy:"openai,block,optional"`
-	Anthropic     AnthropicPayloadExtraction `alloy:"anthropic,block,optional"`
-	Gemini        GeminiConfig               `alloy:"gemini,block,optional"`
-	Bedrock       BedrockConfig              `alloy:"bedrock,block,optional"`
-	Cohere        CohereConfig               `alloy:"cohere,block,optional"`
-	Embedding     EmbeddingProviderConfig    `alloy:"embedding,block,optional"`
-	Mcp           MCPConfig                  `alloy:"mcp,block,optional"`
-	Qwen          QwenConfig                 `alloy:"qwen,block,optional"`
-	Rerank        RerankConfig               `alloy:"rerank,block,optional"`
-	Retrieval     RetrievalConfig            `alloy:"retrieval,block,optional"`
-	Graphql       GraphQLConfig              `alloy:"graphql,block,optional"`
-	Jsonrpc       JSONRPCConfig              `alloy:"jsonrpc,block,optional"`
-	Sqlpp         SQLPPConfig                `alloy:"sqlpp,block,optional"`
+	Ollama           OllamaConfig               `alloy:"ollama,block,optional"`
+	OpenAICompatible OpenAICompatibleConfig     `alloy:"openai_compatible,block,optional"`
+	Aws              AWSConfig                  `alloy:"aws,block,optional"`
+	Elasticsearch    ElasticsearchConfig        `alloy:"elasticsearch,block,optional"`
+	Enrichment       EnrichmentConfig           `alloy:"enrichment,block,optional"`
+	OpenAI           OpenAIPayloadExtraction    `alloy:"openai,block,optional"`
+	Anthropic        AnthropicPayloadExtraction `alloy:"anthropic,block,optional"`
+	Gemini           GeminiConfig               `alloy:"gemini,block,optional"`
+	Bedrock          BedrockConfig              `alloy:"bedrock,block,optional"`
+	Cohere           CohereConfig               `alloy:"cohere,block,optional"`
+	Embedding        EmbeddingProviderConfig    `alloy:"embedding,block,optional"`
+	Mcp              MCPConfig                  `alloy:"mcp,block,optional"`
+	Qwen             QwenConfig                 `alloy:"qwen,block,optional"`
+	Rerank           RerankConfig               `alloy:"rerank,block,optional"`
+	Retrieval        RetrievalConfig            `alloy:"retrieval,block,optional"`
+	Graphql          GraphQLConfig              `alloy:"graphql,block,optional"`
+	Jsonrpc          JSONRPCConfig              `alloy:"jsonrpc,block,optional"`
+	Sqlpp            SQLPPConfig                `alloy:"sqlpp,block,optional"`
 }
 
 type PayloadExtraction struct {
@@ -204,7 +199,6 @@ type EBPF struct {
 	KafkaConsumerGroupCacheSize         int                `alloy:"kafka_consumer_group_cache_size,attr,optional"`
 	KafkaConsumerGroupTTL               time.Duration      `alloy:"kafka_consumer_group_ttl,attr,optional"`
 	KafkaTopicUuidCacheSize             int                `alloy:"kafka_topic_uuid_cache_size,attr,optional"`
-	LogEnricher                         LogEnricherConfig  `alloy:"log_enricher,block,optional"`
 	MapsConfig                          EBPFMapsConfig     `alloy:"maps_config,block,optional"`
 	MaxTransactionTime                  time.Duration      `alloy:"max_transaction_time,attr,optional"`
 	MongoRequestsCacheSize              int                `alloy:"mongo_requests_cache_size,attr,optional"`
@@ -355,7 +349,61 @@ type AzureNameResolver struct {
 }
 
 type Nodejs struct {
-	Enabled *bool `alloy:"enabled,attr,optional"`
+	Enabled     *bool `alloy:"enabled,attr,optional"`
+	ManualSpans bool  `alloy:"manual_spans,attr,optional"`
+}
+
+type Rust struct {
+	Enabled bool `alloy:"enabled,attr,optional"`
+}
+
+type SensitiveQueryParams struct {
+	Add    []string `alloy:"add,attr,optional"`
+	Remove []string `alloy:"remove,attr,optional"`
+}
+
+type MetaSourceLabels struct {
+	ServiceName      string `alloy:"service_name,attr,optional"`
+	ServiceNamespace string `alloy:"service_namespace,attr,optional"`
+}
+
+type ServiceMetrics struct {
+	Features []string `alloy:"features,attr,optional"`
+}
+
+type ServiceRoutes struct {
+	Incoming []string `alloy:"incoming,attr,optional"`
+	Outgoing []string `alloy:"outgoing,attr,optional"`
+}
+
+type NumericRange struct {
+	GreaterThan   *int `alloy:"greater_than,attr,optional"`
+	GreaterEquals *int `alloy:"greater_equals,attr,optional"`
+	Equals        *int `alloy:"equals,attr,optional"`
+	NotEquals     *int `alloy:"not_equals,attr,optional"`
+	LessEquals    *int `alloy:"less_equals,attr,optional"`
+	LessThan      *int `alloy:"less_than,attr,optional"`
+}
+
+type OllamaConfig struct {
+	Enabled bool `alloy:"enabled,attr,optional"`
+}
+
+type OpenAICompatibleConfig struct {
+	Enabled  bool                      `alloy:"enabled,attr,optional"`
+	Gateways []OpenAICompatibleGateway `alloy:"gateways,block,optional"`
+}
+
+type OpenAICompatibleGateway struct {
+	Host     string `alloy:"host,attr"`
+	Port     int    `alloy:"port,attr,optional"`
+	Provider string `alloy:"provider,attr,optional"`
+}
+
+type AvoidedServices struct {
+	Disabled bool `alloy:"disabled,attr,optional"`
+	// Pointer preserves zero, which selects the OpenTelemetry default cardinality limit.
+	Limit *int `alloy:"limit,attr,optional"`
 }
 
 type Routes struct {

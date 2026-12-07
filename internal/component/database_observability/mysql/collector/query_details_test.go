@@ -63,6 +63,23 @@ func TestQueryTables(t *testing.T) {
 			},
 		},
 		{
+			name: "insert with row alias upsert",
+			eventStatementsRows: [][]driver.Value{{
+				"abc123",
+				"INSERT INTO `some_table` ( `id` , `name` ) VALUES (...) /* , ... */ AS NEW ON DUPLICATE KEY UPDATE `name` = `new` . `name` , `updated_at` = NOW ( )",
+				"some_schema",
+				"INSERT INTO `some_table` (`id`, `name`) VALUES (1, 'foo') AS new ON DUPLICATE KEY UPDATE `name` = new.`name`, `updated_at` = NOW()",
+			}},
+			logsLabels: []model.LabelSet{
+				{"op": database_observability.OP_QUERY_ASSOCIATION},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
+			},
+			logsLines: []string{
+				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"INSERT INTO `some_table` ( `id` , `name` ) VALUES (...) /* , ... */ AS NEW ON DUPLICATE KEY UPDATE `name` = `new` . `name` , `updated_at` = NOW ( )\"",
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
+			},
+		},
+		{
 			name: "update query",
 			eventStatementsRows: [][]driver.Value{{
 				"abc123",

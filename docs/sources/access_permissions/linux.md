@@ -185,11 +185,11 @@ Refer to the [`http` block][http-block] for TLS and authentication options.
 ## Next steps
 
 - [Configure {{< param "PRODUCT_NAME" >}} on Linux][configure-linux]
-- [Monitor Linux servers with {{< param "PRODUCT_NAME" >}}][monitor-linux]
+- [Infrastructure and platform scenarios][infrastructure-scenarios]
 - [Collect and forward data][collect]
 
 [configure-linux]: ../../configure/linux/
-[monitor-linux]: ../../monitor/monitor-linux/
+[infrastructure-scenarios]: ../../scenarios/infrastructure-and-platforms/
 [collect]: ../../collect/
 [http-block]: ../../reference/config-blocks/http/
 [loki-source-journal]: ../../reference/components/loki/loki.source.journal/

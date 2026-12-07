@@ -83,9 +83,9 @@ url_api = "https://api.github.com/repos/golangci/golangci-lint/releases/assets/5
 provenance = "github-attestations"
 
 [[tools.govulncheck]]
-version = "1.3.0"
+version = "1.10.0"
 backend = "go:golang.org/x/vuln/cmd/govulncheck"
-specifiers = ["1.3.0"]
+specifiers = ["1.10.0"]
 
 [[tools.helm]]
 version = "3.20.0"
