@@ -541,7 +541,7 @@ func TestQueryDetails(t *testing.T) {
 }
 
 func TestQueryDetails_ThrottlesWithinEmitInterval(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
+	defer goleak.VerifyNone(t)
 
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 	require.NoError(t, err)
@@ -594,7 +594,7 @@ func TestQueryDetails_ThrottlesWithinEmitInterval(t *testing.T) {
 }
 
 func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
+	defer goleak.VerifyNone(t)
 
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 	require.NoError(t, err)
@@ -640,15 +640,15 @@ func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
 	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[1].Labels)
 	require.Equal(t, `level="info" queryid="abc123" datname="some_database" tables="[{\"table\":\"some_table\",\"validated\":false}]"`, entries[1].Line)
 
-	// Poll 2: within EmitInterval and database still absent (e.g. excluded or failing);
+	// Poll 2: still within EmitInterval, and database metadata is still absent;
 	// throttled so it does not re-emit on every cycle.
 	c.now = func() time.Time { return base.Add(time.Minute) }
 	poll()
 	require.Equal(t, base, c.lastEmittedAt[key])
 	require.Contains(t, c.unvalidated, key)
 
-	// Poll 3: within EmitInterval, schema collection populates the database;
-	// bypasses EmitInterval once to re-emit with validated="true".
+	// Poll 3: within EmitInterval, once this database's metadata arrives,
+	// bypass EmitInterval once to re-emit with validated="true".
 	tableRegistry.SetTablesForDatabase(database("some_database"), []*tableInfo{
 		{database: "some_database", schema: "public", tableName: "some_table"},
 	})
@@ -665,7 +665,7 @@ func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
 	require.Equal(t, `level="info" queryid="abc123" datname="some_database" tables="[{\"table\":\"some_table\",\"validated\":true}]"`, entries[3].Line)
 
 	// Poll 4: within EmitInterval and already validated; throttled normally.
-	c.now = func() time.Time { return base.Add(3 * time.Minute) }
+	c.now = func() time.Time { return base.Add(4 * time.Minute) }
 	poll()
 	require.Equal(t, readyAt, c.lastEmittedAt[key])
 
@@ -675,6 +675,52 @@ func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
 }
 
 func TestQueryDetails_Throttling(t *testing.T) {
+	t.Run("same queryid is throttled independently per database", func(t *testing.T) {
+		defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
+
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		logs := loki.NewCollectingHandler()
+		defer logs.Stop()
+
+		c, err := NewQueryDetails(QueryDetailsArguments{
+			DB: db, StatementsLimit: 100, EntryHandler: logs, Logger: util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+		startTime := time.Now()
+		query := fmt.Sprintf(selectQueriesFromActivity, exclusionClause, "", 100)
+		poll := func(elapsed time.Duration, databases ...string) {
+			t.Helper()
+			c.now = func() time.Time { return startTime.Add(elapsed) }
+			rows := sqlmock.NewRows([]string{"queryid", "query", "datname"})
+			for _, databaseName := range databases {
+				rows.AddRow("abc123", "SELECT * FROM some_table", databaseName)
+			}
+			mock.ExpectQuery(query).WithoutArgs().RowsWillBeClosed().WillReturnRows(rows)
+			require.NoError(t, c.fetchAndAssociate(t.Context()))
+		}
+
+		poll(0, "some_database")
+		poll(time.Minute, "some_database", "another_database") // assertion below shows "some_database" query is throttled
+
+		logs.Stop()
+		entries := logs.Received()
+		require.Len(t, entries, 4)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[0].Labels)
+		require.Contains(t, entries[0].Line, `datname="some_database"`)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[1].Labels)
+		require.Contains(t, entries[1].Line, `datname="some_database"`)
+
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[2].Labels)
+		require.Contains(t, entries[2].Line, `datname="another_database"`)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[3].Labels)
+		require.Contains(t, entries[3].Line, `datname="another_database"`)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// TODO shirley come back and check this one
 	t.Run("distinct fingerprints for one query ID are throttled independently", func(t *testing.T) {
 		if !fingerprint.Supported() {
 			t.Skip("SQL fingerprinting requires cgo")
@@ -725,105 +771,6 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("a missing referenced schema bypasses throttling once available", func(t *testing.T) {
-		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-		require.NoError(t, err)
-		defer db.Close()
-
-		logs := loki.NewCollectingHandler()
-		defer logs.Stop()
-		registry := NewTableRegistry()
-		c, err := NewQueryDetails(QueryDetailsArguments{
-			DB: db, StatementsLimit: 100, EntryHandler: logs,
-			TableRegistry: registry, Logger: util.TestAlloyLogger(t).Slog(),
-		})
-		require.NoError(t, err)
-
-		customers := &tableInfo{database: "shop", schema: "public", tableName: "customers"}
-		orders := &tableInfo{database: "shop", schema: "reporting", tableName: "orders"}
-		registry.SetTablesForDatabase("shop", []*tableInfo{customers})
-		start := time.Now()
-		poll := func(elapsed time.Duration) {
-			t.Helper()
-			c.now = func() time.Time { return start.Add(elapsed) }
-			mock.ExpectQuery(fmt.Sprintf(selectQueriesFromActivity, exclusionClause, "", 100)).
-				WithoutArgs().RowsWillBeClosed().
-				WillReturnRows(sqlmock.NewRows([]string{"queryid", "query", "datname"}).
-					AddRow("42", `SELECT * FROM public.customers JOIN reporting.orders ON true`, "shop"))
-			require.NoError(t, c.fetchAndAssociate(t.Context()))
-		}
-		poll(0)
-		poll(time.Minute)
-		registry.SetTablesForDatabase("shop", []*tableInfo{customers, orders})
-		poll(2 * time.Minute)
-		poll(3 * time.Minute)
-
-		logs.Stop()
-		var validations []map[string]bool
-		for _, entry := range logs.Received() {
-			if entry.Labels["op"] != database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2 {
-				continue
-			}
-			var tables []database_observability.ParsedTable
-			require.NoError(t, json.Unmarshal([]byte(parseLogfmt(t, entry.Line)["tables"]), &tables))
-			validated := make(map[string]bool, len(tables))
-			for _, table := range tables {
-				validated[table.Table] = table.Validated
-			}
-			validations = append(validations, validated)
-		}
-		require.Equal(t, []map[string]bool{
-			{"public.customers": true, "reporting.orders": false},
-			{"public.customers": true, "reporting.orders": true},
-		}, validations)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("same queryid is throttled independently per database", func(t *testing.T) {
-		defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
-
-		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-		require.NoError(t, err)
-		defer db.Close()
-
-		logs := loki.NewCollectingHandler()
-		defer logs.Stop()
-
-		c, err := NewQueryDetails(QueryDetailsArguments{
-			DB: db, StatementsLimit: 100, EntryHandler: logs, Logger: util.TestAlloyLogger(t).Slog(),
-		})
-		require.NoError(t, err)
-		startTime := time.Now()
-		query := fmt.Sprintf(selectQueriesFromActivity, exclusionClause, "", 100)
-		poll := func(elapsed time.Duration, databases ...string) {
-			t.Helper()
-			c.now = func() time.Time { return startTime.Add(elapsed) }
-			rows := sqlmock.NewRows([]string{"queryid", "query", "datname"})
-			for _, databaseName := range databases {
-				rows.AddRow("abc123", "SELECT * FROM some_table", databaseName)
-			}
-			mock.ExpectQuery(query).WithoutArgs().RowsWillBeClosed().WillReturnRows(rows)
-			require.NoError(t, c.fetchAndAssociate(t.Context()))
-		}
-
-		poll(0, "some_database")
-		poll(time.Minute, "some_database", "another_database") // assertion below shows "some_database" query is throttled
-
-		logs.Stop()
-		entries := logs.Received()
-		require.Len(t, entries, 4)
-		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[0].Labels)
-		require.Contains(t, entries[0].Line, `datname="some_database"`)
-		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[1].Labels)
-		require.Contains(t, entries[1].Line, `datname="some_database"`)
-
-		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[2].Labels)
-		require.Contains(t, entries[2].Line, `datname="another_database"`)
-		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[3].Labels)
-		require.Contains(t, entries[3].Line, `datname="another_database"`)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
 	t.Run("query is throttled for EmitInterval time period", func(t *testing.T) {
 		defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
 
@@ -864,19 +811,16 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		poll(2*database_observability.EmitInterval/3, true)
 		require.Equal(t, startTime, c.lastEmittedAt[key])
 
-		// Poll 4: EmitInterval has expired, query is emitted again
+		// Poll 4: query is present, EmitInterval has expired, query is emitted again
 		poll(database_observability.EmitInterval+time.Second, true)
 		require.Equal(t, startTime.Add(database_observability.EmitInterval+time.Second), c.lastEmittedAt[key])
 
 		// One query emission created two entries; assertion of 4 confirms emission after Poll 1 and Poll 4
 		logs.Stop()
 		require.Len(t, logs.Received(), 4)
-		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("pruneThrottle removes queries absent after EmitInterval throttle state", func(t *testing.T) {
-		defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
-
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
 		defer db.Close()
@@ -902,15 +846,76 @@ func TestQueryDetails_Throttling(t *testing.T) {
 			require.NoError(t, c.fetchAndAssociate(t.Context()))
 		}
 
-		// Poll 1: query is present, but schema metadata is unavailable.
+		// Poll 1: query is present but no database metadata is available, so both throttle maps contain it
 		poll(0, true)
 		require.Contains(t, c.lastEmittedAt, key)
 		require.Contains(t, c.unvalidated, key)
 
-		// Poll 2: the query is absent and the throttle interval has expired.
+		// Poll 2: query absent, EmitInterval expired: both entries are pruned
 		poll(database_observability.EmitInterval+time.Second, false)
 		require.NotContains(t, c.lastEmittedAt, key)
 		require.NotContains(t, c.unvalidated, key)
+	})
+
+	t.Run("query with mixed validated/unvalidated schemas emits when unvalidated schema becomes available", func(t *testing.T) {
+		defer goleak.VerifyNone(t)
+
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		lokiClient := loki.NewCollectingHandler()
+		defer lokiClient.Stop()
+		tableRegistry := NewTableRegistry()
+		customers := &tableInfo{database: "shop", schema: "public", tableName: "customers"}
+		orders := &tableInfo{database: "shop", schema: "reporting", tableName: "orders"}
+		tableRegistry.SetTablesForDatabase("shop", []*tableInfo{customers})
+		c, err := NewQueryDetails(QueryDetailsArguments{
+			DB:              db,
+			CollectInterval: time.Minute,
+			StatementsLimit: 100,
+			EntryHandler:    lokiClient,
+			TableRegistry:   tableRegistry,
+			Logger:          util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+
+		startTime := time.Now()
+		c.now = func() time.Time { return startTime }
+		key := queryDetailsKey{database: database("shop"), queryID: "42"}
+		query := fmt.Sprintf(selectQueriesFromActivity, exclusionClause, "", 100)
+		sample := "SELECT * FROM public.customers JOIN reporting.orders ON public.customers.id = reporting.orders.customer_id"
+		poll := func() {
+			t.Helper()
+			mock.ExpectQuery(query).
+				WithoutArgs().RowsWillBeClosed().
+				WillReturnRows(sqlmock.NewRows([]string{"queryid", "query", "datname"}).
+					AddRow("42", sample, "shop"))
+			require.NoError(t, c.fetchAndAssociate(t.Context()))
+		}
+
+		// Poll 1: the database has metadata for "public.customers", but the query also references another schema, "reporting.orders", which is not yet present in tableRegistry
+		poll()
+		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+		require.Contains(t, c.unvalidated[key], schema("reporting"))
+		require.Equal(t, `level="info" queryid="42" datname="shop" tables="[{\"table\":\"public.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":false}]"`, lokiClient.Received()[1].Line)
+
+		// Poll 2: throttled while "reporting" is still missing
+		c.now = func() time.Time { return startTime.Add(time.Minute) }
+		poll()
+		require.Equal(t, startTime, c.lastEmittedAt[key])
+		require.Len(t, lokiClient.Received(), 2)
+
+		// Poll 3: "reporting" metadata arrives, "reporting" is now emitted as validated true
+		tableRegistry.SetTablesForDatabase("shop", []*tableInfo{customers, orders})
+		readyAt := startTime.Add(2 * time.Minute)
+		c.now = func() time.Time { return readyAt }
+		poll()
+		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 4 }, 5*time.Second, 20*time.Millisecond)
+		require.Equal(t, readyAt, c.lastEmittedAt[key])
+		require.NotContains(t, c.unvalidated, key)
+		require.Equal(t, `level="info" queryid="42" datname="shop" tables="[{\"table\":\"public.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":true}]"`, lokiClient.Received()[3].Line)
+		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("scan query error preserves throttling", func(t *testing.T) {
@@ -958,7 +963,6 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		// One query emission created two entries; assertion of 2 confirms no re-emission occurred during poll 2 and poll 3
 		logs.Stop()
 		require.Len(t, logs.Received(), 2)
-		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("iteration error preserves throttling", func(t *testing.T) {

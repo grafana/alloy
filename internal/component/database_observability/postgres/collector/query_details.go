@@ -78,10 +78,11 @@ type QueryDetails struct {
 	enableErrorLogsProcessing bool
 	normalizer                *sqllexer.Normalizer
 	// lastEmittedAt records the wall-clock time at which OP_QUERY_ASSOCIATION
-	// was last emitted for a query, including its fingerprint when enabled.
+	// was last emitted for a query, used to throttle logging
+	// to at most one emission per EmitInterval per query.
 	lastEmittedAt map[queryDetailsKey]time.Time
-	// unvalidated tracks missing schemas per query. An empty schema means the
-	// database had no metadata when an unqualified reference was validated.
+	// unvalidated tracks schemas that were unavailable when a query's parsed
+	// tables were emitted, so the query can be retried once those schemas appear.
 	unvalidated map[queryDetailsKey]map[schema]struct{}
 	now         func() time.Time
 
@@ -183,8 +184,12 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 		var fp string
 		var fpErr error
 		if c.enableErrorLogsProcessing {
-			// Use the raw text to match the fingerprint computed from server logs.
 			fp, fpErr = fingerprint.Fingerprint(queryText)
+			if fpErr != nil {
+				c.logger.Warn("could not compute query fingerprint", "queryid", queryID, "err", fpErr)
+			} else if fp == "" {
+				c.logger.Warn("empty query fingerprint", "queryid", queryID)
+			}
 		}
 		key := queryDetailsKey{database: databaseName, queryID: queryID, fingerprint: fp}
 		var schemas databaseTables
@@ -197,7 +202,7 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 			}
 		}
 
-		missingSchemas := c.emit(databaseName, queryID, queryText, fp, fpErr, schemas)
+		missingSchemas := c.emit(databaseName, queryID, queryText, fp, schemas)
 		c.lastEmittedAt[key] = now
 		if len(missingSchemas) > 0 {
 			c.unvalidated[key] = missingSchemas
@@ -216,14 +221,9 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 }
 
 // emit logs the query association and any table names parsed from the query.
-// It returns the schemas that were unavailable during validation.
-func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string, fpErr error, schemas databaseTables) map[schema]struct{} {
-	if fpErr != nil {
-		c.logger.Warn("could not compute query fingerprint; emitting query_association without fingerprint", "queryid", queryID, "err", fpErr)
-	} else if c.enableErrorLogsProcessing && fp == "" {
-		c.logger.Warn("empty query fingerprint; emitting query_association without fingerprint", "queryid", queryID)
-	}
-
+// It returns schemas that were unavailable during validation, so the query can
+// be re-emitted once schema collection populates tableRegistry.
+func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string, schemas databaseTables) map[schema]struct{} {
 	queryText, err := removeComments(c.normalizer, queryText)
 	if err != nil {
 		c.logger.Error("failed to remove comments", "err", err)
@@ -301,7 +301,7 @@ func (schemas databaseTables) containsAll(required map[schema]struct{}) bool {
 	return true
 }
 
-// pruneThrottle drops entries whose last emission was at least EmitInterval ago.
+// pruneThrottle drops entries whose last emission was at least EmitInterval ago
 func (c *QueryDetails) pruneThrottle(now time.Time) {
 	for key, last := range c.lastEmittedAt {
 		if now.Sub(last) >= database_observability.EmitInterval {
