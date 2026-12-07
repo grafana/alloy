@@ -327,3 +327,52 @@ func (c *CollectingConsumer) Stop() {
 
 	c.stopped = true
 }
+
+var _ loki.Consumer = (*BlockingConsumer)(nil)
+
+// BlockingConsumer is a Loki pipeline V2 consumer whose Consume blocks until
+// Release is called or the call's context is done.
+type BlockingConsumer struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func NewBlockingConsumer() *BlockingConsumer {
+	return &BlockingConsumer{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+}
+
+// Consume implements loki.Consumer. It returns nil once released and the
+// context error if ctx is done first.
+func (c *BlockingConsumer) Consume(ctx context.Context, _ loki.Batch) error {
+	select {
+	case c.entered <- struct{}{}:
+	default:
+	}
+
+	select {
+	case <-c.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// WaitBlocked waits until a Consume call is blocked.
+func (c *BlockingConsumer) WaitBlocked(t *testing.T) {
+	t.Helper()
+
+	select {
+	case <-c.entered:
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "timed out waiting for a blocked Consume call")
+	}
+}
+
+// Release unblocks current and future Consume calls.
+func (c *BlockingConsumer) Release() {
+	c.once.Do(func() { close(c.release) })
+}

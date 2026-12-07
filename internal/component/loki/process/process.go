@@ -103,7 +103,9 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		c.fanout = loki.NewFanout(args.ForwardTo)
 	}
 
-	o.OnStateChange(Exports{Receiver: c.receiver})
+	// Export when New returns, also on failure. A failed New exports a stopped
+	// receiver, so dependents retry until the component is rebuilt.
+	defer o.OnStateChange(Exports{Receiver: c.receiver})
 
 	// Call to Update() to start readers and set receivers once at the start.
 	if err := c.Update(args); err != nil {

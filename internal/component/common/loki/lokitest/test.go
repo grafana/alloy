@@ -76,6 +76,30 @@ func (env Env) Run(
 	return ctrl, stop
 }
 
+// RunFailing builds the component registered as name with args in env and
+// requires the build to fail. The returned controller holds the exports of the
+// failed component.
+func (env Env) RunFailing(
+	t testing.TB,
+	name string,
+	args component.Arguments,
+	mods ...func(component.Options) component.Options,
+) *componenttest.Controller {
+
+	t.Helper()
+
+	ctrl, err := componenttest.NewControllerFromID(nil, name)
+	require.NoError(t, err)
+
+	err = ctrl.Run(
+		t.Context(),
+		args,
+		append([]func(component.Options) component.Options{env.opts}, mods...)...,
+	)
+	require.Error(t, err)
+	return ctrl
+}
+
 func (env Env) opts(o component.Options) component.Options {
 	svc := lokipipelinev2.New(lokipipelinev2.Options{PipelineV2: env.pipelineV2})
 
@@ -118,6 +142,14 @@ func (env Env) Send(ctx context.Context, recv loki.LogsReceiver, entries ...loki
 		batch.AddEntry(e.Labels, e.Created(), e.Entry)
 	}
 	return c.Consume(ctx, batch)
+}
+
+// SendAsync sends entries to recv in env from a new goroutine and returns a
+// channel that receives the error from Send.
+func (env Env) SendAsync(ctx context.Context, recv loki.LogsReceiver, entries ...loki.Entry) <-chan error {
+	errc := make(chan error, 1)
+	go func() { errc <- env.Send(ctx, recv, entries...) }()
+	return errc
 }
 
 // NewReceiver returns a Receiver for a component running in env to forward to.

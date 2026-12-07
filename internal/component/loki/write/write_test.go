@@ -91,18 +91,8 @@ func TestComponent(t *testing.T) {
 				}
 			`), &args))
 
-			var exports Exports
-			_, err := New(component.Options{
-				Logger:        logging.NewSlogNop(),
-				OnStateChange: func(e component.Exports) { exports = e.(Exports) },
-				GetServiceData: func(name string) (any, error) {
-					if name == lokipipelinev2.ServiceName {
-						return lokipipelinev2.New(lokipipelinev2.Options{PipelineV2: true}).Data(), nil
-					}
-					return nil, fmt.Errorf("service not found %s", name)
-				},
-			}, args)
-			require.Error(t, err)
+			ctrl := env.RunFailing(t, "loki.write", args)
+			exports := ctrl.Exports().(Exports)
 
 			// The runtime keeps the exports of a failed component, so dependents can still call it.
 			batch := loki.NewBatch()

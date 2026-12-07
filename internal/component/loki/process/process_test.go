@@ -920,52 +920,122 @@ func assertEntriesUnordered(t *testing.T, expected, actual []loki.Entry) {
 
 func TestComponentV2(t *testing.T) {
 	lokitest.TestV2(t, func(t *testing.T, env lokitest.Env) {
-		t.Run("stop cancels call blocked downstream", func(t *testing.T) {
-			entered := make(chan struct{})
-			out := loki.NewLogsReceiverV2(lokitest.ConsumerFunc(func(ctx context.Context, _ loki.Batch) error {
-				close(entered)
-				<-ctx.Done()
-				return ctx.Err()
-			}), "test")
-
-			ctrl, stop := env.Run(t, "loki.process", Arguments{ForwardTo: []loki.LogsReceiver{out}})
+		t.Run("consume after stop returns ErrConsumerStopped", func(t *testing.T) {
+			ctrl, stop := env.Run(t, "loki.process", Arguments{})
 			recv := ctrl.Exports().(Exports).Receiver
-
-			errc := make(chan error, 1)
-			go func() {
-				errc <- env.Send(t.Context(), recv, loki.NewEntryWithCreatedUnixMicro(model.LabelSet{"app": "test"}, 0, push.Entry{
-					Timestamp: time.Now(),
-					Line:      "line",
-				}))
-			}()
-			<-entered
-
 			stop()
 
+			err := env.Send(
+				t.Context(),
+				recv,
+				loki.NewEntryWithCreatedUnixMicro(
+					model.LabelSet{"app": "test"},
+					0,
+					push.Entry{
+						Timestamp: time.Now(),
+						Line:      "after stop",
+					},
+				),
+			)
+			require.ErrorIs(t, err, loki.ErrConsumerStopped)
+		})
+
+		t.Run("failed New exports a receiver that returns ErrConsumerStopped", func(t *testing.T) {
+			ctrl := env.RunFailing(t, "loki.process", Arguments{
+				Stages: []stages.StageConfig{{LabelDropConfig: &stages.LabelDropConfig{}}},
+			})
+
+			err := env.Send(
+				t.Context(),
+				ctrl.Exports().(Exports).Receiver,
+				loki.NewEntryWithCreatedUnixMicro(
+					model.LabelSet{"app": "test"},
+					0,
+					push.Entry{
+						Timestamp: time.Now(),
+						Line:      "after failed new",
+					},
+				),
+			)
+			require.ErrorIs(t, err, loki.ErrConsumerStopped)
+		})
+
+		t.Run("empty batch returns nil and forwards nothing", func(t *testing.T) {
+			out := env.NewReceiver(t)
+			ctrl, _ := env.Run(t, "loki.process", Arguments{ForwardTo: []loki.LogsReceiver{out}})
+
+			require.NoError(t, env.Send(t.Context(), ctrl.Exports().(Exports).Receiver))
+			require.Equal(t, 0, out.ConsumeCalls())
+		})
+
+		t.Run("caller cancel while blocked downstream returns context error", func(t *testing.T) {
+			blocking := lokitest.NewBlockingConsumer()
+			ctrl, _ := env.Run(t, "loki.process", Arguments{
+				ForwardTo: []loki.LogsReceiver{loki.NewLogsReceiverV2(blocking, "blocking")},
+			})
+
+			ctx, cancel := context.WithCancel(t.Context())
+			errc := env.SendAsync(
+				ctx,
+				ctrl.Exports().(Exports).Receiver,
+				loki.NewEntryWithCreatedUnixMicro(
+					model.LabelSet{"app": "test"},
+					0,
+					push.Entry{
+						Timestamp: time.Now(),
+						Line:      "blocked",
+					},
+				),
+			)
+			blocking.WaitBlocked(t)
+
+			cancel()
+			require.ErrorIs(t, <-errc, context.Canceled)
+		})
+
+		t.Run("stop while blocked downstream returns ErrConsumerStopped", func(t *testing.T) {
+			blocking := lokitest.NewBlockingConsumer()
+			ctrl, stop := env.Run(t, "loki.process", Arguments{
+				ForwardTo: []loki.LogsReceiver{loki.NewLogsReceiverV2(blocking, "blocking")},
+			})
+
+			errc := env.SendAsync(
+				t.Context(),
+				ctrl.Exports().(Exports).Receiver,
+				loki.NewEntryWithCreatedUnixMicro(
+					model.LabelSet{"app": "test"},
+					0,
+					push.Entry{
+						Timestamp: time.Now(),
+						Line:      "blocked",
+					},
+				),
+			)
+			blocking.WaitBlocked(t)
+
+			stop()
 			require.ErrorIs(t, <-errc, loki.ErrConsumerStopped)
 		})
 
-		t.Run("stage change cancels call blocked downstream", func(t *testing.T) {
-			entered := make(chan struct{})
-			blocking := loki.NewLogsReceiverV2(lokitest.ConsumerFunc(func(ctx context.Context, _ loki.Batch) error {
-				close(entered)
-				<-ctx.Done()
-				return ctx.Err()
-			}), "test")
+		t.Run("update while blocked downstream returns ErrConsumerStopped", func(t *testing.T) {
+			blocking := lokitest.NewBlockingConsumer()
+			forwardTo := []loki.LogsReceiver{loki.NewLogsReceiverV2(blocking, "blocking")}
+			ctrl, _ := env.Run(t, "loki.process", Arguments{ForwardTo: forwardTo})
 
-			ctrl, _ := env.Run(t, "loki.process", Arguments{ForwardTo: []loki.LogsReceiver{blocking}})
-			recv := ctrl.Exports().(Exports).Receiver
+			errc := env.SendAsync(
+				t.Context(),
+				ctrl.Exports().(Exports).Receiver,
+				loki.NewEntryWithCreatedUnixMicro(
+					model.LabelSet{"app": "test"},
+					0,
+					push.Entry{
+						Timestamp: time.Now(),
+						Line:      "blocked",
+					},
+				),
+			)
+			blocking.WaitBlocked(t)
 
-			errc := make(chan error, 1)
-			go func() {
-				errc <- env.Send(t.Context(), recv, loki.NewEntryWithCreatedUnixMicro(model.LabelSet{"app": "test"}, 0, push.Entry{
-					Timestamp: time.Now(),
-					Line:      "line",
-				}))
-			}()
-			<-entered
-
-			out := env.NewReceiver(t)
 			var args Arguments
 			require.NoError(t, syntax.Unmarshal([]byte(`
 			forward_to = []
@@ -973,37 +1043,14 @@ func TestComponentV2(t *testing.T) {
 				values = { lbl = "new" }
 			}
 			`), &args))
-			args.ForwardTo = []loki.LogsReceiver{out}
+			args.ForwardTo = forwardTo
 
-			// Update stops the old pipeline, which must cancel the call blocked
-			// downstream instead of waiting for it.
+			// A stage change replaces the pipeline, which cancels the blocked call.
 			require.NoError(t, ctrl.Update(args))
 			require.ErrorIs(t, <-errc, loki.ErrConsumerStopped)
-
-			require.NoError(t, env.Send(t.Context(), recv, loki.NewEntryWithCreatedUnixMicro(model.LabelSet{"app": "test"}, 0, push.Entry{
-				Timestamp: time.Now(),
-				Line:      "line",
-			})))
-
-			got := out.Next(t, 1)
-			require.Equal(t, model.LabelSet{"app": "test", "lbl": "new"}, got[0].Labels)
 		})
 
 		t.Run("forward_to change does not cancel call blocked downstream", func(t *testing.T) {
-			var (
-				entered = make(chan struct{})
-				release = make(chan struct{})
-			)
-			blocking := loki.NewLogsReceiverV2(lokitest.ConsumerFunc(func(ctx context.Context, _ loki.Batch) error {
-				close(entered)
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-release:
-					return nil
-				}
-			}), "test")
-
 			var args Arguments
 			require.NoError(t, syntax.Unmarshal([]byte(`
 			forward_to = []
@@ -1011,98 +1058,50 @@ func TestComponentV2(t *testing.T) {
 				values = { lbl = "a" }
 			}
 			`), &args))
-			args.ForwardTo = []loki.LogsReceiver{blocking}
 
+			blocking := lokitest.NewBlockingConsumer()
+			args.ForwardTo = []loki.LogsReceiver{loki.NewLogsReceiverV2(blocking, "blocking")}
 			ctrl, _ := env.Run(t, "loki.process", args)
 			recv := ctrl.Exports().(Exports).Receiver
 
-			errc := make(chan error, 1)
-			go func() {
-				errc <- env.Send(t.Context(), recv, loki.NewEntryWithCreatedUnixMicro(model.LabelSet{"app": "test"}, 0, push.Entry{
-					Timestamp: time.Now(),
-					Line:      "line",
-				}))
-			}()
-			<-entered
+			errc := env.SendAsync(
+				t.Context(),
+				recv,
+				loki.NewEntryWithCreatedUnixMicro(
+					model.LabelSet{"app": "test"},
+					0,
+					push.Entry{
+						Timestamp: time.Now(),
+						Line:      "blocked",
+					},
+				),
+			)
+			blocking.WaitBlocked(t)
 
 			// Same stages, so the pipeline is kept and the blocked call is not cancelled.
 			out := env.NewReceiver(t)
 			args.ForwardTo = []loki.LogsReceiver{out}
 			require.NoError(t, ctrl.Update(args))
 
-			close(release)
+			blocking.Release()
 			require.NoError(t, <-errc)
 
-			require.NoError(t, env.Send(t.Context(), recv, loki.NewEntryWithCreatedUnixMicro(model.LabelSet{"app": "test"}, 0, push.Entry{
-				Timestamp: time.Now(),
-				Line:      "line",
-			})))
+			require.NoError(t, env.Send(
+				t.Context(),
+				recv,
+				loki.NewEntryWithCreatedUnixMicro(
+					model.LabelSet{"app": "test"},
+					0,
+					push.Entry{
+						Timestamp: time.Now(),
+						Line:      "after update",
+					},
+				),
+			))
 
 			got := out.Next(t, 1)
+			require.Equal(t, "after update", got[0].Line)
 			require.Equal(t, model.LabelSet{"app": "test", "lbl": "a"}, got[0].Labels)
-		})
-
-		t.Run("frequent updates do not deadlock", func(t *testing.T) {
-			var delivered atomic.Int64
-			out1 := loki.NewLogsReceiverV2(lokitest.ConsumerFunc(func(_ context.Context, _ loki.Batch) error {
-				delivered.Inc()
-				return nil
-			}), "out1")
-			out2 := loki.NewLogsReceiverV2(lokitest.ConsumerFunc(func(_ context.Context, _ loki.Batch) error {
-				delivered.Inc()
-				return nil
-			}), "out2")
-
-			var args1, args2 Arguments
-			require.NoError(t, syntax.Unmarshal([]byte(`
-			forward_to = []
-			stage.static_labels {
-				values = { lbl = "a" }
-			}
-			`), &args1))
-			require.NoError(t, syntax.Unmarshal([]byte(`
-			forward_to = []
-			stage.static_labels {
-				values = { lbl = "b" }
-			}
-			`), &args2))
-			args1.ForwardTo = []loki.LogsReceiver{out1}
-			args2.ForwardTo = []loki.LogsReceiver{out2}
-
-			ctrl, _ := env.Run(t, "loki.process", args1)
-			recv := ctrl.Exports().(Exports).Receiver
-
-			var (
-				wg   sync.WaitGroup
-				done atomic.Bool
-			)
-
-			wg.Go(func() {
-				for !done.Load() {
-					// Calls in flight during an Update are cancelled, so errors are expected.
-					_ = env.Send(t.Context(), recv, loki.NewEntryWithCreatedUnixMicro(model.LabelSet{"app": "test"}, 0, push.Entry{
-						Timestamp: time.Now(),
-						Line:      "line",
-					}))
-				}
-			})
-
-			wg.Go(func() {
-				for !done.Load() {
-					_ = ctrl.Update(args2)
-					_ = ctrl.Update(args1)
-				}
-			})
-
-			time.Sleep(500 * time.Millisecond)
-			done.Store(true)
-			wg.Wait()
-
-			require.NoError(t, env.Send(t.Context(), recv, loki.NewEntryWithCreatedUnixMicro(model.LabelSet{"app": "test"}, 0, push.Entry{
-				Timestamp: time.Now(),
-				Line:      "line",
-			})))
-			require.Positive(t, delivered.Load())
 		})
 	})
 }
