@@ -8,29 +8,21 @@ import (
 	"sync"
 )
 
-// containerdSnapshotterDriver is the storage driver type Docker reports when
-// it uses the containerd image store.
-const containerdSnapshotterDriver = "io.containerd.snapshotter.v1"
-
 // KindLoadImage loads image from the local Docker daemon into every node of
-// the kind cluster.
+// the kind cluster, importing only the content for the daemon's platform.
 //
-// With Docker's containerd image store, `kind load docker-image` fails with
-// "content digest ... not found" for multi-platform images. `docker save`
-// exports the whole image index, but the daemon only holds the blobs for the
-// platform it pulled, and kind imports the archive with
-// `ctr images import --all-platforms`. See
-// https://github.com/kubernetes-sigs/kind/issues/3795. With that image store,
-// KindLoadImage streams the archive into each node's containerd and imports
-// only the node's platform. With the classic image store it uses
-// `kind load docker-image`.
+// It replaces `kind load docker-image`, which fails with Docker's containerd
+// image store: `docker save` exports the whole multi-platform image index,
+// but the daemon only holds the blobs for the platform it pulled, and kind
+// imports the archive with `ctr images import --all-platforms`, which
+// requires every blob. See
+// https://github.com/kubernetes-sigs/kind/issues/3795. Images from the
+// classic image store hold a single platform, so importing that platform
+// works the same with either store.
 func KindLoadImage(cluster, image string) error {
-	daemon, err := dockerDaemon()
+	platform, err := dockerPlatform()
 	if err != nil {
 		return err
-	}
-	if !daemon.containerdStore {
-		return RunCommand("kind", "load", "docker-image", image, "--name", cluster)
 	}
 
 	out, err := RunCommandOutput("kind", "get", "nodes", "--name", cluster)
@@ -42,35 +34,19 @@ func KindLoadImage(cluster, image string) error {
 		return fmt.Errorf("kind cluster %q has no nodes", cluster)
 	}
 	for _, node := range nodes {
-		if err := importImageToNode(node, image, daemon.platform); err != nil {
+		if err := importImageToNode(node, image, platform); err != nil {
 			return fmt.Errorf("load %s into node %s: %w", image, node, err)
 		}
 	}
 	return nil
 }
 
-// dockerDaemonInfo describes the local Docker daemon.
-type dockerDaemonInfo struct {
-	// containerdStore is true when the daemon uses the containerd image store.
-	containerdStore bool
-	// platform is the daemon's platform, for example linux/amd64.
-	platform string
-}
-
-// dockerDaemon inspects the local Docker daemon once per process.
-var dockerDaemon = sync.OnceValues(func() (dockerDaemonInfo, error) {
-	drivers, err := RunCommandOutput("docker", "info", "--format", "{{json .DriverStatus}}")
-	if err != nil {
-		return dockerDaemonInfo{}, err
-	}
+// dockerPlatform returns the local Docker daemon's platform, for example
+// linux/amd64. kind nodes run on that daemon, so it's also the nodes'
+// platform. The result is computed once per process.
+var dockerPlatform = sync.OnceValues(func() (string, error) {
 	platform, err := RunCommandOutput("docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}")
-	if err != nil {
-		return dockerDaemonInfo{}, err
-	}
-	return dockerDaemonInfo{
-		containerdStore: strings.Contains(drivers, containerdSnapshotterDriver),
-		platform:        strings.TrimSpace(platform),
-	}, nil
+	return strings.TrimSpace(platform), err
 })
 
 // importImageToNode pipes `docker image save` into the node's containerd,
