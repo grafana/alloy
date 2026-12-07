@@ -559,3 +559,62 @@ func TestRedacted(t *testing.T) {
 	plain := Build(Arguments{}, Runtime{Port: 12345}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	require.Equal(t, plain, Redacted(plain))
 }
+
+func TestYAMLGeneration_ServiceIdentity(t *testing.T) {
+	for _, section := range []string{"instrument", "services", "exclude_instrument", "exclude_services", "default_exclude_instrument", "default_exclude_services"} {
+		t.Run(section, func(t *testing.T) {
+			var args Arguments
+			require.NoError(t, syntax.Unmarshal([]byte(`discovery {
+                `+section+` {
+                    service_name = "payment*"
+                    service_namespace = "shop"
+                    name = "renamed"
+                    namespace = "overridden"
+                }
+            }`), &args))
+			cfg := buildYAML(t, args, Runtime{})
+			rule := cfg["discovery"].(map[string]any)[section].([]any)[0].(map[string]any)
+			require.Equal(t, map[string]any{
+				"service_name": "payment*", "service_namespace": "shop",
+				"name": "renamed", "namespace": "overridden",
+			}, rule)
+		})
+	}
+}
+
+func TestYAMLGeneration_OptionalValues(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		path        []string
+		want        any
+	}{
+		{"polling disabled", `discovery { process_context_poll_interval = "0s" }`, []string{"discovery", "process_context_poll_interval"}, "0s"},
+		{"polling interval", `discovery { process_context_poll_interval = "5s" }`, []string{"discovery", "process_context_poll_interval"}, "5s"},
+		{"rust enabled", `rust { enabled = true }`, []string{"rust", "enabled"}, true},
+		{"default cardinality", `internal_metrics { avoided_services { limit = 0 } }`, []string{"internal_metrics", "avoided_services", "limit"}, 0},
+		{"status zero", `ebpf { payload_extraction { http { enrichment { rules { match { response_status_code { equals = 0 } } } } } } }`, []string{"ebpf", "payload_extraction", "http", "enrichment", "rules", "match", "response_status_code", "equals"}, 0},
+		{"empty replacement", `ebpf { payload_extraction { http { enrichment { rules { action = "obfuscate"
+ obfuscation_string = "" } } } } }`, []string{"ebpf", "payload_extraction", "http", "enrichment", "rules", "obfuscation_string"}, ""},
+		{"empty per-service metrics", `discovery { instrument { exe_path = "*"
+ metrics { features = [] } } }`, []string{"discovery", "instrument", "metrics", "features"}, []any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var args Arguments
+			require.NoError(t, syntax.Unmarshal([]byte(tc.input), &args))
+			var got any = buildYAML(t, args, Runtime{})
+			for _, key := range tc.path {
+				if list, ok := got.([]any); ok {
+					got = list[0]
+				}
+				got = got.(map[string]any)[key]
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	cfg := buildYAML(t, Arguments{}, Runtime{})
+	require.NotContains(t, cfg, "discovery")
+	require.NotContains(t, cfg, "rust")
+	require.NotContains(t, cfg, "ebpf")
+	require.NotContains(t, cfg["internal_metrics"], "avoided_services")
+}

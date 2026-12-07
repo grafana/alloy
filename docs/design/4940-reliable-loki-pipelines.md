@@ -1,7 +1,7 @@
 # Proposal: Reliable Loki pipelines
 
 - Author: Karl Persson (@kalleep), Piotr Gwizdala (@thampiotr)
-- Last updated: 2026-10-26
+- Last updated: 2026-12-02
 - Discussion link: https://github.com/grafana/alloy/pull/4940
 
 ## Abstract
@@ -160,19 +160,23 @@ loki.write. Implements Consumer by appending to a WAL or in-memory queue. Blocks
 Every component in the pipeline follows these rules. Together they keep config reloads and shutdown from deadlocking or losing entries in flight.
 
 1. **Consume() is a plain call.** This applies to every component that exports a Loki receiver, such as `loki.echo`, `loki.relabel`, `loki.enrich`, `loki.secretfilter`, `loki.process`, `loki.write`, `otelcol.receiver.loki` and `database_observability.postgres`.
-   - It works from the moment the component is created until it stops. During a config reload, upstream components are pointed at new components before those are started, so a Consume() that waited for the component to start would block the upstream component.
+   - It works from the moment the component exports its receiver until it stops. During a config reload, upstream components are pointed at new components before those are started, so a Consume() that waited for the component to start would block the upstream component.
    - It only waits on downstream backpressure. Cancelling the context or stopping the component ends the wait.
    - It returns `nil`, a context error or `ErrConsumerStopped`. The component retries its own failures. Entries it drops on purpose are counted in its metrics, and Consume() returns `nil`. An `ErrConsumerStopped` from downstream is returned to the caller unchanged.
    - Once the component has stopped, it returns `ErrConsumerStopped` for any call it is still handling itself. A call it has already passed downstream returns whatever the downstream returns. A component that buffers entries stops in this order: mark itself stopped, wait for in-flight calls to return, then flush the buffers.
    - It never holds a lock while calling downstream, so an Update() of the component is never stuck behind a blocked downstream call.
-2. **Update() never waits on data.**
+2. **Failed builds and updates leave the pipeline safe.**
+   - New() exports the receiver only once the component is fully built, so no receiver is visible before the component can handle Consume(). A component that failed to build is built again outside a config reload whenever an export its arguments reference changes. Its dependents can then be evaluated, and call Consume(), while New() is still running.
+   - If New() fails, it exports a receiver whose Consume() always returns `ErrConsumerStopped` wrapped with the component ID, and it releases anything it started. Upstream components retry until a fixed config builds the component. A failed New() on the initial load stops Alloy, so this only matters for reloads and rebuilds. The exception is a failed service lookup, where New() returns before it exports anything. A lookup only fails if the service isn't registered, and the set of services is fixed at startup, so it would already fail on the initial load.
+   - Update() builds and validates the new state before applying any of it. The one exception is switching `FanoutV2`, which happens first. If Update() fails, the component keeps running with its previous state and is reported unhealthy.
+3. **Update() never waits on data.**
    - It switches `FanoutV2` to the new downstream first, before anything that can fail.
    - A source restarts its workers only when the relevant config changed. It cancels their context first, then waits for them to exit.
-3. **Sources handle Consume() errors.** Only when Consume() returns an error does a source check `ctx.Err() != nil` to tell a context error apart, instead of inspecting the returned error. A `nil` return is a success, even if the context was cancelled after it.
+4. **Sources handle Consume() errors.** Only when Consume() returns an error does a source check `ctx.Err() != nil` to tell a context error apart, instead of inspecting the returned error. A `nil` return is a success, even if the context was cancelled after it.
    - On a context error the entries may not have been delivered. The source does not advance its position and sends them again when the worker restarts. A push source returns the error to its client, so the client retries. A source that can't replay, such as UDP syslog, drops the entries and logs it.
    - On `ErrConsumerStopped` a component in the pipeline has stopped, usually during a config reload. The source does not advance its position and retries with backoff until Consume() succeeds or the context is cancelled. It logs the retries. It rebuilds the batch from its own data, since downstream components may have modified it. A push source returns a retryable error to its client instead. A source that can't replay, such as UDP syslog, keeps the batch in memory and retries the same way. While it retries, new messages wait in its bounded queue and are only dropped when that queue is full.
    - Any other error is most likely a bug in the pipeline. The source logs it clearly, drops the entries to unblock the pipeline, and advances.
-4. **`FanoutV2` delivers to the current downstream and returns its errors**, as described in [FanoutV2](#fanoutv2).
+5. **`FanoutV2` delivers to the current downstream and returns its errors**, as described in [FanoutV2](#fanoutv2).
 
 ### Error handling and backpressure
 
@@ -215,6 +219,8 @@ Logs keep flowing while a config reload is applied, so calls can be in flight wh
 - **Component replaced:** `process "a"` becomes `process "b"`. A component with a new name is a new component, so this is the same as a swap. Buffered state, such as multiline entries, is not carried over, it is flushed downstream when `process "a"` stops.
 - **Chain removed:** `file -> process -> write "old"` becomes `file -> relabel -> write "new"`. `write "old"` rejects the batch `process` is forwarding, `process` returns `ErrConsumerStopped`, and `file` retries the batch through the new chain.
 - **Stale `forward_to`:** a reload changes `file`'s `forward_to` from `write "old"` to `write "new"`, but `file`'s arguments fail to evaluate. Its Update() is not called and it keeps forwarding to `write "old"`, which the reload stops. `file` retries until a fixed config is applied, so nothing is lost, but it stalls until then. If `file` also forwards to a healthy component, that component stalls too and gets the batch again on every retry. The component is reported unhealthy because its evaluation failed.
+- **New component fails to build:** `file -> process -> write` becomes `file -> relabel -> write`, and `relabel` fails to build. `file` forwards to the stopped receiver `relabel` exported and retries, so nothing is lost, but it stalls until a fixed config is applied, either by a reload or by a changed export that `relabel`'s arguments reference. Then `relabel` exports its real receiver, `file` is evaluated again, and batches flow. If `file` also forwards to a healthy component, that component stalls too and gets the batch again on every retry. `relabel` is reported unhealthy.
+- **Update fails:** a reload changes `relabel`'s rules, but its Update() fails. `relabel` keeps its previous rules and batches keep flowing. It is reported unhealthy until a fixed config is applied.
 
 ### Ordering
 
@@ -240,7 +246,7 @@ The pipeline prefers duplicates over loss: a downstream component can get the sa
 - A source is cancelled and Consume() returns an error after part of the batch was already delivered. `loki.source.file` does not advance its position and sends the batch again after it restarts. A push source returns a retryable error and the client sends it again.
 - loki.write retries a batch after its client was updated. Endpoints that already accepted the batch get it again.
 - A source retries a batch after `ErrConsumerStopped` and the batch was forked on its way. A config reload stops a component on one branch while another branch already accepted the batch, so that branch gets the batches in flight again. For example, `process -> write1, write2` becomes `process -> write1`, and `write1` gets the batches in flight twice.
-- A source retries a batch because of a [stale `forward_to`](#config-reload) and also forwards to a healthy component. The healthy component gets the batch again on every retry until a fixed config is applied. For example, `file -> old, kept` should become `file -> new, kept`, but `file`'s arguments fail to evaluate, so `kept` gets the same batch once per retry.
+- A source retries a batch because of a [stale `forward_to`](#config-reload) or a component that [failed to build](#config-reload), and also forwards to a healthy component. The healthy component gets the batch again on every retry until a fixed config is applied. For example, `file -> old, kept` should become `file -> new, kept`, but `file`'s arguments fail to evaluate, so `kept` gets the same batch once per retry.
 
 Entries can still be lost in these cases:
 
