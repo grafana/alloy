@@ -244,17 +244,26 @@ func resolveExporterArgs(userBlock *PrometheusExporterArguments) exporter_postgr
 	return exporterArgs
 }
 
+// topLevelDatabaseExclusions returns the databases excluded by the top-level
+// exclude_databases and include_databases arguments, split into the exclusions
+// that always apply and the user-configured ones. A nested prometheus_exporter
+// exclusion list replaces only the user-configured part.
+func topLevelDatabaseExclusions(excludeDatabases, includeDatabases []string) (always, configured []string) {
+	always = database_observability.MergeExclusions(
+		collector.AlwaysExcludedDatabases(),
+		database_observability.EffectiveDefaultExclusions(defaultExcludedDatabases(), includeDatabases, false),
+	)
+	configured = database_observability.UserConfiguredExclusions(excludeDatabases, defaultExcludedDatabases())
+	return always, configured
+}
+
 func applyExporterExclusions(exporterArgs exporter_postgres.Arguments, excludeDatabases, includeDatabases, excludeUsers, includeUsers []string, currentUser sql.NullString) exporter_postgres.Arguments {
 	exporterArgs.AutoDiscovery.DatabaseAllowlist = database_observability.ResolveInclusions(
 		includeDatabases,
 		exporterArgs.AutoDiscovery.DatabaseAllowlist,
 	)
 
-	alwaysExcludedDatabases := database_observability.MergeExclusions(
-		collector.AlwaysExcludedDatabases(),
-		database_observability.EffectiveDefaultExclusions(defaultExcludedDatabases(), includeDatabases, false),
-	)
-	userExcludeDatabases := database_observability.UserConfiguredExclusions(excludeDatabases, defaultExcludedDatabases())
+	alwaysExcludedDatabases, userExcludeDatabases := topLevelDatabaseExclusions(excludeDatabases, includeDatabases)
 	exporterArgs.AutoDiscovery.DatabaseDenylist = database_observability.ResolveExclusions(
 		alwaysExcludedDatabases,
 		userExcludeDatabases,
@@ -302,10 +311,7 @@ type exporterCollectorFilters struct {
 // when include_users lists it.
 func buildExporterCollectorFilters(args Arguments, exporterArgs exporter_postgres.Arguments) exporterCollectorFilters {
 	includeDatabases := database_observability.MergeExclusions(args.IncludeDatabases)
-	excludeDatabases := database_observability.MergeExclusions(
-		collector.AlwaysExcludedDatabases(),
-		database_observability.EffectiveExclusions(defaultExcludedDatabases(), args.ExcludeDatabases, args.IncludeDatabases, false),
-	)
+	excludeDatabases := database_observability.MergeExclusions(topLevelDatabaseExclusions(args.ExcludeDatabases, args.IncludeDatabases))
 
 	flags := exporterArgs.StatStatementFlags
 	return exporterCollectorFilters{
@@ -990,10 +996,7 @@ func (c *Component) warnOnExclusionsMismatch() {
 		)
 	}
 
-	topLevelDatabases := database_observability.MergeExclusions(
-		collector.AlwaysExcludedDatabases(),
-		database_observability.EffectiveExclusions(defaultExcludedDatabases(), c.args.ExcludeDatabases, c.args.IncludeDatabases, false),
-	)
+	topLevelDatabases := database_observability.MergeExclusions(topLevelDatabaseExclusions(c.args.ExcludeDatabases, c.args.IncludeDatabases))
 	if !database_observability.SameExclusions(topLevelDatabases, exporterArgs.AutoDiscovery.DatabaseDenylist) {
 		c.opts.Logger.Warn(
 			"exclude_databases and prometheus_exporter autodiscovery database_denylist differ; prefer setting top-level exclude_databases only",
