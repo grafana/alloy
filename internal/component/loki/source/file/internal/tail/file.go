@@ -164,7 +164,8 @@ func (f *File) Wait(ctx context.Context) error {
 			f.logger.Debug("finish reading deleted file before reopen")
 			return nil
 		}
-		// The path now points to a new file or to nothing, so reopen it once it exists and is readable.
+		// The file was deleted or renamed. reopen waits until a file exists at the path
+		// again and can be read, or until ctx is canceled when the target is removed.
 		return f.reopen(ctx)
 	default:
 		return ctx.Err()
