@@ -273,10 +273,10 @@ components:
       further details.
     expires: 2027-02-15
   - name: pyroscope.enrich
-    stability: experimental
+    stability: public-preview
     reason: |-
-      Added to Alloy in v1.13.0 (2026-02-05). Reason awaiting human review for
-      further details.
+      Experimental since v1.13.0 (2026-02-05, added in #4797). Promoted to
+      public preview after more than two minor releases with no open issues.
     expires: 2027-04-19
 features:
   - name: GraphQL API endpoint
