@@ -22,8 +22,9 @@ pick the Zig target from `GOOS`/`GOARCH` and add the flags each target needs:
 | `windows/amd64` | `x86_64-windows-gnu` | Statically linked, uses the Universal C Runtime (UCRT) |
 | `freebsd/amd64` | `x86_64-freebsd` | FreeBSD 14+, links against the FreeBSD base sysroot in `/opt/freebsd-sysroot` |
 
-On Linux, the libsystemd headers (used by `loki.source.journal`) are exposed
-through `/opt/zigcc/include`. To use a different Zig target, set
+On Linux, `zigcc` adds `/usr/include` with `-idirafter`, so it is searched after
+Zig's own glibc headers. That's how the libsystemd headers (used by
+`loki.source.journal`) are found. To use a different Zig target, set
 `ZIGCC_TARGET`. To use a different glibc baseline, set `ZIGCC_GLIBC`.
 
 The Zig version, the FreeBSD release and their checksums are pinned in the

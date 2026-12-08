@@ -110,14 +110,11 @@ COPY --from=freebsd-base /usr/include /opt/freebsd-sysroot/usr/include
 COPY --from=freebsd-base /usr/lib     /opt/freebsd-sysroot/usr/lib
 COPY --from=freebsd-base /lib         /opt/freebsd-sysroot/lib
 
-# zigcc/zigc++ map GOOS/GOARCH to a Zig target.
-# Zig does not search the system include dirs, so expose only the libsystemd headers (used by loki.source.journal; libsystemd itself is dlopen'd at runtime).
+# zigcc/zigc++ map GOOS/GOARCH to a Zig target and add the per-target include and library paths (see zigcc).
 COPY zigcc /usr/local/bin/zigcc
 RUN chmod +x /usr/local/bin/zigcc \
  && ln -s zigcc /usr/local/bin/zigc++ \
- && ln -s /opt/zig/zig /usr/local/bin/zig \
- && mkdir -p /opt/zigcc/include \
- && ln -s /usr/include/systemd /opt/zigcc/include/systemd
+ && ln -s /opt/zig/zig /usr/local/bin/zig
 
 # Install Node.js 20 directly from NodeSource repository
 RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \

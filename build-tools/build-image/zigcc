@@ -9,7 +9,7 @@
 #   ZIGCC_TARGET                      Use this Zig target verbatim.
 #   ZIGCC_GLIBC                       Override the glibc baseline (e.g. 2.17).
 #   ZIGCC_FREEBSD_SYSROOT             FreeBSD base sysroot (default /opt/freebsd-sysroot).
-#   ZIGCC_SYSTEMD_INCLUDE             Dir containing only a systemd/ link to the libsystemd headers (default /opt/zigcc/include).
+#   ZIGCC_SYSTEM_INCLUDE              Host include dir searched last on Linux, for headers Zig doesn't ship, such as libsystemd's (default /usr/include, empty to disable).
 #
 # Darwin is intentionally unsupported: it needs an Apple SDK and is built on macOS runners instead.
 #
@@ -64,10 +64,11 @@ else
         s390x) target=s390x-linux-gnu.$glibc ;;
         *) die "unsupported linux architecture: $arch" ;;
       esac
-      # libsystemd headers (for loki.source.journal).
-      # Zig does not search the system include dirs, and the directory below only exposes systemd/.
-      sd=${ZIGCC_SYSTEMD_INCLUDE:-/opt/zigcc/include}
-      [ -d "$sd/systemd" ] && extra+=(-I "$sd")
+      # Zig doesn't search the host include dirs.
+      # Add /usr/include with -idirafter so it is searched after Zig's own glibc headers: host libc headers never shadow Zig's, but headers Zig doesn't ship are found, such as libsystemd's (loki.source.journal; libsystemd itself is dlopen'd at runtime).
+      # Arch-specific host headers live in /usr/include/<triple> and are not searched.
+      inc=${ZIGCC_SYSTEM_INCLUDE-/usr/include}
+      [ -n "$inc" ] && [ -d "$inc" ] && extra+=(-idirafter "$inc")
       ;;
     windows)
       case "$arch" in
