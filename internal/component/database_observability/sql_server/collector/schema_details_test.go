@@ -1222,9 +1222,9 @@ func TestSchemaDetailsMultiDatabase(t *testing.T) {
 	c.now = func() time.Time { return fakeNow }
 
 	// Discovery returns two databases; loop USEs each in turn and runs the
-	// tables + per-schema bulk queries against the pinned session. USE is
-	// interleaved with each database's queries because the collector switches
-	// context and immediately queries before moving to the next database.
+	// tables + per-schema bulk queries. USE is interleaved with each
+	// database's queries because the collector switches context and
+	// immediately queries before moving to the next database.
 	expectListDatabases(mock, "db_a", "db_b")
 
 	for _, dbName := range []string{"db_a", "db_b"} {
@@ -1708,103 +1708,108 @@ func TestSchemaDetailsSendsEntriesAfterQueriesComplete(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
-func TestSchemaDetailsStopsWaitingOnStalledPipelineWhenCancelled(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-	require.NoError(t, err)
-	defer db.Close()
-
-	// The test receives only the first entry, so the second send stalls.
-	entries := make(chan loki.Entry)
-	c, err := NewSchemaDetails(SchemaDetailsArguments{
-		DB:              db,
-		CollectInterval: time.Hour,
-		EntryHandler:    loki.NewEntryHandler(entries, func() {}),
-		Logger:          util.TestAlloyLogger(t).Slog(),
-	})
-	require.NoError(t, err)
-	// Within EmitInterval, so the tables are listed but their metadata is not due.
-	c.lastEmittedAt["some_db"] = map[string]time.Time{
-		schemaTableKey("dbo", "first"):  time.Now(),
-		schemaTableKey("dbo", "second"): time.Now(),
+func TestSchemaDetailsStopsCleanlyMidCycle(t *testing.T) {
+	tablesQuery := fmt.Sprintf(selectTablesTemplate, exclusionClause)
+	tableColumns := []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE"}
+	expectListSomeDB := func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery(fmt.Sprintf(selectDatabasesTemplate, databasesExclusionClause)).WithoutArgs().
+			WillReturnRows(sqlmock.NewRows([]string{"name", "quoted_name"}).AddRow("some_db", "[some_db]"))
 	}
 
-	expectListDatabases(mock, "some_db")
-	expectUseDatabase(mock, "some_db")
-	mock.ExpectQuery(fmt.Sprintf(selectTablesTemplate, exclusionClause)).WithoutArgs().RowsWillBeClosed().
-		WillReturnRows(sqlmock.NewRows([]string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE"}).
-			AddRow("some_db", "dbo", "first", "BASE TABLE").
-			AddRow("some_db", "dbo", "second", "BASE TABLE"))
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- c.extractSchema(ctx) }()
-
-	select {
-	case entry := <-entries:
-		require.Equal(t, `level="info" database="some_db" schema="dbo" table="first"`, entry.Line)
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "timed out waiting for the first entry")
+	tests := []struct {
+		name string
+		// expect sets up one cycle whose last step stays in flight until the
+		// collector stops. The expectations are polled while the collector
+		// runs, so they must not use RowsWillBeClosed: sqlmock records closed
+		// rows without locking.
+		expect func(mock sqlmock.Sqlmock, c *SchemaDetails)
+		check  func(t *testing.T, c *SchemaDetails)
+	}{
+		{
+			name: "while switching database",
+			expect: func(mock sqlmock.Sqlmock, _ *SchemaDetails) {
+				expectListSomeDB(mock)
+				mock.ExpectExec("USE " + QueryMarker + " [some_db]").WillDelayFor(time.Minute).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+			},
+		},
+		{
+			name: "while reading metadata",
+			expect: func(mock sqlmock.Sqlmock, _ *SchemaDetails) {
+				expectListSomeDB(mock)
+				expectUseDatabase(mock, "some_db")
+				mock.ExpectQuery(tablesQuery).WithoutArgs().
+					WillReturnRows(sqlmock.NewRows(tableColumns).
+						AddRow("some_db", "dbo", "first", "BASE TABLE").
+						AddRow("some_db", "other", "second", "BASE TABLE"))
+				// Nothing is expected for the "other" schema, so querying it
+				// would fail and log an error.
+				mock.ExpectQuery(fmt.Sprintf(selectColumnsTemplate, database_observability.BuildExclusionClause([]string{"first"}))).
+					WithArgs("dbo").WillDelayFor(time.Minute).
+					WillReturnRows(sqlmock.NewRows([]string{
+						"table_name", "column_name", "column_type", "is_nullable", "is_identity", "default_value", "is_primary_key",
+					}))
+			},
+			check: func(t *testing.T, c *SchemaDetails) {
+				// The tables list completed before the metadata was read.
+				_, valid := c.tableRegistry.IsValid("some_db", "dbo.first")
+				require.True(t, valid)
+				_, valid = c.tableRegistry.IsValid("some_db", "other.second")
+				require.True(t, valid)
+				require.NotContains(t, c.lastEmittedAt, "some_db")
+			},
+		},
+		{
+			name: "while waiting on a stalled pipeline",
+			expect: func(mock sqlmock.Sqlmock, c *SchemaDetails) {
+				// Within EmitInterval, so no metadata is due and the first send stalls.
+				c.lastEmittedAt["some_db"] = map[string]time.Time{schemaTableKey("dbo", "first"): time.Now()}
+				expectListSomeDB(mock)
+				expectUseDatabase(mock, "some_db")
+				mock.ExpectQuery(tablesQuery).WithoutArgs().
+					WillReturnRows(sqlmock.NewRows(tableColumns).AddRow("some_db", "dbo", "first", "BASE TABLE"))
+			},
+		},
 	}
-	require.NoError(t, mock.ExpectationsWereMet())
-	cancel()
 
-	select {
-	case err := <-done:
-		require.ErrorIs(t, err, context.Canceled)
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "extractSchema kept waiting on the stalled pipeline after cancellation")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+
+			logs := &bytes.Buffer{}
+			c, err := NewSchemaDetails(SchemaDetailsArguments{
+				DB:              db,
+				CollectInterval: time.Hour,
+				// Never read, so any send blocks until the collector stops.
+				EntryHandler: loki.NewEntryHandler(make(chan loki.Entry), func() {}),
+				Logger:       slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelError})),
+			})
+			require.NoError(t, err)
+			tt.expect(mock, c)
+
+			require.NoError(t, c.Start(t.Context()))
+			// sqlmock marks a query as met when it starts, before its delay.
+			require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 10*time.Millisecond)
+
+			stopped := make(chan struct{})
+			go func() {
+				c.Stop()
+				close(stopped)
+			}()
+			select {
+			case <-stopped:
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "the collector did not stop mid-cycle")
+			}
+			require.True(t, c.Stopped())
+			require.Empty(t, logs.String())
+			if tt.check != nil {
+				tt.check(t, c)
+			}
+		})
 	}
-}
-
-func TestSchemaDetailsCancelledWhileReadingMetadata(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-	require.NoError(t, err)
-	defer db.Close()
-
-	// Buffered so that any send would go through instead of waiting on the test.
-	entries := make(chan loki.Entry, 10)
-	logs := &bytes.Buffer{}
-	c, err := NewSchemaDetails(SchemaDetailsArguments{
-		DB:              db,
-		CollectInterval: time.Hour,
-		EntryHandler:    loki.NewEntryHandler(entries, func() {}),
-		Logger:          slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelError})),
-	})
-	require.NoError(t, err)
-
-	expectListDatabases(mock, "some_db")
-	expectUseDatabase(mock, "some_db")
-	mock.ExpectQuery(fmt.Sprintf(selectTablesTemplate, exclusionClause)).WithoutArgs().RowsWillBeClosed().
-		WillReturnRows(sqlmock.NewRows([]string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE"}).
-			AddRow("some_db", "dbo", "first", "BASE TABLE").
-			AddRow("some_db", "other", "second", "BASE TABLE"))
-	// Stays in flight until the test cancels. Nothing is expected for the
-	// "other" schema, so querying it would fail and log an error.
-	mock.ExpectQuery(fmt.Sprintf(selectColumnsTemplate, database_observability.BuildExclusionClause([]string{"first"}))).
-		WithArgs("dbo").WillDelayFor(time.Minute).
-		WillReturnRows(sqlmock.NewRows([]string{
-			"table_name", "column_name", "column_type", "is_nullable", "is_identity", "default_value", "is_primary_key",
-		}))
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- c.extractSchema(ctx) }()
-
-	// sqlmock marks a query as met when it starts, before its delay.
-	require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 10*time.Millisecond)
-	cancel()
-
-	select {
-	case err := <-done:
-		require.ErrorIs(t, err, context.Canceled)
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "extractSchema did not return after cancellation")
-	}
-	require.Empty(t, logs.String())
-	require.Empty(t, entries)
-	require.NotContains(t, c.lastEmittedAt, "some_db")
 }
 
 func TestSchemaDetailsSendEntryAfterCancellation(t *testing.T) {

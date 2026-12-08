@@ -391,8 +391,11 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 	for _, db := range databases {
 		conn, err := c.openDatabaseConn(ctx, db)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			if errors.Is(err, errDatabaseUnreachable) {
-				cycleErr = fmt.Errorf("failed to switch database context for %q: %w", db.name, err)
+				cycleErr = fmt.Errorf("failed to open connection for database %q: %w", db.name, err)
 				break
 			}
 			c.logger.Error("failed to switch database context, skipping", "database", db.name, "err", err)
@@ -535,8 +538,8 @@ type databaseSchema struct {
 	// order. Tables whose metadata was fetched this cycle carry b64TableSpec.
 	tables []*tableInfo
 	// tablesListed is false when the tables scan stopped early. A partial
-	// list must not replace the registry or prune throttle state, as that
-	// would evict tables that were simply not observed this cycle.
+	// list is not written to the registry and must not prune throttle state,
+	// as that would evict tables that were simply not observed this cycle.
 	tablesListed bool
 	// tablesWithSpecs holds the tables that carry b64TableSpec, grouped by
 	// schema in the order their metadata was fetched.
@@ -544,7 +547,8 @@ type databaseSchema struct {
 }
 
 // collectDatabaseSchema runs the tables discovery and per-schema bulk
-// metadata queries in the current database of conn. It only reads: nothing
+// metadata queries in the current database of conn. A complete tables list
+// is recorded in the registry before the metadata queries run, but nothing
 // is sent to Loki, so a slow pipeline cannot keep a result set open or eat
 // into a statement's query timeout.
 //
@@ -554,6 +558,9 @@ type databaseSchema struct {
 func (c *SchemaDetails) collectDatabaseSchema(ctx context.Context, conn *sql.Conn, dbName string, now time.Time) (databaseSchema, error) {
 	tables, tablesListed, err := c.listTables(ctx, conn, dbName)
 	result := databaseSchema{tables: tables, tablesListed: tablesListed}
+	if tablesListed {
+		c.tableRegistry.SetTablesForDatabase(dbName, tables)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -658,18 +665,14 @@ func (c *SchemaDetails) listTables(ctx context.Context, conn *sql.Conn, dbName s
 }
 
 // emitDatabaseSchema sends what collectDatabaseSchema read to Loki and records
-// the tables in the registry and throttle state. It must run after the
-// database's connection is released. It returns an error only when ctx is
-// cancelled, and sends nothing once it is.
+// the sent tables in the throttle state. It must run after the database's
+// connection is released. It returns an error only when ctx is cancelled,
+// and stops sending once it is.
 //
 // Stale throttle entries for dbName are pruned only when the tables scan
 // completed cleanly: a partial view would evict entries for tables that
 // were simply not observed this cycle.
 func (c *SchemaDetails) emitDatabaseSchema(ctx context.Context, dbName string, schema databaseSchema, now time.Time) error {
-	if schema.tablesListed {
-		c.tableRegistry.SetTablesForDatabase(dbName, schema.tables)
-	}
-
 	for _, table := range schema.tables {
 		if err := c.sendEntry(ctx, database_observability.BuildLokiEntry(
 			logging.LevelInfo,
@@ -754,8 +757,8 @@ func encodeTableSpec(spec *tableSpec) (string, error) {
 // fetchSchemaSpecs runs three queries scoped to (schema, tableNames) to fetch
 // columns, indexes and foreign keys for the given tables in bulk and groups
 // the rows by table name. The returned map is keyed by table name; tables
-// with no rows in any of the three result sets are absent. conn must be the
-// pinned connection whose current database contains the target schema.
+// with no rows in any of the three result sets are absent. conn must be a
+// connection whose current database contains the target schema.
 func (c *SchemaDetails) fetchSchemaSpecs(ctx context.Context, conn *sql.Conn, schema string, tableNames []string) (map[string]*tableSpec, error) {
 	specs := map[string]*tableSpec{}
 	if len(tableNames) == 0 {
