@@ -67,12 +67,12 @@ func (l *Loki) Install(ctx *harness.TestContext) error {
 		return fmt.Errorf("faild to load loki image: %w", err)
 	}
 
+	l.installed = true
 	if err := util.Step("apply loki manifest", func() error {
 		return harness.ApplyManifest(l.namespace, lokiManifest)
 	}); err != nil {
 		return err
 	}
-	l.installed = true
 
 	if err := util.Step("wait for loki pod ready", func() error {
 		return harness.WaitForReady(l.namespace, lokiSelector)

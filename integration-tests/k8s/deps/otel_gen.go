@@ -50,12 +50,12 @@ func (o *OtelGen) Install(_ *harness.TestContext) error {
 		return fmt.Errorf("otel-gen endpoint is required")
 	}
 	o.manifest = strings.ReplaceAll(otelGenManifest, otelGenEndpointPlaceholder, o.opts.Endpoint)
+	o.installed = true
 	if err := util.Step("apply otel-gen manifest", func() error {
 		return harness.ApplyManifest(o.opts.Namespace, o.manifest)
 	}); err != nil {
 		return err
 	}
-	o.installed = true
 	return util.Step("wait for otel-gen pod ready", func() error {
 		return harness.WaitForReady(o.opts.Namespace, otelGenSelector)
 	})
