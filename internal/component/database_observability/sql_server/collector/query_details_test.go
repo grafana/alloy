@@ -539,6 +539,68 @@ func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
 	require.Len(t, lokiClient.Received(), 4)
 }
 
+func TestQueryDetails_RetriesWhenReferencedSchemaBecomesAvailable(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	tableRegistry := NewTableRegistry()
+	customers := &tableInfo{database: testDatabase, schema: "dbo", tableName: "customers"}
+	orders := &tableInfo{database: testDatabase, schema: "reporting", tableName: "orders"}
+	tableRegistry.SetTablesForDatabase(testDatabase, []*tableInfo{customers})
+	c, err := NewQueryDetails(QueryDetailsArguments{
+		DB:              db,
+		CollectInterval: time.Minute,
+		EntryHandler:    lokiClient,
+		Tracker:         trackerFor(testHash),
+		TableRegistry:   tableRegistry,
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	base := time.Now()
+	c.now = func() time.Time { return base }
+	key := queryMetricsKey{database: testDatabase, queryHash: testHash}
+	queryText := "SELECT * FROM [dbo].[customers] c JOIN [reporting].[orders] o ON c.id = o.customer_id"
+	poll := func() {
+		t.Helper()
+		expectQueryText(t, mock, []string{testHash}, []driver.Value{queryHashBytes, queryText})
+		require.NoError(t, c.collect(context.Background()))
+	}
+
+	// Poll 1: dbo is present, but the query also references the missing reporting schema.
+	poll()
+	require.Eventually(t, func() bool {
+		return len(lokiClient.Received()) == 2
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Contains(t, c.unvalidated[key], "reporting")
+	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":false}]"`, lokiClient.Received()[1].Line)
+
+	// Poll 2: throttled while reporting is still missing.
+	c.now = func() time.Time { return base.Add(time.Minute) }
+	poll()
+	require.Equal(t, base, c.lastEmissionByQuery[key].LastEmittedAt)
+	require.Len(t, lokiClient.Received(), 2)
+
+	// Poll 3: reporting metadata arrives, so the query emits again with all tables validated.
+	tableRegistry.SetTablesForDatabase(testDatabase, []*tableInfo{customers, orders})
+	readyAt := base.Add(2 * time.Minute)
+	c.now = func() time.Time { return readyAt }
+	poll()
+	require.Eventually(t, func() bool {
+		return len(lokiClient.Received()) == 4
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, readyAt, c.lastEmissionByQuery[key].LastEmittedAt)
+	require.NotContains(t, c.unvalidated, key)
+	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":true}]"`, lokiClient.Received()[3].Line)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestBuildQueryTextStatement(t *testing.T) {
 	t.Parallel()
 
