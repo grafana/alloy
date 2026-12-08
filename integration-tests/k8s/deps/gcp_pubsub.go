@@ -55,12 +55,12 @@ func (p *GCPPubSub) Install(_ *harness.TestContext) error {
 	if err := ensureKindImage(gcpPubSubImage); err != nil {
 		return err
 	}
+	p.installed = true
 	if err := util.Step("apply gcp-pubsub manifest", func() error {
 		return harness.ApplyManifest(p.opts.Namespace, gcpPubSubManifest)
 	}); err != nil {
 		return err
 	}
-	p.installed = true
 
 	return util.Step("wait for gcp-pubsub pod ready", func() error {
 		return harness.WaitForReady(p.opts.Namespace, gcpPubSubSelector)

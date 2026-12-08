@@ -275,7 +275,7 @@ func TestServices_Validate(t *testing.T) {
 					Name: "test",
 				},
 			},
-			wantErr: "discovery.services[0] must define at least one of: open_ports, exe_path, cmd_args, or kubernetes configuration",
+			wantErr: "discovery.services[0] must define at least one of: open_ports, exe_path, cmd_args, service_name, service_namespace, or kubernetes configuration",
 		},
 		{
 			name: "multiple valid services",
@@ -484,7 +484,7 @@ func TestArguments_Validate(t *testing.T) {
 					Features: []string{"application"},
 				},
 			},
-			wantErr: "must define at least one of: open_ports, exe_path, cmd_args, or kubernetes configuration",
+			wantErr: "must define at least one of: open_ports, exe_path, cmd_args, service_name, service_namespace, or kubernetes configuration",
 		},
 		{
 			name: "invalid metrics configuration",
@@ -896,6 +896,47 @@ func TestPeerMetadata_Validate(t *testing.T) {
 			err := (&Arguments{PeerMetadata: tt.args}).Validate()
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestAdditionalOptionsValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, wantErr string
+	}{
+		{"name alone", `discovery { instrument { service_name = "payment*" } }`, ""},
+		{"namespace alone", `discovery { instrument { service_namespace = "shop" } }`, ""},
+		{"empty name", `discovery { instrument { service_name = "" } }`, "nonempty service_name"},
+		{"empty namespace", `discovery { instrument { service_namespace = "" } }`, "nonempty service_namespace"},
+		{"survey", `discovery { survey { service_name = "payment" } }`, "discovery.survey"},
+		{"injector", `injector { instrument { service_name = "payment" } }`, "injector.instrument"},
+		{"injector exclusion", `injector { exclude_instrument { service_namespace = "shop" } }`, "injector.exclude_instrument"},
+		{"log enrichment unavailable", `ebpf { log_enricher {} }`, `unrecognized block name "log_enricher"`},
+		{"negative polling interval", `discovery { process_context_poll_interval = "-1s" }`, "process_context_poll_interval must be greater than or equal to 0"},
+		{"container alone", `discovery { instrument { container_name = "app*" } }`, ""},
+		{"pids alone", `discovery { instrument { target_pids = [123, 456] } }`, ""},
+		{"language alone", `discovery { instrument { languages = "go" } }`, ""},
+		{"kubernetes job", `discovery { instrument { kubernetes { job_name = "batch*" } } }`, ""},
+		{"kubernetes cronjob", `discovery { instrument { kubernetes { cronjob_name = "batch*" } } }`, ""},
+		{"kubernetes container", `discovery { instrument { kubernetes { container_name = "app*" } } }`, ""},
+		{"nan sampler", `discovery { instrument { exe_path = "*"
+            sampler { name = "traceidratio"
+                arg = "NaN" }
+        } }`, "ratio must be between 0 and 1"},
+		{"aerospike", `metrics { instrumentations = ["aerospike"] }`, ""},
+		{"negative avoided limit", `internal_metrics { avoided_services { limit = -1 } }`, "limit must be greater than or equal to 0"},
+		{"invalid replacement action", `ebpf { payload_extraction { http { enrichment { rules { obfuscation_string = "hidden" } } } } }`, "obfuscation_string requires action"},
+		{"invalid gateway port", `ebpf { payload_extraction { http { openai_compatible { gateways { host = "localhost"
+            port = 65536 } } } } }`, "gateways.port"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var args Arguments
+			err := syntax.Unmarshal([]byte(tc.input), &args)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
 			} else {
 				require.NoError(t, err)
 			}
