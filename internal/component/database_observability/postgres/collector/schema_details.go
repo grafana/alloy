@@ -287,8 +287,6 @@ func (tr *TableRegistry) SchemasForDatabase(database database) []string {
 // IsValid returns whether or not a given database and parsed table name exists in the source-of-truth table registry.
 // It also returns the resolved table name, which may differ from the input (e.g. lowercased due to PostgreSQL's identifier folding).
 func (tr *TableRegistry) IsValid(database database, parsedTableName string) (string, bool) {
-	schemaName, tableName := parseSchemaQualifiedIfAny(parsedTableName)
-
 	tr.mu.RLock()
 	defer tr.mu.RUnlock()
 
@@ -296,6 +294,8 @@ func (tr *TableRegistry) IsValid(database database, parsedTableName string) (str
 	if !ok {
 		return parsedTableName, false
 	}
+
+	schemaName, tableName := parseSchemaQualifiedIfAny(parsedTableName)
 	switch schemaName {
 	case "": // parsedTableName isn't schema-qualified, e.g. SELECT * FROM table_name.
 		// table name can only be validated as "exists somewhere in the database", see limitation: https://github.com/grafana/alloy/issues/4815
