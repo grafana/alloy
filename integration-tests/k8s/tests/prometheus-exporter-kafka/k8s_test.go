@@ -38,7 +38,7 @@ var kafkaMetrics = []string{
 func TestPrometheusExporterKafka(t *testing.T) {
 	const (
 		topic = "test_topic"
-		// ignoredTopic has no consumers. The "filtered" exporter excludes it.
+		// ignoredTopic exists on the broker but the exporter excludes it.
 		ignoredTopic = "ignored_topic"
 		group        = "test_consumer_group"
 	)
@@ -100,13 +100,15 @@ func TestPrometheusExporterKafka(t *testing.T) {
 		mimir.QueryMetricsWithLabelMatch(t, testName, []string{metric}, labels)
 	}
 
-	// The default exporter reports the unconsumed topic too.
-	mimir.QueryMetricsWithLabelMatch(t, testName, []string{"kafka_topic_partitions"}, map[string]string{"topic": ignoredTopic})
-
-	// kafka_cluster_name = "exporter=filtered" becomes a constant label, and
-	// topics_exclude_regex drops the ignored topic from that exporter only.
-	mimir.QueryMetricsWithLabelMatch(t, testName, []string{"kafka_brokers"}, map[string]string{"exporter": "filtered"})
-	mimir.QueryMetricsWithLabelMatch(t, testName, []string{"kafka_topic_partitions"}, map[string]string{"exporter": "filtered", "topic": topic})
-	mimir.QueryNoSeries(t, testName, "kafka_topic_partitions", map[string]string{"exporter": "filtered", "topic": ignoredTopic})
-	mimir.QueryNoSeries(t, testName, "kafka_topic_partition_current_offset", map[string]string{"exporter": "filtered", "topic": ignoredTopic})
+	// kafka_cluster_name = "exporter=filtered" becomes a constant label on
+	// broker, topic and group metric, and topics_exclude_regex drops the ignored topic. The
+	// topic exists (kafka creates it), so its absence is the filter's doing.
+	mimir.QueryMetricsWithLabelMatch(t, testName, []string{
+		"kafka_brokers",
+		"kafka_broker_info",
+		"kafka_topic_partitions",
+		"kafka_consumergroup_members",
+	}, map[string]string{"exporter": "filtered"})
+	mimir.QueryNoSeries(t, testName, "kafka_topic_partitions", map[string]string{"topic": ignoredTopic})
+	mimir.QueryNoSeries(t, testName, "kafka_topic_partition_current_offset", map[string]string{"topic": ignoredTopic})
 }
