@@ -1757,6 +1757,77 @@ func TestSchemaDetailsStopsWaitingOnStalledPipelineWhenCancelled(t *testing.T) {
 	}
 }
 
+func TestSchemaDetailsCancelledWhileReadingMetadata(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	// Buffered so that any send would go through instead of waiting on the test.
+	entries := make(chan loki.Entry, 10)
+	logs := &bytes.Buffer{}
+	c, err := NewSchemaDetails(SchemaDetailsArguments{
+		DB:              db,
+		CollectInterval: time.Hour,
+		EntryHandler:    loki.NewEntryHandler(entries, func() {}),
+		Logger:          slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelError})),
+	})
+	require.NoError(t, err)
+
+	expectListDatabases(mock, "some_db")
+	expectUseDatabase(mock, "some_db")
+	mock.ExpectQuery(fmt.Sprintf(selectTablesTemplate, exclusionClause)).WithoutArgs().RowsWillBeClosed().
+		WillReturnRows(sqlmock.NewRows([]string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE"}).
+			AddRow("some_db", "dbo", "first", "BASE TABLE").
+			AddRow("some_db", "other", "second", "BASE TABLE"))
+	// Stays in flight until the test cancels. Nothing is expected for the
+	// "other" schema, so querying it would fail and log an error.
+	mock.ExpectQuery(fmt.Sprintf(selectColumnsTemplate, database_observability.BuildExclusionClause([]string{"first"}))).
+		WithArgs("dbo").WillDelayFor(time.Minute).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"table_name", "column_name", "column_type", "is_nullable", "is_identity", "default_value", "is_primary_key",
+		}))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.extractSchema(ctx) }()
+
+	// sqlmock marks a query as met when it starts, before its delay.
+	require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 10*time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "extractSchema did not return after cancellation")
+	}
+	require.Empty(t, logs.String())
+	require.Empty(t, entries)
+	require.NotContains(t, c.lastEmittedAt, "some_db")
+}
+
+func TestSchemaDetailsSendEntryAfterCancellation(t *testing.T) {
+	// Buffered so the pipeline is always ready to receive.
+	entries := make(chan loki.Entry, 1)
+	c, err := NewSchemaDetails(SchemaDetailsArguments{
+		CollectInterval: time.Hour,
+		EntryHandler:    loki.NewEntryHandler(entries, func() {}),
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// select picks randomly between ready cases, so repeat to catch an entry
+	// slipping through.
+	for range 20 {
+		require.ErrorIs(t, c.sendEntry(ctx, loki.Entry{}), context.Canceled)
+	}
+	require.Empty(t, entries)
+}
+
 type schemaDetailsTestConnector struct {
 	mockDriver  driver.Driver
 	dsn         string

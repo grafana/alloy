@@ -401,6 +401,9 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 
 		schema, err := c.collectDatabaseSchema(ctx, conn, db.name, now)
 		conn.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			c.logger.Error("failed to extract schema for database", "database", db.name, "err", err)
 		}
@@ -452,8 +455,12 @@ var errDatabaseUnreachable = errors.New("no usable database connection")
 // session state, and a connection lost while reading one database must not
 // prevent the remaining databases from being collected.
 //
-// A lost connection on USE is retried once with a fresh connection, as the
+// A lost connection on USE is retried once on another connection, as the
 // pool may hand out an idle connection that the server has already closed.
+// If the retry also draws a closed connection, for example when a server
+// restart left several idle connections behind, the cycle stops. Each lost
+// connection is discarded from the pool when closed, so the next cycle
+// recovers.
 func (c *SchemaDetails) openDatabaseConn(ctx context.Context, db databaseName) (*sql.Conn, error) {
 	var lostErr error
 	for range 2 {
@@ -541,8 +548,9 @@ type databaseSchema struct {
 // is sent to Loki, so a slow pipeline cannot keep a result set open or eat
 // into a statement's query timeout.
 //
-// When the connection is lost, it returns what was read so far along with
-// the error, and the remaining schemas are left for the next cycle.
+// When the connection is lost or ctx is cancelled, it returns what was read
+// so far along with the error, and the remaining schemas are left for the
+// next cycle.
 func (c *SchemaDetails) collectDatabaseSchema(ctx context.Context, conn *sql.Conn, dbName string, now time.Time) (databaseSchema, error) {
 	tables, tablesListed, err := c.listTables(ctx, conn, dbName)
 	result := databaseSchema{tables: tables, tablesListed: tablesListed}
@@ -581,7 +589,7 @@ func (c *SchemaDetails) collectDatabaseSchema(ctx context.Context, conn *sql.Con
 
 		specs, err := c.fetchSchemaSpecs(ctx, conn, schema, tableNames)
 		if err != nil {
-			if isConnectionLost(conn, err) {
+			if ctx.Err() != nil || isConnectionLost(conn, err) {
 				return result, fmt.Errorf("failed to fetch schema specs for schema %q: %w", schema, err)
 			}
 			c.logger.Error("failed to fetch schema specs", "database", dbName, "schema", schema, "err", err)
@@ -652,7 +660,7 @@ func (c *SchemaDetails) listTables(ctx context.Context, conn *sql.Conn, dbName s
 // emitDatabaseSchema sends what collectDatabaseSchema read to Loki and records
 // the tables in the registry and throttle state. It must run after the
 // database's connection is released. It returns an error only when ctx is
-// cancelled while waiting on the Loki pipeline.
+// cancelled, and sends nothing once it is.
 //
 // Stale throttle entries for dbName are pruned only when the tables scan
 // completed cleanly: a partial view would evict entries for tables that
@@ -696,8 +704,13 @@ func (c *SchemaDetails) emitDatabaseSchema(ctx context.Context, dbName string, s
 }
 
 // sendEntry forwards entry to Loki, giving up when ctx is cancelled so that a
-// stalled pipeline cannot block the collector from stopping.
+// stalled pipeline cannot block the collector from stopping. The upfront
+// check matters because select picks randomly when the pipeline is also
+// ready, which would let entries through after cancellation.
 func (c *SchemaDetails) sendEntry(ctx context.Context, entry loki.Entry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case c.entryHandler.Chan() <- entry:
 		return nil
