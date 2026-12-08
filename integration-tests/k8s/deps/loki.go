@@ -28,8 +28,6 @@ const (
 	// lokiQueryLimit caps how many entries Loki returns per QueryLogs call.
 	// High enough to cover any realistic test.
 	lokiQueryLimit = 1000
-
-	lokiImage = "grafana/loki:3.5.5"
 )
 
 //go:embed manifests/loki.yaml
@@ -63,7 +61,7 @@ func (l *Loki) Install(ctx *harness.TestContext) error {
 		return errors.New("loki namespace is required")
 	}
 
-	if err := ensureKindImage(lokiImage); err != nil {
+	if err := ensureKindImages(lokiManifest); err != nil {
 		return fmt.Errorf("faild to load loki image: %w", err)
 	}
 
