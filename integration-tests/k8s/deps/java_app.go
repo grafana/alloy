@@ -43,12 +43,12 @@ func (j *JavaApp) Install(_ *harness.TestContext) error {
 			return err
 		}
 	}
+	j.installed = true
 	if err := util.Step("apply java-app manifest", func() error {
 		return harness.ApplyManifest(j.opts.Namespace, javaAppManifest)
 	}); err != nil {
 		return err
 	}
-	j.installed = true
 	return util.Step("wait for java-app pods ready", func() error {
 		return harness.WaitForReady(j.opts.Namespace, javaAppSelector)
 	})

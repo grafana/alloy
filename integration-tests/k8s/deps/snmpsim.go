@@ -43,12 +43,12 @@ func (s *SNMPSim) Install(_ *harness.TestContext) error {
 	if err := ensureKindImage(snmpSimImage); err != nil {
 		return err
 	}
+	s.installed = true
 	if err := util.Step("apply snmpsim manifest", func() error {
 		return harness.ApplyManifest(s.opts.Namespace, snmpSimManifest)
 	}); err != nil {
 		return err
 	}
-	s.installed = true
 
 	return util.Step("wait for snmpsim pod ready", func() error {
 		return harness.WaitForReady(s.opts.Namespace, snmpSimSelector)
