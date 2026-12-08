@@ -110,6 +110,23 @@ func (tr *TableRegistry) HasDatabase(database string) bool {
 	return ok
 }
 
+// HasSchema reports whether tables have been collected for a schema in a database.
+// An empty schema is used for unqualified table names and is present when the database is known.
+func (tr *TableRegistry) HasSchema(database, schema string) bool {
+	tr.mu.RLock()
+	defer tr.mu.RUnlock()
+
+	schemas, ok := tr.tables[database]
+	if !ok {
+		return false
+	}
+	if schema == "" {
+		return true
+	}
+	_, ok = resolveUniqueName(schemas, schema)
+	return ok
+}
+
 // PruneDatabases removes databases that are no longer returned by discovery.
 func (tr *TableRegistry) PruneDatabases(discovered map[string]struct{}) {
 	tr.mu.Lock()
