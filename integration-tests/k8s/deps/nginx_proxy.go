@@ -53,12 +53,12 @@ func (n *NginxProxy) Install(ctx *harness.TestContext) error {
 		return fmt.Errorf("failed to load nginx image: %w", err)
 	}
 
+	n.installed = true
 	if err := util.Step("apply nginx-proxy manifest", func() error {
 		return harness.ApplyManifest(n.namespace, nginxProxyManifest)
 	}); err != nil {
 		return err
 	}
-	n.installed = true
 
 	if err := util.Step("wait for nginx-proxy pod ready", func() error {
 		return harness.WaitForReady(n.namespace, nginxSelector)

@@ -50,7 +50,6 @@ func (s *sqlServerSeed) Install(ctx *harness.TestContext) error {
 	if err := util.Step("apply sql_server seed manifest", func() error {
 		return harness.ApplyManifest(s.namespace, seedManifest)
 	}); err != nil {
-		s.Cleanup()
 		return err
 	}
 	if err := util.Step("wait for sql_server seed job", func() error {
@@ -64,7 +63,6 @@ func (s *sqlServerSeed) Install(ctx *harness.TestContext) error {
 			"--timeout=5m",
 		)
 	}); err != nil {
-		s.Cleanup()
 		return err
 	}
 	return nil

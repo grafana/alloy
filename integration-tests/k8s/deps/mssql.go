@@ -43,12 +43,12 @@ func (m *MSSQL) Install(_ *harness.TestContext) error {
 	if err := ensureKindImage(mssqlImage); err != nil {
 		return err
 	}
+	m.installed = true
 	if err := util.Step("apply mssql manifest", func() error {
 		return harness.ApplyManifest(m.opts.Namespace, mssqlManifest)
 	}); err != nil {
 		return err
 	}
-	m.installed = true
 	return util.Step("wait for mssql pod ready", func() error {
 		return harness.WaitForReady(m.opts.Namespace, mssqlSelector)
 	})
