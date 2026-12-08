@@ -98,12 +98,12 @@ func (m *Mimir) Install(ctx *harness.TestContext) error {
 		return fmt.Errorf("mimir namespace is required")
 	}
 
+	m.installed = true
 	if err := util.Step("apply mimir manifest", func() error {
 		return harness.ApplyManifest(m.namespace, mimirManifest)
 	}); err != nil {
 		return err
 	}
-	m.installed = true
 
 	if err := util.Step("wait for mimir pod ready", func() error {
 		return harness.WaitForReady(m.namespace, mimirSelector)

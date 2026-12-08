@@ -39,12 +39,12 @@ func (b *BlackboxExporter) Install(ctx *harness.TestContext) error {
 	if err := ensureKindImage(blackboxExporterImage); err != nil {
 		return err
 	}
+	b.installed = true
 	if err := util.Step("apply blackbox-exporter manifest", func() error {
 		return harness.ApplyManifest(b.opts.Namespace, blackboxExporterManifest)
 	}); err != nil {
 		return err
 	}
-	b.installed = true
 	return util.Step("wait for blackbox-exporter pod ready", func() error {
 		return harness.WaitForReady(b.opts.Namespace, blackboxExporterSelector)
 	})
