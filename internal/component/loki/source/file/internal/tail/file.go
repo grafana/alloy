@@ -2,7 +2,6 @@ package tail
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"os"
 	"time"
@@ -147,12 +146,7 @@ func (f *File) Close() error {
 // It returns once the caller should resume calling Next, or an error if ctx is canceled
 // or the wait fails.
 func (f *File) Wait(ctx context.Context) error {
-	offset, err := f.offset()
-	if err != nil {
-		return err
-	}
-
-	event := blockUntilEvent(ctx, f.file, offset, f.cfg)
+	event := blockUntilEvent(ctx, f.file, f.reader.consumed(), f.cfg)
 	switch event {
 	case eventModified:
 		f.logger.Debug("file modified")
@@ -187,15 +181,6 @@ func (f *File) handleTruncation() error {
 
 	f.signature = sig
 	return f.reader.reset(f.file, 0)
-}
-
-// offset returns the current byte offset in the file where the next read will occur.
-func (f *File) offset() (int64, error) {
-	offset, err := f.file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return 0, err
-	}
-	return offset, nil
 }
 
 // drain reads all remaining complete lines from the current file handle and stores
