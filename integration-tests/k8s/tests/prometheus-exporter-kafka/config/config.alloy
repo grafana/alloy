@@ -10,8 +10,23 @@ prometheus.exporter.kafka "kafka" {
   kafka_uris = ["kafka:9092"]
 }
 
+// Second exporter with non-default options: a constant label from
+// kafka_cluster_name and a topic exclude filter.
+prometheus.exporter.kafka "filtered" {
+  kafka_uris           = ["kafka:9092"]
+  kafka_cluster_name   = "exporter=filtered"
+  topics_exclude_regex = "ignored_.*"
+}
+
 prometheus.scrape "kafka" {
   targets         = prometheus.exporter.kafka.kafka.targets
+  forward_to      = [prometheus.remote_write.mimir.receiver]
+  scrape_interval = "1s"
+  scrape_timeout  = "500ms"
+}
+
+prometheus.scrape "filtered" {
+  targets         = prometheus.exporter.kafka.filtered.targets
   forward_to      = [prometheus.remote_write.mimir.receiver]
   scrape_interval = "1s"
   scrape_timeout  = "500ms"

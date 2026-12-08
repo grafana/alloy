@@ -179,6 +179,34 @@ func (m *Mimir) QueryMetricsWithLabelMatch(t *testing.T, testName string, expect
 	}, timeout, retryInterval)
 }
 
+// QueryNoSeries queries Mimir for series matching selector (scoped to
+// testName) and asserts there are none. Call it after QueryMetrics has proved
+// the same target reports other series, otherwise it passes before any data
+// has arrived.
+func (m *Mimir) QueryNoSeries(t *testing.T, testName, metricName string, matchLabels map[string]string) {
+	t.Helper()
+
+	selector := metricName + "{" + testNameLabel + "=\"" + testName + "\""
+	for _, name := range slices.Sorted(maps.Keys(matchLabels)) {
+		selector += "," + name + "=\"" + matchLabels[name] + "\""
+	}
+	selector += "}"
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		queryURL, err := url.Parse(m.endpoint("/prometheus/api/v1/series"))
+		require.NoError(c, err)
+		values := queryURL.Query()
+		values.Add("match[]", selector)
+		queryURL.RawQuery = values.Encode()
+		resp := curl(c, queryURL.String(), nil)
+
+		var parsed seriesResponse
+		require.NoError(c, json.Unmarshal([]byte(resp), &parsed), "failed to parse series response: %s", resp)
+		require.Equal(c, "success", parsed.Status, "mimir series query failed: %s", resp)
+		require.Emptyf(c, parsed.Data, "expected no series for %s", selector)
+	}, timeout, retryInterval)
+}
+
 // QueryPositive polls an instant query for each metric (scoped to testName) and
 // asserts at least one returned sample is greater than zero. It checks a metric
 // is not just present but reports real data.
