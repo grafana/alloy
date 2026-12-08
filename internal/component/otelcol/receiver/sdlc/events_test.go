@@ -500,3 +500,13 @@ func TestProviderIDFallsBackToClusterUID(t *testing.T) {
 	require.Equal(t, "prod-eu", got.resource["grafana.sdlc.provider.id"])
 	require.Equal(t, "prod-eu", got.context["cluster_name"])
 }
+
+func TestResourceDisplayNameUsesNamespacedObjectName(t *testing.T) {
+	d := deploymentFixture()
+	c := testController(t)
+	c.observe(d, observedUpdated)
+	event, _ := c.queue.Get()
+	got := decode(t, event.logs)
+	require.Equal(t, d.Namespace+"/"+d.Name, got.attrs["grafana.sdlc.resource_display_name"])
+	require.Equal(t, d.Namespace+"/"+d.Name, got.resource["grafana.sdlc.provider.resource.id"])
+}

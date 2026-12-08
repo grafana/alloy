@@ -264,6 +264,7 @@ func (c *controller) changeLogs(e changeEvent) plog.Logs {
 	}
 
 	attrs := record.Attributes()
+	attrs.PutStr(attrPrefix+"resource_display_name", e.resourceID)
 	attrs.PutStr(attrPrefix+"schema.version", schemaVersion)
 	attrs.PutStr(attrPrefix+"provider.version", build.Version)
 	attrs.PutStr(attrPrefix+"event.id", e.id)
