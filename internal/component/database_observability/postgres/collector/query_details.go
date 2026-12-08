@@ -181,6 +181,10 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 			continue
 		}
 
+		// Fingerprint the raw text BEFORE comment stripping; pg_query
+		// canonicalizes literals at the AST level so the value is stable
+		// across comment-only differences and matches the fingerprint
+		// computed elsewhere from pg_stat_activity / server logs.
 		var fp string
 		var fpErr error
 		if c.enableErrorLogsProcessing {
@@ -192,17 +196,13 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 			}
 		}
 		key := queryDetailsKey{database: databaseName, queryID: queryID, fingerprint: fp}
-		var schemas databaseTables
-		if c.tableRegistry != nil {
-			schemas = c.tableRegistry.tablesForDatabase(databaseName)
-		}
 		if last, ok := c.lastEmittedAt[key]; ok && now.Sub(last) < database_observability.EmitInterval {
-			if missing := c.unvalidated[key]; len(missing) == 0 || !schemas.containsAll(missing) {
+			if missing := c.unvalidated[key]; len(missing) == 0 || !c.tableRegistryContains(databaseName, missing) {
 				continue
 			}
 		}
 
-		missingSchemas := c.emit(databaseName, queryID, queryText, fp, schemas)
+		missingSchemas := c.emit(databaseName, queryID, queryText, fp)
 		c.lastEmittedAt[key] = now
 		if len(missingSchemas) > 0 {
 			c.unvalidated[key] = missingSchemas
@@ -223,7 +223,7 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 // emit logs the query association and any table names parsed from the query.
 // It returns schemas that were unavailable during validation, so the query can
 // be re-emitted once schema collection populates tableRegistry.
-func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string, schemas databaseTables) map[schema]struct{} {
+func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string) map[schema]struct{} {
 	queryText, err := removeComments(c.normalizer, queryText)
 	if err != nil {
 		c.logger.Error("failed to remove comments", "err", err)
@@ -258,14 +258,14 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 		validated := false
 		resolvedTable := table
 		if c.tableRegistry != nil {
-			schemaName, tableName := parseSchemaQualifiedIfAny(table)
-			if !schemas.hasSchema(schemaName) {
+			schemaName, _ := parseSchemaQualifiedIfAny(table)
+			if !c.tableRegistry.HasSchema(databaseName, schemaName) {
 				if missingSchemas == nil {
 					missingSchemas = make(map[schema]struct{})
 				}
 				missingSchemas[schemaName] = struct{}{}
 			}
-			resolvedTable, validated = schemas.resolve(table, schemaName, tableName)
+			resolvedTable, validated = c.tableRegistry.IsValid(databaseName, table)
 		}
 		parsedTables = append(parsedTables, database_observability.ParsedTable{Table: resolvedTable, Validated: validated})
 	}
@@ -283,18 +283,12 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 	return missingSchemas
 }
 
-// hasSchema checks for any database metadata for an unqualified reference.
-func (schemas databaseTables) hasSchema(name schema) bool {
-	if name == "" {
-		return schemas != nil
+func (c *QueryDetails) tableRegistryContains(database database, missingSchemas map[schema]struct{}) bool {
+	if c.tableRegistry == nil {
+		return false
 	}
-	_, ok := schemas[name]
-	return ok
-}
-
-func (schemas databaseTables) containsAll(required map[schema]struct{}) bool {
-	for name := range required {
-		if !schemas.hasSchema(name) {
+	for schema := range missingSchemas {
+		if !c.tableRegistry.HasSchema(database, schema) {
 			return false
 		}
 	}
