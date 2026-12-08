@@ -539,7 +539,7 @@ func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
 	require.Len(t, lokiClient.Received(), 4)
 }
 
-func TestQueryDetails_RetriesWhenReferencedSchemaBecomesAvailable(t *testing.T) {
+func TestQueryDetails_with_mixed_validated_unvalidated_schemas_emits_when_unvalidated_schema_becomes_available(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
@@ -573,7 +573,7 @@ func TestQueryDetails_RetriesWhenReferencedSchemaBecomesAvailable(t *testing.T) 
 		require.NoError(t, c.collect(context.Background()))
 	}
 
-	// Poll 1: dbo is present, but the query also references the missing reporting schema.
+	// Poll 1: schema dbo is validated, while schema reporting is missing.
 	poll()
 	require.Eventually(t, func() bool {
 		return len(lokiClient.Received()) == 2
@@ -584,10 +584,11 @@ func TestQueryDetails_RetriesWhenReferencedSchemaBecomesAvailable(t *testing.T) 
 	// Poll 2: throttled while reporting is still missing.
 	c.now = func() time.Time { return base.Add(time.Minute) }
 	poll()
-	require.Equal(t, base, c.lastEmissionByQuery[key].LastEmittedAt)
+	require.Equal(t, base, c.lastEmittedAt[key])
+	require.Contains(t, c.unvalidated[key], "reporting")
 	require.Len(t, lokiClient.Received(), 2)
 
-	// Poll 3: reporting metadata arrives, so the query emits again with all tables validated.
+	// Poll 3: reporting metadata arrives, so the query emits again with both tables validated.
 	tableRegistry.SetTablesForDatabase(testDatabase, []*tableInfo{customers, orders})
 	readyAt := base.Add(2 * time.Minute)
 	c.now = func() time.Time { return readyAt }
@@ -595,7 +596,7 @@ func TestQueryDetails_RetriesWhenReferencedSchemaBecomesAvailable(t *testing.T) 
 	require.Eventually(t, func() bool {
 		return len(lokiClient.Received()) == 4
 	}, 5*time.Second, 20*time.Millisecond)
-	require.Equal(t, readyAt, c.lastEmissionByQuery[key].LastEmittedAt)
+	require.Equal(t, readyAt, c.lastEmittedAt[key])
 	require.NotContains(t, c.unvalidated, key)
 	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":true}]"`, lokiClient.Received()[3].Line)
 	require.NoError(t, mock.ExpectationsWereMet())
