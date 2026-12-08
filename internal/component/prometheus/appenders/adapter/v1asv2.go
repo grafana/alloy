@@ -8,7 +8,6 @@ import (
 	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
-	"github.com/prometheus/prometheus/model/metadata"
 	"github.com/prometheus/prometheus/storage"
 )
 
@@ -38,37 +37,6 @@ type v1AsV2 struct {
 	// that SetOptions is only called when AppendV2Options.RejectOutOfOrder
 	// changes between appends.
 	discardOutOfOrder bool
-
-	// lastMetadata holds the last metadata sent for each series in this
-	// transaction. V2 callers attach the metadata to every sample of a series
-	// and expect the storage to persist it only when it changed. V1 callers
-	// call UpdateMetadata once per series.
-	lastMetadata map[metadataKey]metadata.Metadata
-}
-
-// metadataKey identifies a series within a transaction. The series ref is
-// exact. Appenders that don't return refs (ref 0) fall back to the labels, so
-// two different series never share a key.
-type metadataKey struct {
-	ref  storage.SeriesRef
-	lbls string
-}
-
-// metadataChanged reports whether m differs from the metadata last sent for
-// the series (ref, ls) in this transaction, and records m.
-func (a *v1AsV2) metadataChanged(ref storage.SeriesRef, ls labels.Labels, m metadata.Metadata) bool {
-	key := metadataKey{ref: ref}
-	if ref == 0 {
-		key.lbls = ls.String()
-	}
-	if prev, ok := a.lastMetadata[key]; ok && prev == m {
-		return false
-	}
-	if a.lastMetadata == nil {
-		a.lastMetadata = make(map[metadataKey]metadata.Metadata)
-	}
-	a.lastMetadata[key] = m
-	return true
 }
 
 var (
@@ -107,7 +75,7 @@ func (a *v1AsV2) Append(ref storage.SeriesRef, ls labels.Labels, st, t int64, v 
 
 	partialErr := a.appendExemplars(ref, ls, opts.Exemplars)
 
-	if !opts.Metadata.IsEmpty() && a.metadataChanged(ref, ls, opts.Metadata) {
+	if !opts.Metadata.IsEmpty() {
 		_, _ = a.app.UpdateMetadata(ref, ls, opts.Metadata)
 	}
 

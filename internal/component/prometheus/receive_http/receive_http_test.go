@@ -807,13 +807,15 @@ func TestRemoteWriteV2(t *testing.T) {
 
 			// Verify metadata if expected
 			if tc.expectedMetadata != nil {
+				// The component forwards metadata with every sample of a series.
+				// Repeated messages for the same metric are fine.
 				receivedMetadata := make(map[string]testMetadata)
-				for i := 0; i < len(tc.expectedMetadata); i++ {
+				for len(receivedMetadata) < len(tc.expectedMetadata) {
 					select {
 					case m := <-actualMetadata:
 						receivedMetadata[m.metricName] = m
 					case <-time.After(2 * time.Second):
-						t.Fatalf("timeout waiting for metadata, received %d of %d", i, len(tc.expectedMetadata))
+						t.Fatalf("timeout waiting for metadata, received %d of %d", len(receivedMetadata), len(tc.expectedMetadata))
 					}
 				}
 				require.Equal(t, tc.expectedMetadata, receivedMetadata)
@@ -827,14 +829,17 @@ func TestRemoteWriteV2(t *testing.T) {
 			}
 
 			// Ensure no unexpected metadata
-			select {
-			case unexpected := <-actualMetadata:
-				if tc.expectedMetadata == nil {
-					t.Fatalf("unexpected metadata received when append_metadata=false: %v", unexpected)
-				} else {
-					t.Fatalf("unexpected extra metadata received: %v", unexpected)
+			for {
+				select {
+				case unexpected := <-actualMetadata:
+					if tc.expectedMetadata == nil {
+						t.Fatalf("unexpected metadata received when append_metadata=false: %v", unexpected)
+					}
+					require.Equal(t, tc.expectedMetadata[unexpected.metricName], unexpected, "unexpected extra metadata")
+					continue
+				default:
 				}
-			default:
+				break
 			}
 		})
 	}

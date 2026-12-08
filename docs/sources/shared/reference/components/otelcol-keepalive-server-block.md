@@ -11,5 +11,6 @@ The following arguments are supported:
 | `idle_timeout` | `duration` | Maximum idle time before closing a keep-alive connection. | `"1m"`  | no       |
 
 When set, `keepalive` takes precedence over the deprecated `idle_timeout` argument, which is then ignored.
-HTTP server keep-alives are always enabled. The deprecated `keep_alives_enabled` argument returns an error
-when you set it to `false`, because the OpenTelemetry Collector no longer supports disabling them.
+You can't disable HTTP server keep-alives.
+If you set the deprecated `keep_alives_enabled` argument to `false`, {{< param "PRODUCT_NAME" >}} returns an error.
+The OpenTelemetry Collector no longer supports disabling keep-alives.
