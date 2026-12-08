@@ -131,10 +131,11 @@ func scanIntervalFor(ttl time.Duration) time.Duration {
 }
 
 func newTTLRelabelCache(ttl time.Duration, evictions prometheus_client.Counter) *ttlRelabelCache {
+	// ttlSec is rounded up so a fractional TTL never expires an entry early.
 	c := &ttlRelabelCache{
 		entries:      make(map[uint64]*ttlEntry),
 		ttl:          ttl,
-		ttlSec:       max(int64(ttl/time.Second), 1),
+		ttlSec:       max(int64((ttl+time.Second-1)/time.Second), 1),
 		scanInterval: scanIntervalFor(ttl),
 		evictions:    evictions,
 		closeCh:      make(chan struct{}),
@@ -203,10 +204,14 @@ func (c *ttlRelabelCache) start() {
 				select {
 				case <-c.closeCh:
 					return
-				case now := <-clock.C:
-					c.nowSec.Store(now.Unix())
-				case now := <-t.C:
-					c.scan(now)
+				// Read the clock when a tick is handled rather than using the
+				// tick's timestamp: a tick that queued behind a slow scan
+				// carries an old time and would move nowSec backwards past a
+				// newer add.
+				case <-clock.C:
+					c.nowSec.Store(time.Now().Unix())
+				case <-t.C:
+					c.scan(time.Now())
 				}
 			}
 		}()

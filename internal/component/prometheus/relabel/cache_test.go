@@ -358,3 +358,8 @@ func BenchmarkTTLRelabelCache_Get(b *testing.B) {
 		}
 	}
 }
+
+func TestTTLCacheRoundsFractionalTTLUp(t *testing.T) {
+	c := newTTLRelabelCache(90*time.Second+500*time.Millisecond, newTestEvictionsCounter())
+	require.Equal(t, int64(91), c.ttlSec)
+}
