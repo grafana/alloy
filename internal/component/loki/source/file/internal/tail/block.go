@@ -63,9 +63,12 @@ func blockUntilEvent(ctx context.Context, f *os.File, prevSize int64, cfg *Confi
 				return eventDeleted
 			}
 			// The path can be unreachable for a while, e.g. when directory access is lost.
-			// The open file stays readable, so wait and stat again.
-			backoff.Wait()
-			continue
+			// Rotation can't be detected without it, but the open file can still be checked
+			// for truncation and new data.
+			fi, err = f.Stat()
+			if err != nil {
+				return eventDeleted
+			}
 		}
 
 		// File got moved/renamed?
