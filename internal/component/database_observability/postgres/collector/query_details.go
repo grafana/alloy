@@ -283,8 +283,7 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 	return missingSchemas
 }
 
-// anySchemaAvailable reports whether at least one previously missing schema is
-// now in the registry.
+// anySchemaAvailable reports whether at least one previously missing schema is now in the registry.
 func (c *QueryDetails) anySchemaAvailable(database database, missingSchemas map[schema]struct{}) bool {
 	if c.tableRegistry == nil {
 		return false
