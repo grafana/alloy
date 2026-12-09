@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/grafana/alloy/integration-tests/k8s/harness"
@@ -22,6 +23,8 @@ const (
 	// alloyOtelCommandPlaceholder is replaced with the container command, as a
 	// JSON array, which YAML reads as a flow sequence.
 	alloyOtelCommandPlaceholder = "__ALLOY_OTEL_COMMAND__"
+	// alloyOtelReplicasPlaceholder is replaced with the number of pods.
+	alloyOtelReplicasPlaceholder = "__ALLOY_OTEL_REPLICAS__"
 )
 
 var (
@@ -54,6 +57,16 @@ type AlloyOtelOptions struct {
 	// /etc/alloy/config.alloy for the alloyengine extension to run. Optional,
 	// for collector configs without the extension.
 	AlloyConfigPath string
+	// Replicas is the number of collector pods. It defaults to 1.
+	Replicas int
+	// CaptureRelease is the Helm release of the capture session, if the
+	// collector's tap extension should follow it. The pod then mounts the
+	// optional ConfigMap of that release, <release>-capture-tap (the session
+	// file), at /etc/tap, as a user does. The collector config sets the path.
+	// The access token of the session's gateway, from the release's Secret
+	// <release>-capture-auth, is in the environment as TAP_TOKEN, so the
+	// release must be installed first.
+	CaptureRelease string
 	// OtelcolEntrypoint starts the collector through the image's /bin/otelcol
 	// wrapper, as tools that expect an otelcol binary do, instead of running
 	// `alloy otel` directly.
@@ -90,10 +103,31 @@ func (a *AlloyOtel) Install(ctx *harness.TestContext) error {
 	if err != nil {
 		return fmt.Errorf("encode alloy-otel command: %w", err)
 	}
+	capture := map[string]string{"# __ALLOY_OTEL_CAPTURE_MOUNTS__": "", "# __ALLOY_OTEL_CAPTURE_VOLUMES__": "", "# __ALLOY_OTEL_CAPTURE_ENV__": ""}
+	if a.opts.CaptureRelease != "" {
+		// The access token of the session, which the collector config sends as a
+		// header: ${env:TAP_TOKEN}. The chart's Secret must exist before the pod starts.
+		capture["# __ALLOY_OTEL_CAPTURE_ENV__"] = fmt.Sprintf(`- name: TAP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: %s-capture-auth
+                  key: token`, a.opts.CaptureRelease)
+		capture["# __ALLOY_OTEL_CAPTURE_MOUNTS__"] = "- name: tap\n              mountPath: /etc/tap\n              readOnly: true"
+		capture["# __ALLOY_OTEL_CAPTURE_VOLUMES__"] = fmt.Sprintf(`- name: tap
+          configMap:
+            name: %s-capture-tap
+            optional: true`, a.opts.CaptureRelease)
+	}
+	manifest := alloyOtelManifest
+	for placeholder, replacement := range capture {
+		manifest = strings.ReplaceAll(manifest, placeholder, replacement)
+	}
+	replicas := max(a.opts.Replicas, 1)
 	a.manifest = strings.NewReplacer(
 		alloyImagePlaceholder, image,
 		alloyOtelCommandPlaceholder, string(commandJSON),
-	).Replace(alloyOtelManifest)
+		alloyOtelReplicasPlaceholder, strconv.Itoa(replicas),
+	).Replace(manifest)
 	if err := util.Step("apply alloy-otel manifest", func() error {
 		return harness.ApplyManifest(a.opts.Namespace, a.manifest)
 	}); err != nil {
@@ -145,6 +179,13 @@ func (a *AlloyOtel) createConfigMap() error {
 			return fmt.Errorf("resolve alloy config path: %w", err)
 		}
 		args = append(args, "--from-file=config.alloy="+alloyAbs)
+	}
+	// With --reuse-cluster, the ConfigMap of an earlier run is still there.
+	if err := harness.RunCommand("kubectl", "delete", "configmap", alloyOtelConfigMap,
+		"--namespace", a.opts.Namespace,
+		"--ignore-not-found=true",
+	); err != nil {
+		return fmt.Errorf("delete the old alloy-otel configmap: %w", err)
 	}
 	if err := harness.RunCommand("kubectl", args...); err != nil {
 		return fmt.Errorf("create alloy-otel configmap: %w", err)

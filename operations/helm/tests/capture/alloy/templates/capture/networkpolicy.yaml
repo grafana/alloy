@@ -1,0 +1,29 @@
+---
+# Source: alloy/templates/capture/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alloy-capture
+  namespace: default
+  labels:
+    helm.sh/chart: alloy
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/instance: alloy
+    app.kubernetes.io/version: "vX.Y.Z"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: capture
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: alloy
+      app.kubernetes.io/component: capture
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: alloy-otel
+      ports:
+        - port: 4318
+          protocol: TCP

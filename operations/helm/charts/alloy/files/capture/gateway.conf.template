@@ -1,0 +1,105 @@
+# The gateway of a capture session: the only thing that listens on the pod's
+# address. Grafana, the MCP server, the trace export and DuckDB's OTLP receiver
+# listen on 127.0.0.1 only, and have no login of their own. This checks one
+# access token for all of them:
+#
+#   Authorization: Bearer <token>              (agents, curl, the collectors)
+#   Authorization: Basic base64(capture:<token>)  (a browser asks for it)
+#
+# nginx fills in ${TOKEN} and ${BASIC} from the environment when it starts (the
+# image's template step), so the token never goes in a ConfigMap.
+
+# Tokens are long (the Basic form is about 90 characters, more for a token you supply), above the default of 64.
+map_hash_bucket_size 1024;
+
+map $http_authorization $capture_authorized {
+    default                  0;
+    "Bearer ${TOKEN}"        1;
+    "Basic ${BASIC}"         1;
+}
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# Grafana.
+server {
+    listen 3000;
+    location / {
+        if ($capture_authorized = 0) {
+            add_header WWW-Authenticate 'Basic realm="telemetry capture"' always;
+            return 401;
+        }
+        proxy_pass http://127.0.0.1:13000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 3600s;
+    }
+}
+
+# The MCP server (SQL). Its streamable HTTP responses must not be buffered.
+server {
+    listen 8000;
+    location / {
+        if ($capture_authorized = 0) {
+            add_header WWW-Authenticate 'Basic realm="telemetry capture"' always;
+            return 401;
+        }
+        proxy_pass http://127.0.0.1:18000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    }
+}
+
+# The trace export. A trace of any size streams, so nothing is buffered.
+server {
+    listen 8765;
+    location / {
+        if ($capture_authorized = 0) {
+            add_header WWW-Authenticate 'Basic realm="telemetry capture"' always;
+            return 401;
+        }
+        proxy_pass http://127.0.0.1:18765;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        gzip off;
+        proxy_read_timeout 3600s;
+    }
+}
+
+# Where the taps send: DuckDB's OTLP/HTTP receiver.
+server {
+    listen 4318;
+    client_max_body_size 64m;
+    location / {
+        if ($capture_authorized = 0) {
+            return 401;
+        }
+        proxy_pass http://127.0.0.1:14318;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Connection "";
+        proxy_request_buffering off;
+    }
+}
+
+# What the kubelet asks. It only says whether Grafana answers, and returns
+# nothing else, so it needs no token.
+server {
+    listen 8081;
+    location = /ready/grafana {
+        access_log off;
+        proxy_pass http://127.0.0.1:13000/api/health;
+    }
+    location / {
+        return 404;
+    }
+}

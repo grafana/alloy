@@ -72,8 +72,10 @@ You have successfully deployed {{< param "PRODUCT_NAME" >}} on Kubernetes, using
 ## Next steps
 
 * [Configure {{< param "PRODUCT_NAME" >}}][Configure]
+* [Capture telemetry on Kubernetes][Capture]
 
 <!-- Refer to the [{{< param "PRODUCT_NAME" >}} Helm chart documentation on Artifact Hub](https://artifacthub.io/packages/helm/grafana/alloy) for more information about the Helm chart. -->
 
 [Helm]: https://helm.sh
 [Configure]: ../../../configure/kubernetes/
+[Capture]: ../../../troubleshoot/capture-telemetry/

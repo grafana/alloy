@@ -1,0 +1,33 @@
+{{- if .Values.capture.enabled }}
+{{- /*
+A Role with what the capture commands need. It is not bound to anyone. Bind it
+to the people who may start capture sessions, for example:
+
+  kubectl create rolebinding capture-users --role=<release>-capture --user=<user>
+
+It lets them start and stop sessions and look at them, not change the session
+file: the ConfigMap `<release>-capture-tap` belongs to the release, and whoever
+may change it chooses whether the taps send, and what they record.
+*/ -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "alloy.fullname" . }}-capture
+  namespace: {{ include "alloy.namespace" . }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: capture
+rules:
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["get"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/portforward"]
+    verbs: ["create"]
+{{- end }}

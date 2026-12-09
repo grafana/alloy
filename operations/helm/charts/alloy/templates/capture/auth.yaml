@@ -1,0 +1,26 @@
+{{- if and .Values.capture.enabled (not .Values.capture.security.existingSecret) }}
+{{- /*
+The access token of the session's gateway. It is generated once and kept across
+upgrades (it is read back from the cluster), so the same token works for every
+session of the release. Whoever may read Secrets in this namespace may read the
+spans of a session: that is the right to grant on purpose.
+
+Helm can only read it back when it talks to the cluster. `helm template` and
+tools that render without one generate a new token on each run. Then set
+capture.security.existingSecret to a Secret that you manage, with a `token` key
+of letters, digits and `-._~+` only.
+*/ -}}
+{{- $name := include "alloy.capture.authSecretName" . }}
+{{- $existing := lookup "v1" "Secret" (include "alloy.namespace" .) $name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "alloy.namespace" . }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: capture
+type: Opaque
+data:
+  token: {{ dig "data" "token" (randAlphaNum 40 | b64enc) (default (dict) $existing) | quote }}
+{{- end }}

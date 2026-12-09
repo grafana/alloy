@@ -1,0 +1,3 @@
+- has_spans: true
+  has_traces: true
+  services: checkout

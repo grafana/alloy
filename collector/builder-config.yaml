@@ -9,6 +9,9 @@ extensions:
   - gomod: github.com/grafana/alloy v1.22.0 # x-release-please-version
     import: github.com/grafana/alloy/extension/alloyengine/engine
     name: alloyengine
+  - gomod: github.com/grafana/alloy v1.22.0 # x-release-please-version
+    import: github.com/grafana/alloy/extension/tap/tapextension
+    name: tap
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/extension/basicauthextension v0.164.1
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/extension/bearertokenauthextension v0.164.1
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/extension/encoding/azureencodingextension v0.164.1
@@ -41,6 +44,9 @@ exporters:
   - gomod: go.opentelemetry.io/collector/exporter/otlphttpexporter v0.164.0
 
 processors:
+  - gomod: github.com/grafana/alloy v1.22.0 # x-release-please-version
+    import: github.com/grafana/alloy/extension/tap/processor
+    name: tapprocessor
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/processor/attributesprocessor v0.164.1
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/processor/cumulativetodeltaprocessor v0.164.1
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/processor/deltatocumulativeprocessor v0.164.1
@@ -104,6 +110,12 @@ providers:
   - gomod: go.opentelemetry.io/collector/confmap/provider/httpprovider v1.70.0
   - gomod: go.opentelemetry.io/collector/confmap/provider/httpsprovider v1.70.0
   - gomod: go.opentelemetry.io/collector/confmap/provider/yamlprovider v1.70.0
+
+converters:
+  # Adds the tap extension and a tap processor to the configuration in memory,
+  # when the tap extension is in service.extensions.
+  - gomod: github.com/grafana/alloy v1.22.0 # x-release-please-version
+    import: github.com/grafana/alloy/extension/tap/tapconverter
 
 excludes:
   # The monolithic github.com/knadh/koanf v1.5.0 ships packages (parsers/yaml, providers/rawbytes,

@@ -1,0 +1,612 @@
+{
+  "schemaVersion": 41,
+  "editable": true,
+  "graphTooltip": 1,
+  "uid": "capture-trace",
+  "title": "Trace Breakdown",
+  "description": "One trace of a capture session: its size, its span tree and where its bytes go. The Download trace button at the top saves it as OTLP/JSON.",
+  "tags": [
+    "capture"
+  ],
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "refresh": "",
+  "timepicker": {},
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "Download trace",
+      "url": "http://localhost:8765/trace/${trace_id}.jsonl.gz",
+      "targetBlank": true,
+      "icon": "doc",
+      "tooltip": "Downloads the trace as OTLP/JSON, gzip, one line for each span. Needs the port-forward to port 8765 of the session, and the access token: the browser asks for it, with the user capture.",
+      "includeVars": false,
+      "keepTime": false
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "trace_id",
+        "label": "Trace ID",
+        "type": "custom",
+        "query": "00000000000000000000000000000000",
+        "current": {
+          "text": "00000000000000000000000000000000",
+          "value": "00000000000000000000000000000000",
+          "selected": true
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "00000000000000000000000000000000",
+            "value": "00000000000000000000000000000000"
+          }
+        ],
+        "multi": false,
+        "includeAll": false,
+        "allowCustomValue": true,
+        "description": "The trace to show: 32 hex characters. Paste a trace ID, or open a trace from the table of the Traces dashboard."
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Size",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT coalesce(sum(span_bytes), 0)::BIGINT AS bytes FROM trace_spans(${trace_id:sqlstring})",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "The size of the spans, an estimate from the text of their attributes, name and status."
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Spans",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT count(*) AS spans FROM trace_spans(${trace_id:sqlstring})",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Duration",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT coalesce((max(start_ns + duration_ms * 1e6) - min(start_ns)) / 1e6, 0) AS duration_ms FROM trace_spans(${trace_id:sqlstring})",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "From the first span's start to the last span's end."
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Root spans",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT count(*) FILTER (WHERE parent_span_id IS NULL) AS root_spans FROM trace_spans(${trace_id:sqlstring})",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Spans with no parent. A trace has one root at most. 0 means the root isn't in the capture, for example because a processor dropped it."
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Spans with a missing parent",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 15,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT count(*) FILTER (WHERE parent_missing) AS missing_parent_spans FROM trace_spans(${trace_id:sqlstring})",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Spans that have a parent span ID, but whose parent isn't in the capture: it was dropped by a processor, sent somewhere else, or lost. They are still part of this trace, because every span has its trace ID."
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Services",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT count(DISTINCT service_name) AS services FROM trace_spans(${trace_id:sqlstring})",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "heatmap",
+      "title": "Spans started by each service over the trace",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT * RENAME (ms_since_start AS \"Since the trace began\") FROM (\n  PIVOT (FROM trace_timeline(${trace_id:sqlstring}))\n  ON service_name USING sum(spans)::BIGINT\n  GROUP BY ms_since_start ORDER BY ms_since_start\n)",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "calculate": false,
+        "rowsFrame": {
+          "layout": "unknown"
+        },
+        "yAxis": {
+          "axisPlacement": "left",
+          "reverse": true,
+          "axisLabel": "Service"
+        },
+        "color": {
+          "mode": "scheme",
+          "scheme": "Oranges",
+          "scale": "exponential",
+          "exponent": 0.4,
+          "steps": 64,
+          "reverse": false
+        },
+        "cellGap": 1,
+        "cellValues": {
+          "unit": "suffix: spans"
+        },
+        "filterValues": {
+          "le": 1e-09
+        },
+        "tooltip": {
+          "mode": "single",
+          "yHistogram": false,
+          "showColorScale": false
+        },
+        "legend": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Since the trace began"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          }
+        ]
+      },
+      "description": "Across: the time since the trace's first span started, in milliseconds. Down: the service. Color: how many of the service's spans started in that step. The trace is split into about 150 steps, each at least 1 ms wide."
+    },
+    {
+      "id": 9,
+      "type": "flamegraph",
+      "title": "Span tree by bytes",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT * FROM trace_flame(${trace_id:sqlstring}, 'bytes')",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showFlameGraphOnly": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes"
+        },
+        "overrides": []
+      },
+      "description": "Each frame is '<service>: <span name>', and its children are its child spans. A frame's width is the size of those spans and everything under them. Look for one branch that takes most of the width: that is where the volume comes from. Spans whose parent isn't in the capture hang under '<missing parent>'."
+    },
+    {
+      "id": 10,
+      "type": "flamegraph",
+      "title": "Span tree by span count",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 24,
+        "h": 17
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT * FROM trace_flame(${trace_id:sqlstring}, 'spans')",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showFlameGraphOnly": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "description": "The same tree, sized by the number of spans. Shows the fan-out. Look for a wide frame near the root: a loop that creates a span for every item."
+    },
+    {
+      "id": 11,
+      "type": "flamegraph",
+      "title": "Bytes by attribute",
+      "datasource": {
+        "type": "motherduck-duckdb-datasource",
+        "uid": "capture"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 46,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "motherduck-duckdb-datasource",
+            "uid": "capture"
+          },
+          "rawSql": "SELECT * FROM attribute_flame(${trace_id:sqlstring})",
+          "format": 1,
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "options": {
+        "showFlameGraphOnly": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes"
+        },
+        "overrides": []
+      },
+      "description": "Service, then span name, then 'span attributes', then the attribute key. Widths are the sizes of the attribute values. 'other' is the rest of the spans: keys, IDs, timestamps and names. Look for one key that is much wider than the rest, such as a whole payload or a long query text."
+    }
+  ]
+}

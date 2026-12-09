@@ -90,6 +90,14 @@ func (ctx *TestContext) cleanup(t *testing.T) {
 	if t.Failed() {
 		collectFailureDiagnostics(ctx)
 	}
+	if ReuseCluster() {
+		names := make([]string, 0, len(ctx.dependencies))
+		for _, dep := range ctx.dependencies {
+			names = append(names, dep.Name())
+		}
+		util.Logf("--reuse-cluster: keeping what %s installed (%s) instead of cleaning it up", t.Name(), strings.Join(names, ", "))
+		return
+	}
 	for i := len(ctx.dependencies) - 1; i >= 0; i-- {
 		dep := ctx.dependencies[i]
 		_ = util.Step("cleanup dep "+dep.Name(), func() error {

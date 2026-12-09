@@ -1,0 +1,10 @@
+# Test rendering of a capture session whose data is on a volume of its own.
+capture:
+  security:
+    existingSecret: capture-auth
+  enabled: true
+  ingestBuffer:
+    size: 5Gi
+    persistence:
+      enabled: true
+      storageClass: standard

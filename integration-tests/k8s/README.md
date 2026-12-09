@@ -86,3 +86,39 @@ make integration-test-k8s RUN_ARGS='--skip-image-builds'
 # does. Use the regular image instead.
 make integration-test-k8s RUN_ARGS='--distroless=false'
 ```
+
+## Using the tests as a local environment
+
+With `--reuse-cluster`, the runner keeps the kind cluster after the run, and the
+harness keeps what the tests installed in it: namespaces, Helm releases, and
+workloads. A test that passes leaves a working environment you can explore.
+
+```sh
+make integration-test-k8s RUN_ARGS="--package ./integration-tests/k8s/tests/helm-capture --skip-image-builds --reuse-cluster"
+export KUBECONFIG=$PWD/integration-tests/k8s/.kube/kubeconfig
+```
+
+Keep in mind:
+
+- Nothing is cleaned up for you. Remove a test's namespace with
+  `kubectl delete namespace <name>`, or everything with
+  `kind delete cluster --name alloy-k8s-integration`.
+- A later run can find what an earlier one left, and fail with `AlreadyExists`.
+  The tests install with `apply` and `helm upgrade --install` where they can,
+  but only some tests are known to run twice.
+- A test that has a step to remove what it built can check
+  `harness.ReuseCluster()`, and skip that step, as `helm-capture` does.
+
+### A long recording for `helm-capture`
+
+The test sends a steady baseline from three services with telemetrygen, and runs a few
+small hard cases (traces that fail, a trace of 2000 spans). To fill a capture session with
+a longer recording for a demo, with phases (errors, long traces, heavy traces, floods, one
+huge trace), set `CAPTURE_SOAK` to its length and raise the test timeout:
+
+```sh
+CAPTURE_SOAK=25m make integration-test-k8s RUN_ARGS="--package ./integration-tests/k8s/tests/helm-capture --skip-image-builds --reuse-cluster --test-timeout 45m"
+```
+
+The test logs each phase with its time. The session stays afterwards, so you can open
+its dashboard with `kubectl --namespace test-helm-capture port-forward svc/alloy-test-helm-capture-capture 3000:3000 8000:8000`.
