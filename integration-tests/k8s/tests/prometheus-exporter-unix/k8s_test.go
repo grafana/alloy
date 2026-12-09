@@ -182,5 +182,5 @@ func TestPrometheusExporterUnix(t *testing.T) {
 		Dependencies: []harness.Dependency{ns, mimir, alloy},
 	})
 
-	mimir.QueryMetrics(t, testName, slices.Concat(nodeMetrics, textfileMetrics))
+	mimir.AssertMetricNames(t, testName, slices.Concat(nodeMetrics, textfileMetrics))
 }
