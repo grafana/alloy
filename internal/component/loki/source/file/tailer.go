@@ -95,45 +95,9 @@ func (t *tailer) Run(ctx, stop context.Context) {
 }
 
 func (t *tailer) initRun() (int64, error) {
-	startFromEnd := t.tailFromEnd
-	pos, err := t.positions.Get(t.key.Path, t.key.Labels)
+	pos, startFromEnd, err := t.startPosition()
 	if err != nil {
-		switch t.onPositionsFileError {
-		case OnPositionsFileErrorSkip:
-			return 0, fmt.Errorf("failed to get file position: %w", err)
-		case OnPositionsFileErrorRestartEnd:
-			startFromEnd = true
-			t.logger.Info("reset position to end of file after position error")
-		default:
-			t.logger.Debug("unrecognized `on_positions_file_error` option, defaulting to `restart_from_beginning`", "option", t.onPositionsFileError)
-			fallthrough
-		case OnPositionsFileErrorRestartBeginning:
-			pos = 0
-			t.logger.Info("reset position to start of file after positions error")
-		}
-	}
-
-	// If we translated legacy positions we should try to get position offset without labels
-	// when no other position was matched.
-	if pos == 0 && t.legacyPositionUsed {
-		pos, err = t.positions.Get(t.key.Path, "{}")
-		if err != nil {
-			return 0, fmt.Errorf("failed to get file position with empty labels: %w", err)
-		}
-	}
-
-	fi, err := os.Stat(t.key.Path)
-	if err != nil {
-		return 0, fmt.Errorf("failed to tail file: %w", err)
-	}
-
-	// NOTE: The code assumes that if a position is available and that the file is smaller than the position, then
-	// the tail should start from the position. This may not be always desired in situation where the file was rotated
-	// with a file that has the same name but different content and a bigger size that the previous one. This problem would
-	// mostly show up on Windows because on Unix systems, the readlines function is not exited on file rotation.
-	// If this ever becomes a problem, we may want to consider saving and comparing file creation timestamps.
-	if fi.Size() < pos {
-		t.positions.Remove(t.key.Path, t.key.Labels)
+		return 0, err
 	}
 
 	file, err := tail.NewFile(t.logger, &tail.Config{
@@ -144,14 +108,45 @@ func (t *tailer) initRun() (int64, error) {
 		Compression:   t.decompression.GetFormat(),
 		WatcherConfig: t.watcherConfig,
 	})
-
 	if err != nil {
-		return pos, fmt.Errorf("failed to tail the file: %w", err)
+		return 0, fmt.Errorf("failed to tail the file: %w", err)
 	}
 
 	t.file = file
-
 	return pos, nil
+}
+
+// startPosition returns the stored offset to start reading at and whether to start
+// at the end of the file when there is none.
+func (t *tailer) startPosition() (int64, bool, error) {
+	var (
+		startFromEnd = t.tailFromEnd
+		pos, err     = t.positions.Get(t.key.Path, t.key.Labels)
+	)
+
+	if err != nil {
+		switch t.onPositionsFileError {
+		case OnPositionsFileErrorSkip:
+			return 0, false, fmt.Errorf("failed to get file position: %w", err)
+		case OnPositionsFileErrorRestartEnd:
+			startFromEnd = true
+			t.logger.Info("reset position to end of file after position error")
+		default:
+			pos = 0
+			t.logger.Info("reset position to start of file after positions error")
+		}
+	}
+
+	// If we translated legacy positions we should try to get position offset without labels
+	// when no other position was matched.
+	if pos == 0 && t.legacyPositionUsed {
+		pos, err = t.positions.Get(t.key.Path, "{}")
+		if err != nil {
+			return 0, false, fmt.Errorf("failed to get file position with empty labels: %w", err)
+		}
+	}
+
+	return pos, startFromEnd, nil
 }
 
 // tail forwards lines from the file to the batcher. It returns when ctx or stop
