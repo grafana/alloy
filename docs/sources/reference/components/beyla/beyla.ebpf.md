@@ -1839,7 +1839,7 @@ Replace the following:
 
 [Grafana Beyla]: https://github.com/grafana/beyla
 [eBPF website]: https://ebpf.io/
-[in-memory traffic]: ../../../../get-started/component_controller/#in-memory-traffic
+[in-memory traffic]: ../../../../get-started/components/component-controller/#in-memory-traffic
 [run command]: ../../../cli/run/
 [scrape]: ../../prometheus/prometheus.scrape/
 [Distributed traces with Beyla]: /docs/beyla/latest/distributed-traces/

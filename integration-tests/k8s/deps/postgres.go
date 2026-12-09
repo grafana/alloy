@@ -37,20 +37,17 @@ func (m *Postgres) Install(_ *harness.TestContext) error {
 	if m.opts.Namespace == "" {
 		return fmt.Errorf("postgres namespace is required")
 	}
-	// Marked before applying so a partially applied manifest is still cleaned up.
 	m.installed = true
 
 	if err := util.Step("apply postgres manifest", func() error {
 		return harness.ApplyManifest(m.opts.Namespace, postgresManifest)
 	}); err != nil {
-		m.Cleanup()
 		return err
 	}
 
 	if err := util.Step("wait for postgres pod ready", func() error {
 		return harness.WaitForReady(m.opts.Namespace, postgresSelector)
 	}); err != nil {
-		m.Cleanup()
 		return err
 	}
 

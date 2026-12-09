@@ -3,8 +3,10 @@ package collector
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -335,7 +337,7 @@ func (c *SchemaDetails) Start(ctx context.Context) error {
 		defer ticker.Stop()
 
 		for {
-			if err := c.extractSchema(c.ctx); err != nil {
+			if err := c.extractSchema(c.ctx); err != nil && c.ctx.Err() == nil {
 				c.logger.Error("collector error", "err", err)
 			}
 
@@ -377,42 +379,46 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 
 	now := c.now()
 	discovered := make(map[string]struct{}, len(databases))
+	for _, db := range databases {
+		discovered[db.name] = struct{}{}
+	}
 
 	if len(databases) == 0 {
 		c.logger.Info("no databases detected")
-	} else {
-		// Pin one connection for the whole cycle as USE mutates session state
-		var conn *sql.Conn
-		err := withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
-			var err error
-			conn, err = c.dbConnection.Conn(queryCtx)
-			return err
-		})
-		if err != nil {
-			return fmt.Errorf("failed to acquire database connection: %w", err)
-		}
-		defer conn.Close()
+	}
 
-		for _, db := range databases {
-			discovered[db.name] = struct{}{}
-			err := withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
-				_, err := conn.ExecContext(queryCtx, fmt.Sprintf(useDatabaseTemplate, db.quoted))
-				return err
-			})
-			if err != nil {
-				c.logger.Error("failed to switch database context, skipping", "database", db.name, "err", err)
-				continue
+	var cycleErr error
+	for _, db := range databases {
+		conn, err := c.openDatabaseConn(ctx, db)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
 			}
-			if err := c.extractSchemaForDatabase(ctx, conn, db.name, now); err != nil {
-				c.logger.Error("failed to extract schema for database", "database", db.name, "err", err)
-				continue
+			if errors.Is(err, errDatabaseUnreachable) {
+				cycleErr = fmt.Errorf("failed to open connection for database %q: %w", db.name, err)
+				break
 			}
+			c.logger.Error("failed to switch database context, skipping", "database", db.name, "err", err)
+			continue
+		}
+
+		schema, err := c.collectDatabaseSchema(ctx, conn, db.name, now)
+		conn.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if err != nil {
+			c.logger.Error("failed to extract schema for database", "database", db.name, "err", err)
+		}
+
+		if err := c.emitDatabaseSchema(ctx, db.name, schema, now); err != nil {
+			return err
 		}
 	}
 
 	// Drop throttle entries only for databases that discovery no longer
 	// returns (dropped, access revoked, newly excluded). Per-table cleanup
-	// within a still-present database is handled by extractSchemaForDatabase
+	// within a still-present database is handled by emitDatabaseSchema
 	// and is gated on a clean scan so a transient failure does not evict
 	// state that would defeat EmitInterval on the next successful cycle.
 	for db := range c.lastEmittedAt {
@@ -422,7 +428,71 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 	}
 	c.tableRegistry.PruneDatabases(discovered)
 
-	return nil
+	return cycleErr
+}
+
+// isConnectionLost reports whether conn can no longer be used after err.
+func isConnectionLost(conn *sql.Conn, err error) bool {
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) {
+		return true
+	}
+
+	// go-mssqldb can mark the session invalid while returning the original
+	// error. Check that state without issuing another query.
+	rawErr := conn.Raw(func(raw any) error {
+		if validator, ok := raw.(driver.Validator); ok && !validator.IsValid() {
+			return driver.ErrBadConn
+		}
+		return nil
+	})
+	return errors.Is(rawErr, driver.ErrBadConn) || errors.Is(rawErr, sql.ErrConnDone)
+}
+
+// errDatabaseUnreachable marks a failure to obtain a usable connection to the
+// server. Every remaining database in the cycle would fail the same way, so
+// the cycle stops instead of logging one error per database.
+var errDatabaseUnreachable = errors.New("no usable database connection")
+
+// openDatabaseConn returns a connection whose session is switched to db, which
+// the caller must close. A connection serves a single database: USE mutates
+// session state, and a connection lost while reading one database must not
+// prevent the remaining databases from being collected.
+//
+// A lost connection on USE is retried once on another connection, as the
+// pool may hand out an idle connection that the server has already closed.
+// If the retry also draws a closed connection, for example when a server
+// restart left several idle connections behind, the cycle stops. Each lost
+// connection is discarded from the pool when closed, so the next cycle
+// recovers.
+func (c *SchemaDetails) openDatabaseConn(ctx context.Context, db databaseName) (*sql.Conn, error) {
+	var lostErr error
+	for range 2 {
+		var conn *sql.Conn
+		err := withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
+			var err error
+			conn, err = c.dbConnection.Conn(queryCtx)
+			return err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%w: failed to acquire database connection: %w", errDatabaseUnreachable, err)
+		}
+
+		err = withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
+			_, err := conn.ExecContext(queryCtx, fmt.Sprintf(useDatabaseTemplate, db.quoted))
+			return err
+		})
+		if err == nil {
+			return conn, nil
+		}
+
+		lost := isConnectionLost(conn, err)
+		conn.Close()
+		if !lost {
+			return nil, err
+		}
+		lostErr = err
+	}
+	return nil, fmt.Errorf("%w: connection lost while switching database context: %w", errDatabaseUnreachable, lostErr)
 }
 
 func (c *SchemaDetails) listDatabases(ctx context.Context) ([]databaseName, error) {
@@ -461,68 +531,43 @@ func listDatabases(ctx context.Context, db *sql.DB, queryTimeout time.Duration, 
 	return databases, nil
 }
 
-// extractSchemaForDatabase runs the tables discovery + per-schema bulk
-// metadata queries scoped to the caller's current database context.
-// This function is responsible for pruning stale throttle entries for
-// dbName, but only when the tables scan completed cleanly: a mid-iteration
-// scan failure yields a partial view and pruning is skipped so we never
-// evict entries for tables we simply did not observe this cycle.
-func (c *SchemaDetails) extractSchemaForDatabase(ctx context.Context, conn *sql.Conn, dbName string, now time.Time) error {
-	query := fmt.Sprintf(selectTablesTemplate, buildSchemaFilterClause(c.excludeSchemas, c.includeSchemas, "table_schema"))
-	tables := []*tableInfo{}
-	// scanComplete tracks whether we iterated the tables result set without
-	// bailing out early. If false we have a partial view and must skip the
-	// per-database throttle prune to avoid evicting entries for tables we
-	// did not get to scan this round.
-	scanComplete := true
+// databaseSchema is what one cycle read from a database, held in memory until
+// the database's connection is released and it can be sent to Loki.
+type databaseSchema struct {
+	// tables lists the tables read from information_schema.tables, in query
+	// order. Tables whose metadata was fetched this cycle carry b64TableSpec.
+	tables []*tableInfo
+	// tablesListed is false when the tables scan stopped early. A partial
+	// list is not written to the registry and must not prune throttle state,
+	// as that would evict tables that were simply not observed this cycle.
+	tablesListed bool
+	// tablesWithSpecs holds the tables that carry b64TableSpec, grouped by
+	// schema in the order their metadata was fetched.
+	tablesWithSpecs []*tableInfo
+}
 
-	err := withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
-		rs, err := conn.QueryContext(queryCtx, query)
-		if err != nil {
-			return fmt.Errorf("failed to query tables: %w", err)
-		}
-		defer rs.Close()
-
-		for rs.Next() {
-			var database, schema, tableName, tableType string
-			if err := rs.Scan(&database, &schema, &tableName, &tableType); err != nil {
-				c.logger.Error("failed to scan tables", "database", dbName, "err", err)
-				scanComplete = false
-				break
-			}
-			tables = append(tables, &tableInfo{
-				database:  database,
-				schema:    schema,
-				tableName: tableName,
-				tableType: tableType,
-			})
-
-			c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
-				logging.LevelInfo,
-				database_observability.OP_TABLE_DETECTION,
-				fmt.Sprintf(`database=%q schema=%q table=%q`, database, schema, tableName),
-			)
-		}
-
-		if err := rs.Err(); err != nil {
-			return fmt.Errorf("failed to iterate over tables result set: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-
-	if scanComplete {
+// collectDatabaseSchema runs the tables discovery and per-schema bulk
+// metadata queries in the current database of conn. A complete tables list
+// is recorded in the registry before the metadata queries run, but nothing
+// is sent to Loki, so a slow pipeline cannot keep a result set open or eat
+// into a statement's query timeout.
+//
+// When the connection is lost or ctx is cancelled, it returns what was read
+// so far along with the error, and the remaining schemas are left for the
+// next cycle.
+func (c *SchemaDetails) collectDatabaseSchema(ctx context.Context, conn *sql.Conn, dbName string, now time.Time) (databaseSchema, error) {
+	tables, tablesListed, err := c.listTables(ctx, conn, dbName)
+	result := databaseSchema{tables: tables, tablesListed: tablesListed}
+	if tablesListed {
 		c.tableRegistry.SetTablesForDatabase(dbName, tables)
+	}
+	if err != nil {
+		return result, err
 	}
 
 	if len(tables) == 0 {
 		c.logger.Info("no tables detected from information_schema.tables", "database", dbName)
-		if scanComplete {
-			c.pruneDatabaseThrottle(dbName, nil)
-		}
-		return nil
+		return result, nil
 	}
 
 	// Compute the due set: tables that have never emitted OP_CREATE_STATEMENT
@@ -542,13 +587,6 @@ func (c *SchemaDetails) extractSchemaForDatabase(ctx context.Context, conn *sql.
 		dueBySchema[t.schema] = append(dueBySchema[t.schema], t)
 	}
 
-	if len(dueSchemas) == 0 {
-		if scanComplete {
-			c.pruneDatabaseThrottle(dbName, tables)
-		}
-		return nil
-	}
-
 	for _, schema := range dueSchemas {
 		dueTables := dueBySchema[schema]
 		tableNames := make([]string, 0, len(dueTables))
@@ -558,6 +596,9 @@ func (c *SchemaDetails) extractSchemaForDatabase(ctx context.Context, conn *sql.
 
 		specs, err := c.fetchSchemaSpecs(ctx, conn, schema, tableNames)
 		if err != nil {
+			if ctx.Err() != nil || isConnectionLost(conn, err) {
+				return result, fmt.Errorf("failed to fetch schema specs for schema %q: %w", schema, err)
+			}
 			c.logger.Error("failed to fetch schema specs", "database", dbName, "schema", schema, "err", err)
 			continue
 		}
@@ -576,27 +617,109 @@ func (c *SchemaDetails) extractSchemaForDatabase(ctx context.Context, conn *sql.
 				continue
 			}
 			table.b64TableSpec = b64Spec
-
-			c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
-				logging.LevelInfo,
-				database_observability.OP_CREATE_STATEMENT,
-				fmt.Sprintf(
-					`database=%q schema=%q table=%q table_spec=%q`,
-					table.database, table.schema, table.tableName, table.b64TableSpec,
-				),
-			)
-			if c.lastEmittedAt[dbName] == nil {
-				c.lastEmittedAt[dbName] = map[string]time.Time{}
-			}
-			c.lastEmittedAt[dbName][schemaTableKey(table.schema, table.tableName)] = now
+			result.tablesWithSpecs = append(result.tablesWithSpecs, table)
 		}
 	}
 
-	if scanComplete {
-		c.pruneDatabaseThrottle(dbName, tables)
+	return result, nil
+}
+
+// listTables reads the tables of the current database of conn. The returned
+// bool is false when a row could not be scanned, so the list is partial.
+func (c *SchemaDetails) listTables(ctx context.Context, conn *sql.Conn, dbName string) ([]*tableInfo, bool, error) {
+	query := fmt.Sprintf(selectTablesTemplate, buildSchemaFilterClause(c.excludeSchemas, c.includeSchemas, "table_schema"))
+	tables := []*tableInfo{}
+	complete := true
+
+	err := withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
+		rs, err := conn.QueryContext(queryCtx, query)
+		if err != nil {
+			return fmt.Errorf("failed to query tables: %w", err)
+		}
+		defer rs.Close()
+
+		for rs.Next() {
+			var database, schema, tableName, tableType string
+			if err := rs.Scan(&database, &schema, &tableName, &tableType); err != nil {
+				c.logger.Error("failed to scan tables", "database", dbName, "err", err)
+				complete = false
+				break
+			}
+			tables = append(tables, &tableInfo{
+				database:  database,
+				schema:    schema,
+				tableName: tableName,
+				tableType: tableType,
+			})
+		}
+
+		if err := rs.Err(); err != nil {
+			return fmt.Errorf("failed to iterate over tables result set: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return tables, false, err
+	}
+	return tables, complete, nil
+}
+
+// emitDatabaseSchema sends what collectDatabaseSchema read to Loki and records
+// the sent tables in the throttle state. It must run after the database's
+// connection is released. It returns an error only when ctx is cancelled,
+// and stops sending once it is.
+//
+// Stale throttle entries for dbName are pruned only when the tables scan
+// completed cleanly: a partial view would evict entries for tables that
+// were simply not observed this cycle.
+func (c *SchemaDetails) emitDatabaseSchema(ctx context.Context, dbName string, schema databaseSchema, now time.Time) error {
+	for _, table := range schema.tables {
+		if err := c.sendEntry(ctx, database_observability.BuildLokiEntry(
+			logging.LevelInfo,
+			database_observability.OP_TABLE_DETECTION,
+			fmt.Sprintf(`database=%q schema=%q table=%q`, table.database, table.schema, table.tableName),
+		)); err != nil {
+			return err
+		}
 	}
 
+	for _, table := range schema.tablesWithSpecs {
+		if err := c.sendEntry(ctx, database_observability.BuildLokiEntry(
+			logging.LevelInfo,
+			database_observability.OP_CREATE_STATEMENT,
+			fmt.Sprintf(
+				`database=%q schema=%q table=%q table_spec=%q`,
+				table.database, table.schema, table.tableName, table.b64TableSpec,
+			),
+		)); err != nil {
+			return err
+		}
+		if c.lastEmittedAt[dbName] == nil {
+			c.lastEmittedAt[dbName] = map[string]time.Time{}
+		}
+		c.lastEmittedAt[dbName][schemaTableKey(table.schema, table.tableName)] = now
+	}
+
+	if schema.tablesListed {
+		c.pruneDatabaseThrottle(dbName, schema.tables)
+	}
 	return nil
+}
+
+// sendEntry forwards entry to Loki, giving up when ctx is cancelled so that a
+// stalled pipeline cannot block the collector from stopping. The upfront
+// check matters because select picks randomly when the pipeline is also
+// ready, which would let entries through after cancellation.
+func (c *SchemaDetails) sendEntry(ctx context.Context, entry loki.Entry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case c.entryHandler.Chan() <- entry:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // pruneDatabaseThrottle removes entries in c.lastEmittedAt[dbName] whose
@@ -634,8 +757,8 @@ func encodeTableSpec(spec *tableSpec) (string, error) {
 // fetchSchemaSpecs runs three queries scoped to (schema, tableNames) to fetch
 // columns, indexes and foreign keys for the given tables in bulk and groups
 // the rows by table name. The returned map is keyed by table name; tables
-// with no rows in any of the three result sets are absent. conn must be the
-// pinned connection whose current database contains the target schema.
+// with no rows in any of the three result sets are absent. conn must be a
+// connection whose current database contains the target schema.
 func (c *SchemaDetails) fetchSchemaSpecs(ctx context.Context, conn *sql.Conn, schema string, tableNames []string) (map[string]*tableSpec, error) {
 	specs := map[string]*tableSpec{}
 	if len(tableNames) == 0 {
@@ -654,8 +777,7 @@ func (c *SchemaDetails) fetchSchemaSpecs(ctx context.Context, conn *sql.Conn, sc
 	err := withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
 		colRS, err := conn.QueryContext(queryCtx, fmt.Sprintf(selectColumnsTemplate, database_observability.BuildExclusionClause(tableNames)), schema)
 		if err != nil {
-			c.logger.Error("failed to query schema columns", "schema", schema, "err", err)
-			return err
+			return fmt.Errorf("failed to query schema columns: %w", err)
 		}
 		defer colRS.Close()
 
@@ -664,8 +786,7 @@ func (c *SchemaDetails) fetchSchemaSpecs(ctx context.Context, conn *sql.Conn, sc
 			var isNullable, isIdentity, isPrimaryKey bool
 			var defaultValue sql.NullString
 			if err := colRS.Scan(&tableName, &columnName, &columnType, &isNullable, &isIdentity, &defaultValue, &isPrimaryKey); err != nil {
-				c.logger.Error("failed to scan schema columns", "schema", schema, "err", err)
-				return err
+				return fmt.Errorf("failed to scan schema columns: %w", err)
 			}
 
 			defaultVal := ""
@@ -685,8 +806,7 @@ func (c *SchemaDetails) fetchSchemaSpecs(ctx context.Context, conn *sql.Conn, sc
 		}
 
 		if err := colRS.Err(); err != nil {
-			c.logger.Error("failed to iterate over schema columns result set", "schema", schema, "err", err)
-			return err
+			return fmt.Errorf("failed to iterate over schema columns result set: %w", err)
 		}
 		return nil
 	})
@@ -701,8 +821,7 @@ func (c *SchemaDetails) fetchSchemaSpecs(ctx context.Context, conn *sql.Conn, sc
 	err = withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
 		idxRS, err := conn.QueryContext(queryCtx, fmt.Sprintf(selectIndexesTemplate, database_observability.BuildExclusionClause(tableNames)), schema)
 		if err != nil {
-			c.logger.Error("failed to query schema indexes", "schema", schema, "err", err)
-			return err
+			return fmt.Errorf("failed to query schema indexes: %w", err)
 		}
 		defer idxRS.Close()
 
@@ -711,8 +830,7 @@ func (c *SchemaDetails) fetchSchemaSpecs(ctx context.Context, conn *sql.Conn, sc
 			var seqInIndex int
 			var isUnique, isNullable bool
 			if err := idxRS.Scan(&tableName, &indexName, &seqInIndex, &columnName, &indexType, &isUnique, &isNullable); err != nil {
-				c.logger.Error("failed to scan schema indexes", "schema", schema, "err", err)
-				return err
+				return fmt.Errorf("failed to scan schema indexes: %w", err)
 			}
 
 			spec := specOf(tableName)
@@ -743,8 +861,7 @@ func (c *SchemaDetails) fetchSchemaSpecs(ctx context.Context, conn *sql.Conn, sc
 		}
 
 		if err := idxRS.Err(); err != nil {
-			c.logger.Error("failed to iterate over schema indexes result set", "schema", schema, "err", err)
-			return err
+			return fmt.Errorf("failed to iterate over schema indexes result set: %w", err)
 		}
 		return nil
 	})
@@ -755,16 +872,14 @@ func (c *SchemaDetails) fetchSchemaSpecs(ctx context.Context, conn *sql.Conn, sc
 	err = withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
 		fkRS, err := conn.QueryContext(queryCtx, fmt.Sprintf(selectForeignKeysTemplate, database_observability.BuildExclusionClause(tableNames)), schema)
 		if err != nil {
-			c.logger.Error("failed to query schema foreign keys", "schema", schema, "err", err)
-			return err
+			return fmt.Errorf("failed to query schema foreign keys: %w", err)
 		}
 		defer fkRS.Close()
 
 		for fkRS.Next() {
 			var tableName, constraintName, columnName, referencedTableName, referencedColumnName string
 			if err := fkRS.Scan(&tableName, &constraintName, &columnName, &referencedTableName, &referencedColumnName); err != nil {
-				c.logger.Error("failed to scan schema foreign keys", "schema", schema, "err", err)
-				return err
+				return fmt.Errorf("failed to scan schema foreign keys: %w", err)
 			}
 
 			spec := specOf(tableName)
@@ -777,8 +892,7 @@ func (c *SchemaDetails) fetchSchemaSpecs(ctx context.Context, conn *sql.Conn, sc
 		}
 
 		if err := fkRS.Err(); err != nil {
-			c.logger.Error("failed to iterate over schema foreign keys result set", "schema", schema, "err", err)
-			return err
+			return fmt.Errorf("failed to iterate over schema foreign keys result set: %w", err)
 		}
 		return nil
 	})

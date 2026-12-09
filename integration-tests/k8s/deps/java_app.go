@@ -12,9 +12,7 @@ import (
 var javaAppManifest string
 
 const (
-	javaAppImage       = "eclipse-temurin:21.0.8_9-jdk-noble"
-	javaAppClientImage = "busybox:1.36"
-	javaAppSelector    = "component=java-app"
+	javaAppSelector = "component=java-app"
 )
 
 // JavaApp installs a JVM serving HTTP on port 8080 as the "java-app" Service,
@@ -38,17 +36,15 @@ func (j *JavaApp) Install(_ *harness.TestContext) error {
 	if j.opts.Namespace == "" {
 		return fmt.Errorf("java-app namespace is required")
 	}
-	for _, image := range []string{javaAppImage, javaAppClientImage} {
-		if err := ensureKindImage(image); err != nil {
-			return err
-		}
+	if err := ensureKindImages(javaAppManifest); err != nil {
+		return err
 	}
+	j.installed = true
 	if err := util.Step("apply java-app manifest", func() error {
 		return harness.ApplyManifest(j.opts.Namespace, javaAppManifest)
 	}); err != nil {
 		return err
 	}
-	j.installed = true
 	return util.Step("wait for java-app pods ready", func() error {
 		return harness.WaitForReady(j.opts.Namespace, javaAppSelector)
 	})

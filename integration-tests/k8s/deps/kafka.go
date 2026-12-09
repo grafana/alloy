@@ -24,8 +24,6 @@ const (
 	// kafkaBootstrap is used by the Kafka CLI tools inside the broker pod.
 	kafkaBootstrap = "localhost:9092"
 
-	kafkaImage = "apache/kafka:4.1.0"
-
 	kafkaLeaderTimeout      = time.Minute
 	kafkaLeaderPollInterval = time.Second
 )
@@ -59,23 +57,16 @@ func NewKafka(opts KafkaOptions) *Kafka {
 
 func (k *Kafka) Name() string { return "kafka" }
 
-func (k *Kafka) Install(_ *harness.TestContext) (err error) {
+func (k *Kafka) Install(_ *harness.TestContext) error {
 	if k.opts.Namespace == "" {
 		return errors.New("kafka namespace is required")
 	}
 
-	if err := ensureKindImage(kafkaImage); err != nil {
+	if err := ensureKindImages(kafkaManifest); err != nil {
 		return fmt.Errorf("failed to load kafka image: %w", err)
 	}
 
-	// The harness only registers a dependency after a successful Install, so
-	// remove anything applied (even partially) if a later step fails.
 	k.installed = true
-	defer func() {
-		if err != nil {
-			k.Cleanup()
-		}
-	}()
 
 	if err := util.Step("apply kafka manifest", func() error {
 		return harness.ApplyManifest(k.opts.Namespace, kafkaManifest)

@@ -34,7 +34,7 @@ You can use the following arguments with `database_observability.postgres`:
 | `targets`            | `list(map(string))`  | List of external targets to scrape for Prometheus metrics.  |         | no       |
 | `disable_collectors` | `list(string)`       | A list of collectors to disable from the default set.       |         | no       |
 | `enable_collectors`  | `list(string)`       | A list of collectors to enable on top of the default set.   |         | no       |
-| `exclude_databases`  | `list(string)`       | A list of databases to exclude from monitoring on top of the default exclusions. | `["alloydbadmin", "alloydbmetadata", "azure_maintenance", "azure_sys", "cloudsqladmin", "rdsadmin"]` | no       |
+| `exclude_databases`  | `list(string)`       | A list of databases to exclude from monitoring on top of the default exclusions. | `["alloydbadmin", "alloydbmetadata", "azure_maintenance", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1"]` | no       |
 | `include_databases`  | `list(string)`       | A list of databases to monitor. When empty, all non-excluded databases are monitored. Items in `include_databases` override the default exclusions, but cannot overlap with `exclude_databases` or `azure_maintenance`. | `[]` | no       |
 | `exclude_users`      | `list(string)`       | A list of users to exclude from monitoring on top of the default exclusions.     | `["azuresu", "cloudsqladmin", "db-o11y", "rdsadmin"]` | no       |
 | `include_users`      | `list(string)`       | A list of users to monitor. When empty, all non-excluded users are monitored. Items in `include_users` override the default exclusions, but cannot overlap with `exclude_users`. `exclude_current_user` still takes precedence. | `[]` | no       |
@@ -309,7 +309,15 @@ Setting `enabled_collectors` replaces the default set instead of adding to it, s
 The embedded exporter inherits the top-level `exclude_databases` list in both `autodiscovery > database_denylist` and `stat_statements > exclude_databases`, inherits `include_databases` in `autodiscovery > database_allowlist`, and inherits the effective top-level `exclude_users` list in `stat_statements > exclude_users`.
 Setting these nested filter lists in `prometheus_exporter` is discouraged because it can cause the embedded exporter and the component's collectors to monitor different databases or users.
 Configure the top-level `exclude_databases`, `include_databases`, and `exclude_users` arguments instead.
-The embedded `stat_statements` collector doesn't support `include_databases` or `include_users`, so those filters apply to `database_observability.postgres` collectors (and `autodiscovery` for `include_databases`) only.
+
+The embedded `stat_statements` collector also applies the top-level `include_databases` and `include_users` lists.
+A database or user in both an include list and the matching nested `stat_statements` exclude list is excluded, and `exclude_current_user` takes precedence over `include_users`.
+
+If you add `stat_database` or `locks` to `enabled_collectors`, those collectors apply the top-level `exclude_databases` and `include_databases` lists, the same lists the component's own collectors use.
+They don't apply the nested `autodiscovery` lists.
+
+The embedded `database` collector skips every database in `autodiscovery > database_denylist`, which includes the default exclusions, so it doesn't report `pg_database_size_bytes` or `pg_database_connection_limit` for them.
+This includes the `template0` and `template1` template databases.
 
 Refer to [`prometheus.exporter.postgres`](../../prometheus/prometheus.exporter.postgres/) docs for the full list of supported arguments and sub-blocks.
 
