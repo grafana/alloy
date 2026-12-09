@@ -22,18 +22,6 @@ prometheus.scrape "kafka" {
   scrape_timeout  = "500ms"
 }
 
-prometheus.remote_write.mimir.receiver]
-  scrape_interval = "1s"
-  scrape_timeout  = "500ms"
-}
-
-prometheus.scrape "filtered" {
-  targets         = prometheus.exporter.kafka.filtered.targets
-  forward_to      = [prometheus.remote_write.mimir.receiver]
-  scrape_interval = "1s"
-  scrape_timeout  = "500ms"
-}
-
 prometheus.remote_write "mimir" {
   endpoint {
     url = "http://mimir:9009/api/v1/push"

@@ -101,8 +101,9 @@ func TestPrometheusExporterKafka(t *testing.T) {
 	}
 
 	// kafka_cluster_name = "exporter=filtered" becomes a constant label on
-	// broker, topic and group metric, and topics_exclude_regex drops the ignored topic. The
-	// topic exists (kafka creates it), so its absence is the filter's doing.
+	// broker, topic and group metrics, and topics_exclude_regex drops the
+	// ignored topic. The topic exists on the broker, so its absence is the
+	// filter's doing.
 	mimir.QueryMetricsWithLabelMatch(t, testName, []string{
 		"kafka_brokers",
 		"kafka_broker_info",
