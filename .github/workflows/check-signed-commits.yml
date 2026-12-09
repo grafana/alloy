@@ -9,7 +9,7 @@ name: Check signed commits
 # the tool only reads commit metadata through the API.
 on:
   # zizmor: ignore[dangerous-triggers] see above
-  pull_request_target:
+  pull_request: # DEMO ONLY: revert to pull_request_target before merging
     types: [opened, reopened, synchronize]
 
 permissions: {}
@@ -41,4 +41,5 @@ jobs:
       - name: Check signed commits
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          DEMO_UNSIGNED: "1" # DEMO ONLY
         run: go run -C tools ./cmd signedcommits check
