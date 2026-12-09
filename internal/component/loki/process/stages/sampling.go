@@ -31,53 +31,30 @@ func (s *SamplingConfig) Validate() error {
 	return nil
 }
 
-var (
-	_ Stage          = (*samplingStage)(nil)
-	_ entryProcessor = (*samplingStage)(nil)
-)
+var _ entryProcessor = (*samplingStage)(nil)
 
 // newSamplingStage creates a SamplingStage from config using the shared probabilistic sampler.
-func newSamplingStage(cfg SamplingConfig, opts stageOpts) (*samplingStage, error) {
-	dropCount, err := getDropCountMetric(opts.registerer)
-	if err != nil {
-		return nil, err
-	}
-
+func newSamplingStage(cfg SamplingConfig, opts stageOpts) *samplingStage {
 	return &samplingStage{
-		next:      opts.next,
-		logger:    opts.slogger.With("stage", "sampling"),
-		sampler:   sampling.NewSampler(cfg.SamplingRate),
-		dropCount: dropCount.WithLabelValues(cfg.DropReason),
-	}, nil
+		next:         opts.next,
+		logger:       opts.slogger.With("stage", "sampling"),
+		sampler:      sampling.NewSampler(cfg.SamplingRate),
+		linesDropped: opts.metrics.linesDropped.WithLabelValues(cfg.DropReason),
+	}
 }
 
 type samplingStage struct {
-	next      nextFn
-	logger    *slog.Logger
-	sampler   *sampling.Sampler
-	dropCount prometheus.Counter
-}
-
-func (m *samplingStage) Run(in chan Entry) chan Entry {
-	out := make(chan Entry)
-	go func() {
-		defer close(out)
-		for e := range in {
-			if m.sampler.ShouldSample() {
-				out <- e
-				continue
-			}
-			m.dropCount.Inc()
-		}
-	}()
-	return out
+	next         nextFn
+	logger       *slog.Logger
+	sampler      *sampling.Sampler
+	linesDropped prometheus.Counter
 }
 
 func (m *samplingStage) process(ctx context.Context, entries []Entry) error {
 	var dst int
 	for _, e := range entries {
 		if !m.sampler.ShouldSample() {
-			m.dropCount.Inc()
+			m.linesDropped.Inc()
 			continue
 		}
 		entries[dst] = e
@@ -90,6 +67,3 @@ func (m *samplingStage) process(ctx context.Context, entries []Entry) error {
 
 	return m.next(ctx, entries[:dst])
 }
-
-// Cleanup implements Stage.
-func (*samplingStage) Cleanup() {}

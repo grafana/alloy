@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -221,6 +220,9 @@ loki_process_cri_lines_truncated_total %d
 # HELP loki_process_cri_partial_lines_flushed_total A count of partial lines that were flushed prematurely due to the max_partial_lines limit being exceeded or shutdown
 # TYPE loki_process_cri_partial_lines_flushed_total counter
 loki_process_cri_partial_lines_flushed_total %d
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="cri_stage_flush"} 0
 `, tt.expectedLinesTruncated, tt.expectedPartialLinesFlushed)
 
 			runPipelineTest(t, []StageConfig{{CRIConfig: &tt.cfg}}, tt.entries, tt.expected, entryCheckFNs{metrics: func(reg *prometheus.Registry) error {
@@ -245,11 +247,6 @@ func TestCRIStageMaxPartialLinesExceeded(t *testing.T) {
 			newEntry(map[string]any{}, model.LabelSet{"label1": "val3"}, tagFTime2Str+" stdout F another full log", time.Now()),
 			newEntry(map[string]any{}, model.LabelSet{"label1": "val4"}, tagFTime2Str+" stdout F yet an another full log", time.Now()),
 		}
-		for i := range entries {
-			for labelName, labelValue := range entries[i].Labels {
-				entries[i].Extracted[string(labelName)] = string(labelValue)
-			}
-		}
 		return entries
 	}
 
@@ -260,6 +257,9 @@ loki_process_cri_lines_truncated_total 0
 # HELP loki_process_cri_partial_lines_flushed_total A count of partial lines that were flushed prematurely due to the max_partial_lines limit being exceeded or shutdown
 # TYPE loki_process_cri_partial_lines_flushed_total counter
 loki_process_cri_partial_lines_flushed_total 3
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="cri_stage_flush"} 0
 `
 
 	expected := []Entry{
@@ -301,42 +301,25 @@ loki_process_cri_partial_lines_flushed_total 3
 		),
 	}
 
-	t.Run("Pipeline", func(t *testing.T) {
-		registry := prometheus.NewRegistry()
-		p, err := NewPipeline(logging.NewSlogNop(), cfgs, registry, featuregate.StabilityGenerallyAvailable)
-		require.NoError(t, err)
+	registry := prometheus.NewRegistry()
+	var collected []Entry
+	next := func(_ context.Context, entries []Entry) error {
+		collected = append(collected, entries...)
+		return nil
+	}
 
-		out := p.Run(withInboundEntries(newEntries()...))
-		var collected []Entry
-		for e := range out {
-			collected = append(collected, e)
-		}
+	p, err := newPipeline(logging.NewSlogNop(), registry, featuregate.StabilityGenerallyAvailable, cfgs, next)
+	require.NoError(t, err)
 
-		assertEntriesUnordered(t, expected, collected, entryCheckFNs{})
-		require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(expectedMetrics)))
-	})
+	// One entry per call, matching how Pipeline.Start feeds entries off the
+	// channel one at a time.
+	for _, e := range newEntries() {
+		require.NoError(t, p.process(context.Background(), []Entry{e}))
+	}
+	p.stop(t.Context())
 
-	t.Run("New Pipeline", func(t *testing.T) {
-		registry := prometheus.NewRegistry()
-		var collected []Entry
-		next := func(_ context.Context, entries []Entry) error {
-			collected = append(collected, entries...)
-			return nil
-		}
-
-		p, err := newPipeline(logging.NewSlogNop(), registry, featuregate.StabilityGenerallyAvailable, cfgs, next)
-		require.NoError(t, err)
-
-		// One entry per call, matching how Stage.Run offers entries to the
-		// limit check one at a time off the channel.
-		for _, e := range newEntries() {
-			require.NoError(t, p.process(context.Background(), []Entry{e}))
-		}
-		p.stop()
-
-		assertEntriesUnordered(t, expected, collected, entryCheckFNs{})
-		require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(expectedMetrics)))
-	})
+	assertEntriesUnordered(t, expected, collected, entryCheckFNs{})
+	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(expectedMetrics)))
 }
 
 func TestCRIStageNoContentLost(t *testing.T) {
@@ -396,7 +379,7 @@ func TestCRIStageNoContentLost(t *testing.T) {
 	}
 	require.NoError(t, p.process(context.Background(), batch))
 
-	p.stop()
+	p.stop(t.Context())
 
 	all := strings.Join(got, "")
 	for _, line := range want {
@@ -410,319 +393,76 @@ func TestCRIStageNoContentLost(t *testing.T) {
 	require.Equal(t, wantLen, len(all), "the output must not gain or lose content")
 }
 
-// TestCRIStageFlushOnShutdown verifies that buffered entries are flushed when stop is called.
-// This is only implemented for the new pipeline.
+// TestCRIStageFlushOnShutdown verifies that buffered entries are flushed when
+// stop is called, and counted as dropped when the flush fails.
 func TestCRIStageFlushOnShutdown(t *testing.T) {
+	type testCase struct {
+		name            string
+		nextErr         error
+		expected        []Entry
+		expectedMetrics string
+	}
 	var (
 		partialTimeStr = "2019-05-07T18:57:50.904275087+00:00"
 		partialTime, _ = time.Parse(time.RFC3339Nano, partialTimeStr)
 	)
 
-	var collected []Entry
-	next := func(_ context.Context, entries []Entry) error {
-		collected = append(collected, entries...)
-		return nil
+	tests := []testCase{
+		{
+			name: "flushes held partial lines",
+			expected: []Entry{
+				newEntry(
+					map[string]any{"foo": "bar", "flags": "P", "stream": "stdout", "content": "partial line ", "time": partialTimeStr},
+					model.LabelSet{"foo": "bar", "stream": "stdout"},
+					"partial line ",
+					partialTime,
+				),
+			},
+			expectedMetrics: `
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="cri_stage_flush"} 0
+`,
+		},
+		{
+			name:    "records dropped lines when flush fails",
+			nextErr: context.DeadlineExceeded,
+			expectedMetrics: `
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="cri_stage_flush"} 1
+`,
+		},
 	}
 
-	p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, []StageConfig{{CRIConfig: &defaultCRIConfig}}, next)
-	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	require.NoError(t, p.process(context.Background(), []Entry{
-		newEntry(map[string]any{}, model.LabelSet{"foo": "bar"}, partialTimeStr+" stdout P partial line ", time.Now()),
-	}))
-	require.Empty(t, collected)
-
-	p.stop()
-
-	expected := []Entry{
-		newEntry(
-			map[string]any{"flags": "P", "stream": "stdout", "content": "partial line ", "time": partialTimeStr},
-			model.LabelSet{"foo": "bar", "stream": "stdout"},
-			"partial line ",
-			partialTime,
-		),
-	}
-	assertEntriesUnordered(t, expected, collected, entryCheckFNs{})
-}
-
-func TestPartialLinesStriped(t *testing.T) {
-	now := time.Now()
-
-	entry := func(line string) Entry {
-		return newEntry(map[string]any{}, model.LabelSet{}, line, now)
-	}
-
-	counters := func() (truncated, flushed prometheus.Counter) {
-		return prometheus.NewCounter(prometheus.CounterOpts{Name: "t"}), prometheus.NewCounter(prometheus.CounterOpts{Name: "f"})
-	}
-
-	t.Run("Complete without a prior Append returns the entry unchanged", func(t *testing.T) {
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 10, MaxPartialLineSize: 5, MaxPartialLineSizeTruncate: true}, logging.NewSlogNop(), truncated, flushed)
-
-		got := pl.Complete(1, entry("a full line that never had a partial predecessor"))
-
-		require.Equal(t, "a full line that never had a partial predecessor", got.Line)
-		require.Zero(t, testutil.ToFloat64(truncated))
-		require.Zero(t, pl.size.Load(), "a Complete that finds nothing buffered must not change the size")
-	})
-
-	t.Run("Append then Complete merges the accumulated partial lines", func(t *testing.T) {
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 10}, logging.NewSlogNop(), truncated, flushed)
-
-		pl.Append(1, entry("partial one "))
-		require.Equal(t, int64(1), pl.size.Load())
-
-		pl.Append(1, entry("partial two "))
-		require.Equal(t, int64(1), pl.size.Load(), "merging into an existing stream must not grow the size")
-
-		got := pl.Complete(1, entry("full line"))
-
-		require.Equal(t, "partial one partial two full line", got.Line)
-		require.Zero(t, pl.size.Load())
-	})
-
-	t.Run("Complete removes the entry so a repeated Complete does not see stale state", func(t *testing.T) {
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 10}, logging.NewSlogNop(), truncated, flushed)
-
-		pl.Append(1, entry("partial "))
-		first := pl.Complete(1, entry("first full"))
-		require.Equal(t, "partial first full", first.Line)
-
-		require.Zero(t, pl.size.Load())
-
-		second := pl.Complete(1, entry("second full"))
-		require.Equal(t, "second full", second.Line)
-		require.Zero(t, pl.size.Load(), "completing an already removed stream must not change the size")
-	})
-
-	t.Run("Append and Complete keep independent state per fingerprint", func(t *testing.T) {
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 10}, logging.NewSlogNop(), truncated, flushed)
-
-		pl.Append(1, entry("stream one "))
-		pl.Append(2, entry("stream two "))
-		require.Equal(t, int64(2), pl.size.Load())
-
-		gotOne := pl.Complete(1, entry("full one"))
-		gotTwo := pl.Complete(2, entry("full two"))
-
-		require.Equal(t, "stream one full one", gotOne.Line)
-		require.Equal(t, "stream two full two", gotTwo.Line)
-		require.Zero(t, pl.size.Load())
-	})
-
-	t.Run("Append does not truncate when MaxPartialLineSizeTruncate is false", func(t *testing.T) {
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 10, MaxPartialLineSize: 5, MaxPartialLineSizeTruncate: false}, logging.NewSlogNop(), truncated, flushed)
-
-		pl.Append(1, entry("abcdefg"))
-		got := pl.Complete(1, entry("hij"))
-
-		require.Equal(t, "abcdefghij", got.Line)
-		require.Zero(t, testutil.ToFloat64(truncated))
-	})
-
-	t.Run("Append truncates the accumulated line once it reaches the configured max size", func(t *testing.T) {
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 10, MaxPartialLineSize: 5, MaxPartialLineSizeTruncate: true}, logging.NewSlogNop(), truncated, flushed)
-
-		pl.Append(1, entry("abcdefg"))
-		got := pl.Complete(1, entry("hij"))
-
-		require.Equal(t, "abcde", got.Line)
-		require.NotZero(t, testutil.ToFloat64(truncated))
-	})
-
-	t.Run("Append does not count a truncation when the new line discards nothing", func(t *testing.T) {
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 10, MaxPartialLineSize: 5, MaxPartialLineSizeTruncate: true}, logging.NewSlogNop(), truncated, flushed)
-
-		pl.Append(1, entry("abcdefg"))
-		require.Equal(t, float64(1), testutil.ToFloat64(truncated))
-
-		// The buffer is already at max size and there is nothing to discard.
-		pl.Append(1, entry(""))
-		require.Equal(t, float64(1), testutil.ToFloat64(truncated))
-
-		// A non-empty line is discarded, so this one does count.
-		pl.Append(1, entry("h"))
-		require.Equal(t, float64(2), testutil.ToFloat64(truncated))
-
-		got := pl.Complete(1, entry(""))
-		require.Equal(t, "abcde", got.Line)
-	})
-
-	t.Run("FlushAll drains every buffered entry and clears the state", func(t *testing.T) {
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 10}, logging.NewSlogNop(), truncated, flushed)
-
-		pl.Append(1, entry("one"))
-		pl.Append(2, entry("two"))
-
-		require.ElementsMatch(t, []Entry{entry("one"), entry("two")}, pl.FlushAll())
-		require.Empty(t, pl.FlushAll())
-		require.Zero(t, pl.size.Load())
-	})
-
-	t.Run("FlushIfExceeded below the threshold does nothing", func(t *testing.T) {
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 3}, logging.NewSlogNop(), truncated, flushed)
-
-		pl.Append(1, entry("one"))
-		pl.Append(2, entry("two"))
-
-		require.Nil(t, pl.FlushIfExceeded())
-		require.Zero(t, testutil.ToFloat64(flushed))
-		require.Equal(t, int64(2), pl.size.Load())
-		require.ElementsMatch(t, []Entry{entry("one"), entry("two")}, pl.FlushAll())
-	})
-
-	t.Run("FlushIfExceeded at the threshold drains everything", func(t *testing.T) {
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 2}, logging.NewSlogNop(), truncated, flushed)
-
-		pl.Append(1, entry("one"))
-		pl.Append(2, entry("two"))
-
-		require.ElementsMatch(t, []Entry{entry("one"), entry("two")}, pl.FlushIfExceeded())
-		require.Equal(t, float64(2), testutil.ToFloat64(flushed))
-		require.Empty(t, pl.FlushAll())
-		require.Zero(t, pl.size.Load())
-	})
-}
-
-func TestPartialLinesStripedConcurrent(t *testing.T) {
-	now := time.Now()
-
-	counters := func() (truncated, flushed prometheus.Counter) {
-		return prometheus.NewCounter(prometheus.CounterOpts{Name: "t"}), prometheus.NewCounter(prometheus.CounterOpts{Name: "f"})
-	}
-
-	streamEntry := func(g, i int, line string) Entry {
-		labels := model.LabelSet{
-			"pod":       model.LabelValue(fmt.Sprintf("pod-%d", g)),
-			"container": model.LabelValue(fmt.Sprintf("container-%d", i)),
-		}
-		return newEntry(map[string]any{}, labels, line, now)
-	}
-
-	t.Run("workers do not mix up each others streams", func(t *testing.T) {
-		const (
-			workers    = 8
-			partials   = 5
-			iterations = 10
-		)
-
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(
-			CRIConfig{MaxPartialLines: workers * 2},
-			logging.NewSlogNop(),
-			truncated,
-			flushed,
-		)
-
-		var (
-			mut       sync.Mutex
-			completed []Entry
-		)
-
-		var wg sync.WaitGroup
-		for w := range workers {
-			wg.Go(func() {
-				for i := range iterations {
-					for p := range partials {
-						e := streamEntry(w, 0, fmt.Sprintf("w%d-i%d-p%d ", w, i, p))
-						pl.Append(e.Labels.Fingerprint(), e)
-					}
-
-					full := streamEntry(w, 0, fmt.Sprintf("w%d-i%d-F", w, i))
-					got := pl.Complete(full.Labels.Fingerprint(), full)
-
-					mut.Lock()
-					completed = append(completed, got)
-					mut.Unlock()
+			var collected []Entry
+			next := func(_ context.Context, entries []Entry) error {
+				if tt.nextErr != nil {
+					return tt.nextErr
 				}
-			})
-		}
-		wg.Wait()
-
-		want := make(map[string]struct{}, workers*iterations)
-		for w := range workers {
-			for i := range iterations {
-				var sb strings.Builder
-				for p := range partials {
-					fmt.Fprintf(&sb, "w%d-i%d-p%d ", w, i, p)
-				}
-				fmt.Fprintf(&sb, "w%d-i%d-F", w, i)
-				want[sb.String()] = struct{}{}
+				collected = append(collected, entries...)
+				return nil
 			}
-		}
 
-		require.Len(t, completed, workers*iterations)
-		for _, e := range completed {
-			require.Contains(t, want, e.Line)
-			delete(want, e.Line)
-		}
-		require.Empty(t, want)
+			registry := prometheus.NewRegistry()
+			p, err := newPipeline(logging.NewSlogNop(), registry, featuregate.StabilityGenerallyAvailable, []StageConfig{{CRIConfig: &defaultCRIConfig}}, next)
+			require.NoError(t, err)
 
-		require.Zero(t, pl.size.Load())
-		require.Zero(t, testutil.ToFloat64(truncated))
-		require.Zero(t, testutil.ToFloat64(flushed))
-	})
+			require.NoError(t, p.process(context.Background(), []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"foo": "bar"}, partialTimeStr+" stdout P partial line ", time.Now()),
+			}))
+			require.Empty(t, collected)
 
-	t.Run("every partial line comes back out of a flush exactly once", func(t *testing.T) {
-		const (
-			workers          = 8
-			streamsPerWorker = 8
-			total            = workers * streamsPerWorker
-		)
+			p.stop(t.Context())
 
-		truncated, flushed := counters()
-		pl := newPartialLinesStriped(CRIConfig{MaxPartialLines: 4}, logging.NewSlogNop(), truncated, flushed)
-
-		var (
-			mut     sync.Mutex
-			emitted []Entry
-		)
-		collectFlush := func(entries []Entry) {
-			mut.Lock()
-			defer mut.Unlock()
-			emitted = append(emitted, entries...)
-		}
-
-		var wg sync.WaitGroup
-		for w := range workers {
-			wg.Go(func() {
-				for st := range streamsPerWorker {
-					e := streamEntry(w, st, fmt.Sprintf("w%d-s%d", w, st))
-					collectFlush(pl.FlushIfExceeded())
-					pl.Append(e.Labels.Fingerprint(), e)
-				}
-			})
-		}
-		wg.Wait()
-
-		emitted = append(emitted, pl.FlushAll()...)
-
-		seen := make(map[string]int, total)
-		for _, e := range emitted {
-			seen[e.Line]++
-		}
-		for w := range workers {
-			for st := range streamsPerWorker {
-				line := fmt.Sprintf("w%d-s%d", w, st)
-				require.Equal(t, 1, seen[line], "%s must be emitted exactly once", line)
-			}
-		}
-
-		require.Len(t, emitted, total)
-		require.Zero(t, pl.size.Load())
-		require.Empty(t, pl.FlushAll())
-		require.Equal(t, float64(total), testutil.ToFloat64(flushed))
-	})
+			assertEntriesUnordered(t, tt.expected, collected, entryCheckFNs{})
+			require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(tt.expectedMetrics), "loki_process_dropped_lines_total"))
+		})
+	}
 }
 
 func BenchmarkCRIStage(b *testing.B) {
@@ -748,7 +488,7 @@ func BenchmarkCRIStage(b *testing.B) {
 
 			entries := make([]push.Entry, 0, entriesPerBatch)
 			for len(entries) < entriesPerBatch {
-				for p := 0; p < partialPerGroup; p++ {
+				for p := range partialPerGroup {
 					entries = append(entries, push.Entry{
 						Timestamp: time.Now(),
 						Line:      fmt.Sprintf("2019-01-01T01:00:00.000000001Z stdout P part %d ", p),
@@ -779,7 +519,7 @@ func BenchmarkCRIStage(b *testing.B) {
 		batches := make([]loki.Batch, numWorkers)
 		for w := range batches {
 			batch := loki.NewBatch()
-			for s := 0; s < streamsPerWorker; s++ {
+			for s := range streamsPerWorker {
 				labels := model.LabelSet{
 					"worker": model.LabelValue(fmt.Sprintf("%d", w)),
 					"stream": model.LabelValue(fmt.Sprintf("%d", s)),

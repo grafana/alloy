@@ -2,11 +2,14 @@ package collector
 
 import (
 	"database/sql/driver"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/go-logfmt/logfmt"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
@@ -35,11 +38,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -52,11 +55,28 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"INSERT INTO `some_table` (`id`, `name`) VALUES (...)\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
+			},
+		},
+		{
+			name: "insert with row alias upsert",
+			eventStatementsRows: [][]driver.Value{{
+				"abc123",
+				"INSERT INTO `some_table` ( `id` , `name` ) VALUES (...) /* , ... */ AS NEW ON DUPLICATE KEY UPDATE `name` = `new` . `name` , `updated_at` = NOW ( )",
+				"some_schema",
+				"INSERT INTO `some_table` (`id`, `name`) VALUES (1, 'foo') AS new ON DUPLICATE KEY UPDATE `name` = new.`name`, `updated_at` = NOW()",
+			}},
+			logsLabels: []model.LabelSet{
+				{"op": database_observability.OP_QUERY_ASSOCIATION},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
+			},
+			logsLines: []string{
+				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"INSERT INTO `some_table` ( `id` , `name` ) VALUES (...) /* , ... */ AS NEW ON DUPLICATE KEY UPDATE `name` = `new` . `name` , `updated_at` = NOW ( )\"",
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -69,11 +89,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"UPDATE `some_table` SET `active` = false, `reason` = ? WHERE `id` = ? AND `name` = ?\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -86,11 +106,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"DELETE FROM `some_table` WHERE `id` = ?\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -103,13 +123,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT `t`.`id`, `t`.`val1`, `o`.`val2` FROM `some_table` `t` INNER JOIN `other_table` AS `o` ON `t`.`id` = `o`.`id` WHERE `o`.`val2` = ? ORDER BY `t`.`val1` DESC\"",
-				`level="info" schema="some_schema" digest="abc123" table="other_table" validated="false"`,
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"other_table\",\"validated\":false},{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -127,15 +145,15 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"false\" digest=\"xyz456\" digest_text=\"INSERT INTO `some_table`...\"",
-				`level="info" schema="some_schema" digest="xyz456" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="xyz456" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `another_table` WHERE `id` = ?\"",
-				`level="info" schema="some_schema" digest="abc123" table="another_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"another_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -148,11 +166,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -165,11 +183,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"false\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ? AND `name` =\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -202,11 +220,28 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_ASSOCIATION},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
+				`level="info" schema="some_schema" parseable="false" digest="xyz456" digest_text="not valid sql"`,
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
+			},
+		},
+		{
+			name: "truncated table-less statement with identical sample and digest text",
+			eventStatementsRows: [][]driver.Value{{
+				"xyz456",
+				"SET @@session.sql_mode = ...",
+				"some_schema",
+				"SET @@session.sql_mode = ...",
+			}},
+			logsLabels: []model.LabelSet{
+				{"op": database_observability.OP_QUERY_ASSOCIATION},
+			},
+			logsLines: []string{
+				`level="info" schema="some_schema" parseable="false" digest="xyz456" digest_text="SET @@session.sql_mode = ..."`,
 			},
 		},
 		{
@@ -224,15 +259,15 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 				"level=\"info\" schema=\"other_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"",
-				`level="info" schema="other_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="other_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -245,15 +280,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM (SELECT `id`, `name` FROM `employees_us_east` UNION SELECT `id`, `name` FROM `employees_us_west`) AS `employees_us` UNION SELECT `id`, `name` FROM `employees_emea`\"",
-				`level="info" schema="some_schema" digest="abc123" table="employees_emea" validated="false"`,
-				`level="info" schema="some_schema" digest="abc123" table="employees_us_east" validated="false"`,
-				`level="info" schema="some_schema" digest="abc123" table="employees_us_west" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"employees_emea\",\"validated\":false},{\"table\":\"employees_us_east\",\"validated\":false},{\"table\":\"employees_us_west\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -266,11 +297,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SHOW CREATE TABLE `some_table`\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -298,11 +329,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -315,11 +346,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -332,11 +363,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"false\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -349,11 +380,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"false\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 		{
@@ -366,11 +397,11 @@ func TestQueryTables(t *testing.T) {
 			}},
 			logsLabels: []model.LabelSet{
 				{"op": database_observability.OP_QUERY_ASSOCIATION},
-				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
 				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"",
-				`level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`,
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},
 	}
@@ -499,8 +530,8 @@ func TestQueryTablesSQLDriverErrors(t *testing.T) {
 		lokiEntries := lokiClient.Received()
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, lokiEntries[0].Labels)
 		require.Equal(t, "level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"", lokiEntries[0].Line)
-		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME}, lokiEntries[1].Labels)
-		require.Equal(t, `level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`, lokiEntries[1].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, lokiEntries[1].Labels)
+		require.Equal(t, `level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`, lokiEntries[1].Line)
 	})
 
 	t.Run("result set iteration error", func(t *testing.T) {
@@ -562,8 +593,8 @@ func TestQueryTablesSQLDriverErrors(t *testing.T) {
 		lokiEntries := lokiClient.Received()
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, lokiEntries[0].Labels)
 		require.Equal(t, "level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"", lokiEntries[0].Line)
-		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME}, lokiEntries[1].Labels)
-		require.Equal(t, `level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`, lokiEntries[1].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, lokiEntries[1].Labels)
+		require.Equal(t, `level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`, lokiEntries[1].Line)
 	})
 
 	t.Run("connection error recovery", func(t *testing.T) {
@@ -622,8 +653,8 @@ func TestQueryTablesSQLDriverErrors(t *testing.T) {
 		lokiEntries := lokiClient.Received()
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, lokiEntries[0].Labels)
 		require.Equal(t, "level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"SELECT * FROM `some_table` WHERE `id` = ?\"", lokiEntries[0].Line)
-		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME}, lokiEntries[1].Labels)
-		require.Equal(t, `level="info" schema="some_schema" digest="abc123" table="some_table" validated="false"`, lokiEntries[1].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, lokiEntries[1].Labels)
+		require.Equal(t, `level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`, lokiEntries[1].Line)
 	})
 }
 
@@ -657,7 +688,36 @@ func TestQueryDetailsExcludeSchemas(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestQueryDetails_ResolvesTableNameCasingViaTableRegistry(t *testing.T) {
+func TestQueryDetailsIncludeSchemas(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	c, err := NewQueryDetails(QueryDetailsArguments{
+		DB:              db,
+		CollectInterval: time.Millisecond,
+		StatementsLimit: 250,
+		IncludeSchemas:  []string{"included_schema"},
+		EntryHandler:    lokiClient,
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	mock.ExpectQuery(fmt.Sprintf(selectQueryTablesSamples, buildSchemaFilterClause(nil, []string{"included_schema"}, "schema_name"), 250)).
+		WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{
+		"digest", "digest_text", "schema_name", "query_sample_text",
+	}))
+
+	require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestQueryDetails_ResolvesTableNameCasingAndPreservesValidation(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
@@ -718,10 +778,10 @@ func TestQueryDetails_ResolvesTableNameCasingViaTableRegistry(t *testing.T) {
 
 	lokiEntries := lokiClient.Received()
 	require.Len(t, lokiEntries, 2)
-	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME}, lokiEntries[1].Labels)
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, lokiEntries[1].Labels)
 	// Resolved to the registry's canonical (lowercased) casing rather than the query's
 	// literal mixed-case spelling.
-	require.Equal(t, `level="info" schema="some_schema" digest="abc123" table="emailageconsumer" validated="true"`, lokiEntries[1].Line)
+	require.Equal(t, `level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"emailageconsumer\",\"validated\":true}]"`, lokiEntries[1].Line)
 }
 
 func TestQueryDetails_MarksAnUnresolvedParsedNameAsNotValidated(t *testing.T) {
@@ -785,8 +845,8 @@ func TestQueryDetails_MarksAnUnresolvedParsedNameAsNotValidated(t *testing.T) {
 
 	lokiEntries := lokiClient.Received()
 	require.Len(t, lokiEntries, 2)
-	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME}, lokiEntries[1].Labels)
-	require.Equal(t, `level="info" schema="some_schema" digest="abc123" table="not_a_real_table" validated="false"`, lokiEntries[1].Line)
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, lokiEntries[1].Labels)
+	require.Equal(t, `level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"not_a_real_table\",\"validated\":false}]"`, lokiEntries[1].Line)
 }
 
 func TestQueryDetails_ResolvesASchemaQualifiedCrossDatabaseReference(t *testing.T) {
@@ -850,8 +910,475 @@ func TestQueryDetails_ResolvesASchemaQualifiedCrossDatabaseReference(t *testing.
 
 	lokiEntries := lokiClient.Received()
 	require.Len(t, lokiEntries, 2)
-	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAME}, lokiEntries[1].Labels)
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, lokiEntries[1].Labels)
 	// The "schema" field stays the connection's active schema ("some_schema"); the resolved
 	// table carries its own schema qualifier ("other_schema"), lowercased to match the registry.
-	require.Equal(t, `level="info" schema="some_schema" digest="abc123" table="other_schema.emailageconsumer" validated="true"`, lokiEntries[1].Line)
+	require.Equal(t, `level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"other_schema.emailageconsumer\",\"validated\":true}]"`, lokiEntries[1].Line)
+}
+
+func TestQueryDetails_EscapesQuotedIdentifiers(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+	handler := loki.NewCollectingHandler()
+	defer handler.Stop()
+	collector, err := NewQueryDetails(QueryDetailsArguments{
+		DB: db, StatementsLimit: 250, EntryHandler: handler, Logger: util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+	schema := "example\"schema"
+	table := "orders\"archive"
+	query := "SELECT * FROM `" + table + "`"
+	mock.ExpectQuery(fmt.Sprintf(selectQueryTablesSamples, exclusionClause, 250)).WithoutArgs().RowsWillBeClosed().
+		WillReturnRows(sqlmock.NewRows([]string{"digest", "digest_text", "schema_name", "query_sample_text"}).
+			AddRow("abc123", query, schema, query))
+	require.NoError(t, collector.tablesFromEventsStatements(t.Context()))
+	require.Eventually(t, func() bool { return len(handler.Received()) == 2 }, time.Second, time.Millisecond)
+	entries := handler.Received()
+	for _, entry := range entries {
+		decoder := logfmt.NewDecoder(strings.NewReader(entry.Line))
+		fields := map[string]string{}
+		for decoder.ScanRecord() {
+			for decoder.ScanKeyval() {
+				fields[string(decoder.Key())] = string(decoder.Value())
+			}
+		}
+		require.NoError(t, decoder.Err())
+		require.Equal(t, schema, fields["schema"])
+		if entry.Labels["op"] == database_observability.OP_QUERY_ASSOCIATION {
+			require.Equal(t, query, fields["digest_text"])
+		} else {
+			require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entry.Labels)
+			var tables []database_observability.ParsedTable
+			require.NoError(t, json.Unmarshal([]byte(fields["tables"]), &tables))
+			require.Equal(t, []database_observability.ParsedTable{{Table: table}}, tables)
+		}
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTryTokenizeTableNames(t *testing.T) {
+	c, err := NewQueryDetails(QueryDetailsArguments{
+		Logger: util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	t.Run("no tables with identical fallback returns nil without error", func(t *testing.T) {
+		tables, err := c.tryTokenizeTableNames("SET @@session.sql_mode = ...", "SET @@session.sql_mode = ...")
+		require.NoError(t, err)
+		require.Nil(t, tables)
+	})
+
+	t.Run("falls back to digest text when sample text yields no tables", func(t *testing.T) {
+		tables, err := c.tryTokenizeTableNames("", "SELECT * FROM `some_table` WHERE `id` = ?")
+		require.NoError(t, err)
+		require.Equal(t, []string{"some_table"}, tables)
+	})
+}
+
+func TestQueryDetails_ThrottlesWithinEmitInterval(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	c, err := NewQueryDetails(QueryDetailsArguments{
+		DB:              db,
+		CollectInterval: time.Minute,
+		StatementsLimit: 250,
+		EntryHandler:    lokiClient,
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	base := time.Now()
+	c.now = func() time.Time { return base }
+	key := queryDetailsKey{schema: "shop", digest: "abc123"}
+	query := fmt.Sprintf(selectQueryTablesSamples, exclusionClause, 250)
+	poll := func() {
+		t.Helper()
+		mock.ExpectQuery(query).WillReturnRows(
+			sqlmock.NewRows([]string{"digest", "digest_text", "schema_name", "query_sample_text"}).
+				AddRow("abc123", "SELECT * FROM books", "shop", "SELECT * FROM books"))
+		require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+	}
+
+	// First cycle emits the association + parsed table (2 entries).
+	poll()
+	require.Equal(t, base, c.lastEmittedAt[key])
+
+	// Second cycle within EmitInterval: the query still runs but nothing new is emitted.
+	c.now = func() time.Time { return base.Add(database_observability.EmitInterval / 2) }
+	poll()
+	require.Equal(t, base, c.lastEmittedAt[key])
+
+	// Once EmitInterval has elapsed, the query is emitted again (2 more entries).
+	afterInterval := base.Add(database_observability.EmitInterval + time.Minute)
+	c.now = func() time.Time { return afterInterval }
+	poll()
+	require.Equal(t, afterInterval, c.lastEmittedAt[key])
+
+	require.NoError(t, mock.ExpectationsWereMet())
+	lokiClient.Stop()
+	require.Len(t, lokiClient.Received(), 4)
+}
+
+func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	tableRegistry := NewTableRegistry()
+	c, err := NewQueryDetails(QueryDetailsArguments{
+		DB:              db,
+		CollectInterval: time.Minute,
+		StatementsLimit: 250,
+		EntryHandler:    lokiClient,
+		TableRegistry:   tableRegistry,
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	base := time.Now()
+	c.now = func() time.Time { return base }
+	key := queryDetailsKey{schema: "shop", digest: "abc123"}
+	query := fmt.Sprintf(selectQueryTablesSamples, exclusionClause, 250)
+	poll := func() {
+		t.Helper()
+		mock.ExpectQuery(query).WillReturnRows(
+			sqlmock.NewRows([]string{"digest", "digest_text", "schema_name", "query_sample_text"}).
+				AddRow("abc123", "SELECT * FROM books", "shop", "SELECT * FROM books"))
+		require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+	}
+
+	// Poll 1: schema is not yet in tableRegistry; emit immediately with validated="false"
+	// and mark the query as pending validation.
+	poll()
+	require.Eventually(t, func() bool {
+		return len(lokiClient.Received()) == 2
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, base, c.lastEmittedAt[key])
+	require.Contains(t, c.unvalidated, key)
+
+	entries := lokiClient.Received()
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[0].Labels)
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[1].Labels)
+	require.Equal(t, `level="info" schema="shop" digest="abc123" tables="[{\"table\":\"books\",\"validated\":false}]"`, entries[1].Line)
+
+	// Poll 2: still within EmitInterval, and schema metadata is still absent;
+	// throttled so it does not re-emit on every cycle.
+	c.now = func() time.Time { return base.Add(time.Minute) }
+	poll()
+	require.Equal(t, base, c.lastEmittedAt[key])
+	require.Contains(t, c.unvalidated, key)
+
+	// Poll 3: within EmitInterval, once this schema's metadata arrives,
+	// bypass EmitInterval once to re-emit with validated="true".
+	tableRegistry.SetTables([]*tableInfo{{schema: "shop", tableName: "books"}})
+	readyAt := base.Add(2 * time.Minute)
+	c.now = func() time.Time { return readyAt }
+	poll()
+	require.Eventually(t, func() bool {
+		return len(lokiClient.Received()) == 4
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, readyAt, c.lastEmittedAt[key])
+	require.NotContains(t, c.unvalidated, key)
+
+	entries = lokiClient.Received()
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[2].Labels)
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[3].Labels)
+	require.Equal(t, `level="info" schema="shop" digest="abc123" tables="[{\"table\":\"books\",\"validated\":true}]"`, entries[3].Line)
+
+	// Poll 4: within EmitInterval and already validated; throttled normally.
+	c.now = func() time.Time { return base.Add(4 * time.Minute) }
+	poll()
+	require.Equal(t, readyAt, c.lastEmittedAt[key])
+
+	require.NoError(t, mock.ExpectationsWereMet())
+	lokiClient.Stop()
+	require.Len(t, lokiClient.Received(), 4)
+}
+
+func TestQueryDetails_Throttling(t *testing.T) {
+	t.Run("same digest is throttled independently per schema", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			mock.ExpectClose()
+			require.NoError(t, db.Close())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+		logs := loki.NewCollectingHandler()
+		t.Cleanup(logs.Stop)
+		c, err := NewQueryDetails(QueryDetailsArguments{
+			DB: db, StatementsLimit: 250, EntryHandler: logs, Logger: util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+		startTime := time.Now()
+		poll := func(elapsed time.Duration, schemas ...string) {
+			t.Helper()
+			c.now = func() time.Time { return startTime.Add(elapsed) }
+			rows := sqlmock.NewRows([]string{"digest", "digest_text", "schema_name", "query_sample_text"})
+			for _, schema := range schemas {
+				rows.AddRow("abc123", "SELECT * FROM books", schema, "SELECT * FROM books")
+			}
+			mock.ExpectQuery(fmt.Sprintf(selectQueryTablesSamples, exclusionClause, 250)).WillReturnRows(rows)
+			require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+		}
+
+		poll(0, "shop")
+		poll(time.Minute, "shop", "other_shop") // assertion below shows "shop" query is throttled
+
+		logs.Stop()
+		entries := logs.Received()
+		require.Len(t, entries, 4)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[0].Labels)
+		require.Contains(t, entries[0].Line, `schema="shop"`)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[1].Labels)
+		require.Contains(t, entries[1].Line, `schema="shop"`)
+
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[2].Labels)
+		require.Contains(t, entries[2].Line, `schema="other_shop"`)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[3].Labels)
+		require.Contains(t, entries[3].Line, `schema="other_shop"`)
+	})
+
+	t.Run("query is throttled for EmitInterval time period", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			mock.ExpectClose()
+			require.NoError(t, db.Close())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+		logs := loki.NewCollectingHandler()
+		t.Cleanup(logs.Stop)
+		tableRegistry := NewTableRegistry()
+		c, err := NewQueryDetails(QueryDetailsArguments{
+			DB: db, StatementsLimit: 250, EntryHandler: logs, TableRegistry: tableRegistry, Logger: util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+		startTime := time.Now()
+		key := queryDetailsKey{schema: "shop", digest: "abc123"}
+		poll := func(elapsed time.Duration, includeQuery bool) {
+			t.Helper()
+			c.now = func() time.Time { return startTime.Add(elapsed) }
+			rows := sqlmock.NewRows([]string{"digest", "digest_text", "schema_name", "query_sample_text"})
+			if includeQuery {
+				rows.AddRow("abc123", "SELECT * FROM books", "shop", "SELECT * FROM books")
+			}
+			mock.ExpectQuery(fmt.Sprintf(selectQueryTablesSamples, exclusionClause, 250)).WillReturnRows(rows)
+			require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+		}
+
+		// Poll 1: successful scan finds query, emits it, and records it for throttling
+		poll(0, true)
+		require.Equal(t, startTime, c.lastEmittedAt[key])
+
+		// Poll 2: successful scan, query no longer present
+		poll(database_observability.EmitInterval/3, false)
+		require.Equal(t, startTime, c.lastEmittedAt[key])
+
+		// Poll 3: query is back before EmitInterval expires: stays throttled
+		poll(2*database_observability.EmitInterval/3, true)
+		require.Equal(t, startTime, c.lastEmittedAt[key])
+
+		// Poll 4: query is present, EmitInterval has expired, query is emitted again
+		poll(database_observability.EmitInterval+time.Second, true)
+		require.Equal(t, startTime.Add(database_observability.EmitInterval+time.Second), c.lastEmittedAt[key])
+
+		// One query emission created two entries; assertion of 4 confirms emission after Poll 1 and Poll 4
+		logs.Stop()
+		require.Len(t, logs.Received(), 4)
+	})
+
+	t.Run("pruneThrottle removes queries absent after EmitInterval throttle state", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			mock.ExpectClose()
+			require.NoError(t, db.Close())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+		logs := loki.NewCollectingHandler()
+		t.Cleanup(logs.Stop)
+		c, err := NewQueryDetails(QueryDetailsArguments{
+			DB: db, StatementsLimit: 250, EntryHandler: logs, TableRegistry: NewTableRegistry(), Logger: util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+		startTime := time.Now()
+		key := queryDetailsKey{schema: "shop", digest: "abc123"}
+		poll := func(elapsed time.Duration, includeQuery bool) {
+			t.Helper()
+			c.now = func() time.Time { return startTime.Add(elapsed) }
+			rows := sqlmock.NewRows([]string{"digest", "digest_text", "schema_name", "query_sample_text"})
+			if includeQuery {
+				rows.AddRow("abc123", "SELECT * FROM books", "shop", "SELECT * FROM books")
+			}
+			mock.ExpectQuery(fmt.Sprintf(selectQueryTablesSamples, exclusionClause, 250)).WillReturnRows(rows)
+			require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+		}
+
+		// Poll 1: query present but no schema metadata, so both throttle maps contain it
+		poll(0, true)
+		require.Contains(t, c.lastEmittedAt, key)
+		require.Contains(t, c.unvalidated, key)
+
+		// Poll 2: query absent, EmitInterval expired: both entries pruned
+		poll(database_observability.EmitInterval+time.Second, false)
+		require.NotContains(t, c.lastEmittedAt, key)
+		require.NotContains(t, c.unvalidated, key)
+	})
+
+	t.Run("query with mixed validated/unvalidated schemas emits when unvalidated schema becomes available", func(t *testing.T) {
+		defer goleak.VerifyNone(t)
+
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		lokiClient := loki.NewCollectingHandler()
+		defer lokiClient.Stop()
+
+		tableRegistry := NewTableRegistry()
+		tableRegistry.SetTables([]*tableInfo{{schema: "shop", tableName: "customers"}})
+		c, err := NewQueryDetails(QueryDetailsArguments{
+			DB:              db,
+			CollectInterval: time.Minute,
+			StatementsLimit: 250,
+			EntryHandler:    lokiClient,
+			TableRegistry:   tableRegistry,
+			Logger:          util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+
+		base := time.Now()
+		c.now = func() time.Time { return base }
+		key := queryDetailsKey{schema: "shop", digest: "abc123"}
+		query := fmt.Sprintf(selectQueryTablesSamples, exclusionClause, 250)
+		sample := "SELECT * FROM shop.customers JOIN reporting.orders ON shop.customers.id = reporting.orders.customer_id"
+		poll := func() {
+			t.Helper()
+			mock.ExpectQuery(query).WillReturnRows(
+				sqlmock.NewRows([]string{"digest", "digest_text", "schema_name", "query_sample_text"}).
+					AddRow("abc123", sample, "shop", sample))
+			require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+		}
+
+		// Poll 1: active schema "shop" is present, but the query also references another schema, "reporting" which is not present in tableRegistry
+		poll()
+		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+		require.Contains(t, c.unvalidated[key], "reporting")
+		require.Equal(t, `level="info" schema="shop" digest="abc123" tables="[{\"table\":\"reporting.orders\",\"validated\":false},{\"table\":\"shop.customers\",\"validated\":true}]"`, lokiClient.Received()[1].Line)
+
+		// Poll 2:  throttled while "reporting" is still missing
+		c.now = func() time.Time { return base.Add(time.Minute) }
+		poll()
+		require.Equal(t, base, c.lastEmittedAt[key])
+		require.Len(t, lokiClient.Received(), 2)
+
+		// Poll 3: "reporting" metadata arrives, "reporting" is now emitted as validated true
+		tableRegistry.SetTables([]*tableInfo{
+			{schema: "shop", tableName: "customers"},
+			{schema: "reporting", tableName: "orders"},
+		})
+		readyAt := base.Add(2 * time.Minute)
+		c.now = func() time.Time { return readyAt }
+		poll()
+		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 4 }, 5*time.Second, 20*time.Millisecond)
+		require.Equal(t, readyAt, c.lastEmittedAt[key])
+		require.NotContains(t, c.unvalidated, key)
+		require.Equal(t, `level="info" schema="shop" digest="abc123" tables="[{\"table\":\"reporting.orders\",\"validated\":true},{\"table\":\"shop.customers\",\"validated\":true}]"`, lokiClient.Received()[3].Line)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("scan query error preserves throttling", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			mock.ExpectClose()
+			require.NoError(t, db.Close())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+		logs := loki.NewCollectingHandler()
+		t.Cleanup(logs.Stop)
+		c, err := NewQueryDetails(QueryDetailsArguments{
+			DB: db, StatementsLimit: 250, EntryHandler: logs, Logger: util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+		key := queryDetailsKey{schema: "shop", digest: "abc123"}
+		startTime := time.Now()
+		c.now = func() time.Time { return startTime }
+
+		// Poll 1: successful scan finds query, emits it, and records it for throttling
+		query := fmt.Sprintf(selectQueryTablesSamples, exclusionClause, 250)
+		rows := sqlmock.NewRows([]string{"digest", "digest_text", "schema_name", "query_sample_text"}).AddRow("abc123", "SELECT * FROM books", "shop", "SELECT * FROM books")
+		mock.ExpectQuery(query).WillReturnRows(rows)
+		require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+		require.Contains(t, c.lastEmittedAt, key)
+		require.Equal(t, startTime, c.lastEmittedAt[key])
+
+		// Poll 2: scan fails; nothing is emitted and previous emission time is unchanged
+		mock.ExpectQuery(query).WillReturnError(fmt.Errorf("query failed"))
+		require.Error(t, c.tablesFromEventsStatements(t.Context()))
+		require.Equal(t, startTime, c.lastEmittedAt[key])
+
+		// Poll 3: successful scan finds the same query within EmitInterval, so it stays throttled
+		mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"digest", "digest_text", "schema_name", "query_sample_text"}).AddRow("abc123", "SELECT * FROM books", "shop", "SELECT * FROM books"))
+		require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+
+		// One query emission created two entries; assertion of 2 confirms no re-emission occurred during poll 2 and poll 3
+		logs.Stop()
+		require.Len(t, logs.Received(), 2)
+	})
+
+	t.Run("iteration error preserves throttling", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			mock.ExpectClose()
+			require.NoError(t, db.Close())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+		logs := loki.NewCollectingHandler()
+		t.Cleanup(logs.Stop)
+		c, err := NewQueryDetails(QueryDetailsArguments{
+			DB: db, StatementsLimit: 250, EntryHandler: logs, Logger: util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+		key := queryDetailsKey{schema: "shop", digest: "abc123"}
+		initialEmissionAt := time.Now()
+		c.now = func() time.Time { return initialEmissionAt }
+		query := fmt.Sprintf(selectQueryTablesSamples, exclusionClause, 250)
+		rows := func() *sqlmock.Rows {
+			return sqlmock.NewRows([]string{"digest", "digest_text", "schema_name", "query_sample_text"}).AddRow("abc123", "SELECT * FROM books", "shop", "SELECT * FROM books")
+		}
+
+		// Poll 1: successful scan finds query, emits it, and records it for throttling
+		mock.ExpectQuery(query).WillReturnRows(rows())
+		require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+		require.Contains(t, c.lastEmittedAt, key)
+		require.Equal(t, initialEmissionAt, c.lastEmittedAt[key])
+
+		// Poll 2: row iteration fails; nothing is emitted and previous emission time is unchanged
+		mock.ExpectQuery(query).WillReturnRows(rows().RowError(0, fmt.Errorf("iteration failed")))
+		require.Error(t, c.tablesFromEventsStatements(t.Context()))
+		require.Equal(t, initialEmissionAt, c.lastEmittedAt[key])
+
+		// Poll 3: successful scan finds the same query within EmitInterval, so it stays throttled
+		mock.ExpectQuery(query).WillReturnRows(rows())
+		require.NoError(t, c.tablesFromEventsStatements(t.Context()))
+		logs.Stop()
+		// One query emission created two entries; assertion of 2 confirms no re-emission occurred during poll 2 and poll 3
+		require.Len(t, logs.Received(), 2)
+	})
 }

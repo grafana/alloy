@@ -3,6 +3,7 @@ package config
 // instrumentationValues are the values Beyla's schema accepts at "MetricsConfig.instrumentations".
 var instrumentationValues = []string{
 	"*",
+	"aerospike",
 	"amqp",
 	"couchbase",
 	"dns",
@@ -38,12 +39,16 @@ var metricFeatureValues = []string{
 	"application_host",
 	"application_jvm",
 	"application_process",
+	"application_red",
 	"application_runtime",
 	"application_service_graph",
+	"application_service_graph_connection_info",
+	"application_sizes",
 	"application_span",
 	"application_span_otel",
 	"application_span_sizes",
 	"ebpf",
+	"gpu",
 	"network",
 	"network_flow_packets",
 	"network_inter_zone",
@@ -52,7 +57,11 @@ var metricFeatureValues = []string{
 	"stats_tcp_io",
 	"stats_tcp_retransmits",
 	"stats_tcp_rtt",
+	"stats_tcp_successful_connections",
 }
+
+// nameResolverSourceValues are the values Beyla's schema accepts at "NameResolverConfig.sources".
+var nameResolverSourceValues = []string{"azure", "dns", "ecs", "gce", "k8s", "kube", "kubernetes", "rdns", "route53"}
 
 // validMetricFeature reports whether v is an accepted "Features" value.
 func validMetricFeature(v string) bool {

@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -23,7 +24,7 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/common/loki/client/internal/marker"
+	"github.com/grafana/alloy/internal/component/common/loki/client/internal/savepoint"
 	"github.com/grafana/alloy/internal/loki/util"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
@@ -57,7 +58,12 @@ func TestEndpoint(t *testing.T) {
 		inputDelay           time.Duration
 		expectedReqs         []util.RemoteWriteRequest
 		expectedMetrics      string
+		// extraMetricNames are gathered and compared in addition to the sent and dropped entries.
+		extraMetricNames []string
 	}
+
+	// Protobuf timestamps can't represent years after 9999, so encoding fails.
+	unencodableEntry := loki.Entry{Labels: model.LabelSet{}, Entry: push.Entry{Timestamp: time.Date(10001, 1, 1, 0, 0, 0, 0, time.UTC), Line: "line1"}}
 
 	tests := []testCase{
 		{
@@ -82,9 +88,10 @@ func TestEndpoint(t *testing.T) {
                                # HELP loki_write_sent_entries_total Number of log entries sent.
                                # TYPE loki_write_sent_entries_total counter
                                loki_write_sent_entries_total{host="__HOST__"} 3.0
-                               # HELP loki_write_dropped_entries_total Number of log entries dropped because all retries exhausted.
+                               # HELP loki_write_dropped_entries_total Number of log entries dropped because they couldn't be delivered.
                                # TYPE loki_write_dropped_entries_total counter
                                loki_write_dropped_entries_total{host="__HOST__",reason="batch_too_large"} 0
+                               loki_write_dropped_entries_total{host="__HOST__",reason="encoding_failed"} 0
                                loki_write_dropped_entries_total{host="__HOST__",reason="ingester_error"} 0
                                loki_write_dropped_entries_total{host="__HOST__",reason="queue_is_full"} 0
                                loki_write_dropped_entries_total{host="__HOST__",reason="rate_limited"} 0
@@ -123,9 +130,10 @@ func TestEndpoint(t *testing.T) {
                               # HELP loki_write_sent_entries_total Number of log entries sent.
                               # TYPE loki_write_sent_entries_total counter
                               loki_write_sent_entries_total{host="__HOST__"} 2.0
-                              # HELP loki_write_dropped_entries_total Number of log entries dropped because all retries exhausted.
+                              # HELP loki_write_dropped_entries_total Number of log entries dropped because they couldn't be delivered.
                               # TYPE loki_write_dropped_entries_total counter
                               loki_write_dropped_entries_total{host="__HOST__",reason="batch_too_large"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="encoding_failed"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="ingester_error"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="queue_is_full"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="rate_limited"} 0
@@ -155,9 +163,10 @@ func TestEndpoint(t *testing.T) {
 				},
 			},
 			expectedMetrics: `
-                              # HELP loki_write_dropped_entries_total Number of log entries dropped because all retries exhausted.
+                              # HELP loki_write_dropped_entries_total Number of log entries dropped because they couldn't be delivered.
                               # TYPE loki_write_dropped_entries_total counter
                               loki_write_dropped_entries_total{host="__HOST__",reason="batch_too_large"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="encoding_failed"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="ingester_error"} 1
                               loki_write_dropped_entries_total{host="__HOST__",reason="queue_is_full"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="rate_limited"} 0
@@ -182,9 +191,10 @@ func TestEndpoint(t *testing.T) {
 				},
 			},
 			expectedMetrics: `
-                              # HELP loki_write_dropped_entries_total Number of log entries dropped because all retries exhausted.
+                              # HELP loki_write_dropped_entries_total Number of log entries dropped because they couldn't be delivered.
                               # TYPE loki_write_dropped_entries_total counter
                               loki_write_dropped_entries_total{host="__HOST__",reason="batch_too_large"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="encoding_failed"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="ingester_error"} 1
                               loki_write_dropped_entries_total{host="__HOST__",reason="queue_is_full"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="rate_limited"} 0
@@ -217,9 +227,10 @@ func TestEndpoint(t *testing.T) {
 				},
 			},
 			expectedMetrics: `
-                              # HELP loki_write_dropped_entries_total Number of log entries dropped because all retries exhausted.
+                              # HELP loki_write_dropped_entries_total Number of log entries dropped because they couldn't be delivered.
                               # TYPE loki_write_dropped_entries_total counter
                               loki_write_dropped_entries_total{host="__HOST__",reason="batch_too_large"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="encoding_failed"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="ingester_error"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="queue_is_full"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="rate_limited"} 1
@@ -245,9 +256,10 @@ func TestEndpoint(t *testing.T) {
 				},
 			},
 			expectedMetrics: `
-                              # HELP loki_write_dropped_entries_total Number of log entries dropped because all retries exhausted.
+                              # HELP loki_write_dropped_entries_total Number of log entries dropped because they couldn't be delivered.
                               # TYPE loki_write_dropped_entries_total counter
                               loki_write_dropped_entries_total{host="__HOST__",reason="batch_too_large"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="encoding_failed"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="ingester_error"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="queue_is_full"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="rate_limited"} 1
@@ -276,9 +288,10 @@ func TestEndpoint(t *testing.T) {
                               # HELP loki_write_sent_entries_total Number of log entries sent.
                               # TYPE loki_write_sent_entries_total counter
                               loki_write_sent_entries_total{host="__HOST__"} 2.0
-                              # HELP loki_write_dropped_entries_total Number of log entries dropped because all retries exhausted.
+                              # HELP loki_write_dropped_entries_total Number of log entries dropped because they couldn't be delivered.
                               # TYPE loki_write_dropped_entries_total counter
                               loki_write_dropped_entries_total{host="__HOST__",reason="batch_too_large"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="encoding_failed"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="ingester_error"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="queue_is_full"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="rate_limited"} 0
@@ -312,14 +325,47 @@ func TestEndpoint(t *testing.T) {
                               # HELP loki_write_sent_entries_total Number of log entries sent.
                               # TYPE loki_write_sent_entries_total counter
                               loki_write_sent_entries_total{host="__HOST__"} 4.0
-                              # HELP loki_write_dropped_entries_total Number of log entries dropped because all retries exhausted.
+                              # HELP loki_write_dropped_entries_total Number of log entries dropped because they couldn't be delivered.
                               # TYPE loki_write_dropped_entries_total counter
                               loki_write_dropped_entries_total{host="__HOST__",reason="batch_too_large"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="encoding_failed"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="ingester_error"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="queue_is_full"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="rate_limited"} 0
                               loki_write_dropped_entries_total{host="__HOST__",reason="stream_limited"} 0
                        `,
+		},
+		{
+			name: "drop a batch that fails to encode",
+			endpointConfig: Config{
+				BatchSize: 10,
+				BatchWait: 10 * time.Millisecond,
+			},
+			serverResponseStatus: 200,
+			inputEntries:         []loki.Entry{unencodableEntry},
+			expectedReqs:         []util.RemoteWriteRequest{},
+			extraMetricNames:     []string{"loki_write_dropped_bytes_total"},
+			expectedMetrics: fmt.Sprintf(`
+                              # HELP loki_write_sent_entries_total Number of log entries sent.
+                              # TYPE loki_write_sent_entries_total counter
+                              loki_write_sent_entries_total{host="__HOST__"} 0
+                              # HELP loki_write_dropped_entries_total Number of log entries dropped because they couldn't be delivered.
+                              # TYPE loki_write_dropped_entries_total counter
+                              loki_write_dropped_entries_total{host="__HOST__",reason="batch_too_large"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="encoding_failed"} 1
+                              loki_write_dropped_entries_total{host="__HOST__",reason="ingester_error"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="queue_is_full"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="rate_limited"} 0
+                              loki_write_dropped_entries_total{host="__HOST__",reason="stream_limited"} 0
+                              # HELP loki_write_dropped_bytes_total Number of bytes dropped because they couldn't be delivered.
+                              # TYPE loki_write_dropped_bytes_total counter
+                              loki_write_dropped_bytes_total{host="__HOST__",reason="batch_too_large"} 0
+                              loki_write_dropped_bytes_total{host="__HOST__",reason="encoding_failed"} %d
+                              loki_write_dropped_bytes_total{host="__HOST__",reason="ingester_error"} 0
+                              loki_write_dropped_bytes_total{host="__HOST__",reason="queue_is_full"} 0
+                              loki_write_dropped_bytes_total{host="__HOST__",reason="rate_limited"} 0
+                              loki_write_dropped_bytes_total{host="__HOST__",reason="stream_limited"} 0
+                       `, unencodableEntry.Size()),
 		},
 	}
 
@@ -348,7 +394,7 @@ func TestEndpoint(t *testing.T) {
 			tt.endpointConfig.QueueConfig.DrainTimeout = 30 * time.Second
 
 			m := newMetrics(reg)
-			e, err := newEndpoint(m, tt.endpointConfig, logging.NewSlogNop(), marker.NewNopTracker())
+			e, err := newEndpoint(m, tt.endpointConfig, logging.NewSlogNop(), savepoint.NewNopTracker())
 			require.NoError(t, err)
 			e.start()
 
@@ -380,7 +426,7 @@ func TestEndpoint(t *testing.T) {
 			assert.ElementsMatch(t, tt.expectedReqs, receivedReqs)
 
 			expectedMetrics := strings.ReplaceAll(tt.expectedMetrics, "__HOST__", serverURL.Host)
-			err = testutil.GatherAndCompare(reg, strings.NewReader(expectedMetrics), "loki_write_sent_entries_total", "loki_write_dropped_entries_total")
+			err = testutil.GatherAndCompare(reg, strings.NewReader(expectedMetrics), append([]string{"loki_write_sent_entries_total", "loki_write_dropped_entries_total"}, tt.extraMetricNames...)...)
 			assert.NoError(t, err)
 		})
 	}
@@ -406,7 +452,7 @@ func TestEndpointBlockOnOverflow(t *testing.T) {
 				MinShards:       1,
 				BlockOnOverflow: false,
 			},
-		}, logging.NewSlogNop(), marker.NewNopTracker())
+		}, logging.NewSlogNop(), savepoint.NewNopTracker())
 		require.NoError(t, err)
 		e.start()
 		defer e.stop()
@@ -447,7 +493,7 @@ func TestEndpointBlockOnOverflow(t *testing.T) {
 				MinShards:       1,
 				BlockOnOverflow: true,
 			},
-		}, logging.NewSlogNop(), marker.NewNopTracker())
+		}, logging.NewSlogNop(), savepoint.NewNopTracker())
 		require.NoError(t, err)
 		e.start()
 		defer e.stop()
@@ -494,7 +540,7 @@ func TestEndpointBatchSizeMetric(t *testing.T) {
 		Client:        config.DefaultHTTPClientConfig,
 		BackoffConfig: backoff.Config{MinBackoff: time.Millisecond, MaxBackoff: 2 * time.Millisecond, MaxRetries: 3},
 		QueueConfig:   QueueConfig{Capacity: int(10 * units.MiB), MinShards: 1, BlockOnOverflow: true, DrainTimeout: 30 * time.Second},
-	}, logging.NewSlogNop(), marker.NewNopTracker())
+	}, logging.NewSlogNop(), savepoint.NewNopTracker())
 	require.NoError(t, err)
 	e.start()
 
@@ -527,7 +573,7 @@ func TestEndpointCallerCancel(t *testing.T) {
 		var url flagext.URLValue
 		require.NoError(t, url.Set(server.URL))
 
-		e, err := newEndpoint(newMetrics(prometheus.NewRegistry()), Config{URL: url}, logging.NewSlogNop(), marker.NewNopTracker())
+		e, err := newEndpoint(newMetrics(prometheus.NewRegistry()), Config{URL: url}, logging.NewSlogNop(), savepoint.NewNopTracker())
 		require.NoError(t, err)
 		e.start()
 		defer e.stop()
@@ -563,7 +609,7 @@ func TestEndpointCallerCancel(t *testing.T) {
 				DrainTimeout:    1 * time.Second,
 				BlockOnOverflow: true,
 			},
-		}, logging.NewSlogNop(), marker.NewNopTracker())
+		}, logging.NewSlogNop(), savepoint.NewNopTracker())
 		require.NoError(t, err)
 		e.start()
 		defer e.stop()
@@ -600,7 +646,7 @@ func TestEndpointStopped(t *testing.T) {
 
 	e, err := newEndpoint(newMetrics(prometheus.NewRegistry()), Config{
 		URL: url,
-	}, logging.NewSlogNop(), marker.NewNopTracker())
+	}, logging.NewSlogNop(), savepoint.NewNopTracker())
 	require.NoError(t, err)
 	e.start()
 	e.stop()

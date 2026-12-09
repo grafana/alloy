@@ -81,10 +81,7 @@ func validateDropConfig(cfg *DropConfig) (*regexp.Regexp, error) {
 	return expr, nil
 }
 
-var (
-	_ Stage          = (*dropStage)(nil)
-	_ entryProcessor = (*dropStage)(nil)
-)
+var _ entryProcessor = (*dropStage)(nil)
 
 // newDropStage creates a DropStage from config
 func newDropStage(config DropConfig, opts stageOpts) (*dropStage, error) {
@@ -93,42 +90,22 @@ func newDropStage(config DropConfig, opts stageOpts) (*dropStage, error) {
 		return nil, err
 	}
 
-	dropCount, err := getDropCountMetric(opts.registerer)
-	if err != nil {
-		return nil, err
-	}
-
 	return &dropStage{
-		next:      opts.next,
-		logger:    opts.slogger.With("stage", "drop"),
-		cfg:       &config,
-		regex:     regex,
-		dropCount: dropCount,
+		next:         opts.next,
+		logger:       opts.slogger.With("stage", "drop"),
+		cfg:          &config,
+		regex:        regex,
+		linesDropped: opts.metrics.linesDropped.WithLabelValues(config.DropReason),
 	}, nil
 }
 
 // dropStage applies Label matchers to determine if the include stages should be run
 type dropStage struct {
-	next      nextFn
-	logger    *slog.Logger
-	cfg       *DropConfig
-	regex     *regexp.Regexp
-	dropCount *prometheus.CounterVec
-}
-
-func (d *dropStage) Run(in chan Entry) chan Entry {
-	out := make(chan Entry)
-	go func() {
-		defer close(out)
-		for e := range in {
-			if !d.shouldDrop(e) {
-				out <- e
-				continue
-			}
-			d.dropCount.WithLabelValues(d.cfg.DropReason).Inc()
-		}
-	}()
-	return out
+	next         nextFn
+	logger       *slog.Logger
+	cfg          *DropConfig
+	regex        *regexp.Regexp
+	linesDropped prometheus.Counter
 }
 
 func (d *dropStage) process(ctx context.Context, entries []Entry) error {
@@ -136,7 +113,7 @@ func (d *dropStage) process(ctx context.Context, entries []Entry) error {
 
 	for _, e := range entries {
 		if d.shouldDrop(e) {
-			d.dropCount.WithLabelValues(d.cfg.DropReason).Inc()
+			d.linesDropped.Inc()
 			continue
 		}
 		entries[dst] = e
@@ -254,5 +231,3 @@ func splitSource(s string) []string {
 	}
 	return strings.Split(s, ",")
 }
-
-func (d *dropStage) Cleanup() {}

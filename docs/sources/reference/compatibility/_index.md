@@ -29,9 +29,9 @@ They can contain different key-value pairs, and you can use them with a wide ran
 Some components require Targets to contain specific key-value pairs to work correctly.
 It's recommended to always check component references for details when working with Targets.
 
-[list]: ../../get-started/configuration-syntax/expressions/types_and_values/#naming-convention
-[maps]: ../../get-started/configuration-syntax/expressions/types_and_values/#naming-convention
-[string]: ../../get-started/configuration-syntax/expressions/types_and_values/#strings
+[list]: ../../get-started/expressions/types_and_values/#names-and-naming-conventions
+[maps]: ../../get-started/expressions/types_and_values/#names-and-naming-conventions
+[string]: ../../get-started/expressions/types_and_values/#strings
 
 <!-- NOTE: this title is used as an anchor in links. Do not change. -->
 ### Targets Exporters
@@ -94,7 +94,6 @@ The following components, grouped by namespace, _export_ Targets.
 - [`prometheus.exporter.azure`](../components/prometheus/prometheus.exporter.azure)
 - [`prometheus.exporter.blackbox`](../components/prometheus/prometheus.exporter.blackbox)
 - [`prometheus.exporter.cadvisor`](../components/prometheus/prometheus.exporter.cadvisor)
-- [`prometheus.exporter.catchpoint`](../components/prometheus/prometheus.exporter.catchpoint)
 - [`prometheus.exporter.cloudwatch`](../components/prometheus/prometheus.exporter.cloudwatch)
 - [`prometheus.exporter.consul`](../components/prometheus/prometheus.exporter.consul)
 - [`prometheus.exporter.databricks`](../components/prometheus/prometheus.exporter.databricks)
@@ -177,7 +176,7 @@ The Prometheus metrics are sent between components using `MetricsReceiver`s.
 Components that can consume Prometheus metrics can be passed the `MetricsReceiver` as an argument.
 Use the following components to build your Prometheus metrics pipeline:
 
-[capsules]: ../../get-started/configuration-syntax/expressions/types_and_values/#capsules
+[capsules]: ../../get-started/expressions/types_and_values/#capsules
 
 <!-- NOTE: this title is used as an anchor in links. Do not change. -->
 ### Prometheus `MetricsReceiver` Exporters
@@ -319,12 +318,14 @@ The following components, grouped by namespace, _export_ OpenTelemetry `otelcol.
 
 {{< collapse title="otelcol" >}}
 - [`otelcol.connector.count`](../components/otelcol/otelcol.connector.count)
+- [`otelcol.connector.exceptions`](../components/otelcol/otelcol.connector.exceptions)
 - [`otelcol.connector.host_info`](../components/otelcol/otelcol.connector.host_info)
 - [`otelcol.connector.servicegraph`](../components/otelcol/otelcol.connector.servicegraph)
 - [`otelcol.connector.signaltometrics`](../components/otelcol/otelcol.connector.signaltometrics)
 - [`otelcol.connector.spanlogs`](../components/otelcol/otelcol.connector.spanlogs)
 - [`otelcol.connector.spanmetrics`](../components/otelcol/otelcol.connector.spanmetrics)
 - [`otelcol.exporter.awss3`](../components/otelcol/otelcol.exporter.awss3)
+- [`otelcol.exporter.azureblob`](../components/otelcol/otelcol.exporter.azureblob)
 - [`otelcol.exporter.datadog`](../components/otelcol/otelcol.exporter.datadog)
 - [`otelcol.exporter.debug`](../components/otelcol/otelcol.exporter.debug)
 - [`otelcol.exporter.faro`](../components/otelcol/otelcol.exporter.faro)
@@ -378,6 +379,7 @@ The following components, grouped by namespace, _consume_ OpenTelemetry `otelcol
 
 {{< collapse title="otelcol" >}}
 - [`otelcol.connector.count`](../components/otelcol/otelcol.connector.count)
+- [`otelcol.connector.exceptions`](../components/otelcol/otelcol.connector.exceptions)
 - [`otelcol.connector.host_info`](../components/otelcol/otelcol.connector.host_info)
 - [`otelcol.connector.servicegraph`](../components/otelcol/otelcol.connector.servicegraph)
 - [`otelcol.connector.signaltometrics`](../components/otelcol/otelcol.connector.signaltometrics)

@@ -45,8 +45,6 @@ dist-alloy-binaries: dist/alloy-linux-amd64                    \
                      dist/alloy-linux-arm64                    \
                      dist/alloy-linux-ppc64le                  \
                      dist/alloy-linux-s390x                    \
-                     dist/alloy-darwin-amd64                   \
-                     dist/alloy-darwin-arm64                   \
                      dist/alloy-windows-amd64.exe              \
                      dist/alloy-freebsd-amd64
 
@@ -74,16 +72,38 @@ dist/alloy-linux-s390x: GOARCH  := s390x
 dist/alloy-linux-s390x: generate-ui
 	$(PACKAGING_VARS) ALLOY_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy
 
+#
+# Alloy release binaries for macOS
+#
+# macOS binaries are built natively on a Mac only. They are not part of `dist`,
+# which runs on Linux inside the build image, so they must be built explicitly
+# with `make alloy-darwin`.
+#
+
+# Fails unless the host running make is macOS. Listed before generate-ui so
+# the check runs before the UI build.
+.PHONY: require-darwin-host
+require-darwin-host:
+ifneq ($(shell go env GOHOSTOS),darwin)
+	$(error macOS binaries must be built natively on a Mac (host is $(shell go env GOHOSTOS)))
+endif
+
+.PHONY: alloy-darwin
+alloy-darwin: dist/alloy-darwin-amd64 \
+              dist/alloy-darwin-arm64
+
 dist/alloy-darwin-amd64: GO_TAGS += netgo embedalloyui
 dist/alloy-darwin-amd64: GOOS    := darwin
 dist/alloy-darwin-amd64: GOARCH  := amd64
-dist/alloy-darwin-amd64: generate-ui
+dist/alloy-darwin-amd64: require-darwin-host generate-ui
 	$(PACKAGING_VARS) ALLOY_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy
 
-dist/alloy-darwin-arm64: GO_TAGS += netgo embedalloyui
-dist/alloy-darwin-arm64: GOOS    := darwin
-dist/alloy-darwin-arm64: GOARCH  := arm64
-dist/alloy-darwin-arm64: generate-ui
+# -ld_classic matches the native arm64 build in .github/workflows/build.yml.
+dist/alloy-darwin-arm64: GO_TAGS     += netgo embedalloyui
+dist/alloy-darwin-arm64: GOOS        := darwin
+dist/alloy-darwin-arm64: GOARCH      := arm64
+dist/alloy-darwin-arm64: CGO_LDFLAGS += -ld_classic
+dist/alloy-darwin-arm64: require-darwin-host generate-ui
 	$(PACKAGING_VARS) ALLOY_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy
 
 # NOTE(rfratto): do not use netgo when building Windows binaries, which
