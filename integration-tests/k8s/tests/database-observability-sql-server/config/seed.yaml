@@ -99,7 +99,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: seed
-          image: mcr.microsoft.com/mssql/server:2022-latest
+          image: mcr.microsoft.com/mssql/server:2022-latest@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd
           imagePullPolicy: IfNotPresent
           command: ["sh", "-c"]
           args:

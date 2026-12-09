@@ -37,6 +37,7 @@ type xmlBatch struct {
 type xmlStatements struct {
 	StmtSimple []xmlStmtSimple `xml:"StmtSimple"`
 	StmtCond   []xmlStmtCond   `xml:"StmtCond"`
+	StmtCursor []xmlStmtCursor `xml:"StmtCursor"`
 }
 
 type xmlStmtSimple struct {
@@ -48,6 +49,15 @@ type xmlStmtCond struct {
 }
 
 type xmlCondition struct {
+	QueryPlan xmlQueryPlan `xml:"QueryPlan"`
+}
+
+type xmlStmtCursor struct {
+	Operations []xmlCursorOperation `xml:"CursorPlan>Operation"`
+}
+
+type xmlCursorOperation struct {
+	Type      *string      `xml:"OperationType,attr"`
 	QueryPlan xmlQueryPlan `xml:"QueryPlan"`
 }
 
@@ -197,6 +207,8 @@ func newExplainPlanOutputFromShowPlanXML(showPlanXML []byte) (*database_observab
 		rootRelOp = stmts.StmtSimple[0].QueryPlan.RelOp
 	case len(stmts.StmtCond) > 0:
 		rootRelOp = stmts.StmtCond[0].Condition.QueryPlan.RelOp
+	case len(stmts.StmtCursor) > 0:
+		return cursorToExplainPlanNode(stmts.StmtCursor[0])
 	default:
 		return nil, fmt.Errorf("showplan xml has no statements")
 	}
@@ -205,6 +217,34 @@ func newExplainPlanOutputFromShowPlanXML(showPlanXML []byte) (*database_observab
 	}
 
 	node := relOpToExplainPlanNode(*rootRelOp)
+	return &node, nil
+}
+
+func cursorToExplainPlanNode(stmt xmlStmtCursor) (*database_observability.ExplainPlanNode, error) {
+	// Each cursor operation has its own RelOp tree. Keep the operation name
+	// around that tree so populate and fetch plans remain distinguishable.
+	cursor := "Cursor"
+	node := database_observability.ExplainPlanNode{
+		Operation: database_observability.ExplainPlanOutputOperationUnknown,
+		Details: database_observability.ExplainPlanNodeDetails{
+			UnrecognizedOperator: &cursor,
+		},
+	}
+	for _, operation := range stmt.Operations {
+		if operation.QueryPlan.RelOp == nil {
+			continue
+		}
+		node.Children = append(node.Children, database_observability.ExplainPlanNode{
+			Operation: database_observability.ExplainPlanOutputOperationUnknown,
+			Details: database_observability.ExplainPlanNodeDetails{
+				UnrecognizedOperator: operation.Type,
+			},
+			Children: []database_observability.ExplainPlanNode{relOpToExplainPlanNode(*operation.QueryPlan.RelOp)},
+		})
+	}
+	if len(node.Children) == 0 {
+		return nil, fmt.Errorf("showplan xml cursor has no operation plans")
+	}
 	return &node, nil
 }
 

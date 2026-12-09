@@ -26,7 +26,7 @@ func TestPrometheusExporterRedis(t *testing.T) {
 
 	const testName = "prometheus-exporter-redis"
 
-	mimir.QueryMetrics(t, testName, []string{
+	mimir.AssertMetricNames(t, testName, []string{
 		"redis_up",
 		"redis_blocked_clients",
 		"redis_commands_duration_seconds_total",
@@ -43,7 +43,7 @@ func TestPrometheusExporterRedis(t *testing.T) {
 		"redis_memory_used_rss_bytes",
 	})
 
-	mimir.QueryPositive(t, testName, []string{
+	mimir.AssertSamplesPositive(t, testName, []string{
 		"redis_up",
 		"redis_commands_total",
 		"redis_connected_clients",
@@ -56,7 +56,7 @@ func TestPrometheusExporterRedis(t *testing.T) {
 	// The seed job writes keys to db0 and db1, so keyspace metrics must carry
 	// a per-database label for both.
 	for _, db := range []string{"db0", "db1"} {
-		mimir.QueryMetricsWithLabelMatch(t, testName, []string{
+		mimir.AssertMetricNamesWithLabels(t, testName, []string{
 			"redis_db_keys",
 			"redis_db_keys_expiring",
 		}, map[string]string{"db": db})
