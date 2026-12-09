@@ -1,0 +1,385 @@
+# Pins the behaviour of prometheus.exporter.unix (the embedded node_exporter
+# fork) against small hand-made procfs, sysfs and rootfs trees, so the
+# metric names and labels can be compared after a node_exporter update.
+# Paths are relative to the pipelinetest package directory, which is the
+# working directory of the test.
+config: |
+  // Linux collectors reading the fixture trees.
+  prometheus.exporter.unix "core" {
+    procfs_path = "tests/prometheus-exporter-unix/fixtures/proc"
+    sysfs_path  = "tests/prometheus-exporter-unix/fixtures/sys"
+    rootfs_path = "tests/prometheus-exporter-unix/fixtures/rootfs"
+
+    set_collectors = ["cpu", "cpufreq", "diskstats", "filesystem", "mdadm", "meminfo", "netdev"]
+
+    filesystem {
+      mount_points_exclude = "^/(scratch|proc)($|/)"
+    }
+
+    netdev {
+      device_exclude = "^veth.*"
+    }
+  }
+
+  // The collector set is edited rather than replaced: netdev is added and
+  // meminfo is removed again.
+  prometheus.exporter.unix "edited" {
+    procfs_path = "tests/prometheus-exporter-unix/fixtures/proc"
+    sysfs_path  = "tests/prometheus-exporter-unix/fixtures/sys"
+    rootfs_path = "tests/prometheus-exporter-unix/fixtures/rootfs"
+
+    set_collectors     = ["meminfo", "loadavg", "cpufreq"]
+    enable_collectors  = ["netdev"]
+    disable_collectors = ["cpufreq", "loadavg"]
+  }
+
+  // The instance label is the host name, so tag each exporter's targets to
+  // tell them apart.
+  discovery.relabel "core" {
+    targets = prometheus.exporter.unix.core.targets
+
+    rule {
+      target_label = "exporter"
+      replacement  = "core"
+    }
+  }
+
+  discovery.relabel "edited" {
+    targets = prometheus.exporter.unix.edited.targets
+
+    rule {
+      target_label = "exporter"
+      replacement  = "edited"
+    }
+  }
+
+  prometheus.scrape "default" {
+    targets    = array.concat(discovery.relabel.core.output, discovery.relabel.edited.output)
+    forward_to = [pipelinetest.prometheus.receiver]
+
+    scrape_interval = "1s"
+    scrape_timeout  = "500ms"
+  }
+
+assert:
+  prometheus:
+    # meminfo: kB values are exported as bytes, and the parenthesised kernel
+    # keys are rewritten to underscores.
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_memory_MemTotal_bytes
+            exporter: core
+        value: 8388608000
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_memory_Active_anon_bytes
+            exporter: core
+        value: 524288000
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_memory_HugePages_Total
+            exporter: core
+        value: 4
+
+    # diskstats: the device label carries the kernel name. zram devices are
+    # not in the default exclude pattern today, loop and partitions-by-pattern are.
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_disk_reads_completed_total
+            exporter: core
+            device: "sda"
+        value: 25354637
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_disk_reads_completed_total
+            exporter: core
+            device: "zram0"
+        value: 100
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_disk_written_bytes_total
+            exporter: core
+            device: "zram0"
+        value: 819200
+    - type: count
+      count: 0
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_disk_reads_completed_total
+            exporter: core
+            device: "loop0"
+
+    # mdadm
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_md_state
+            exporter: core
+            device: "md0"
+            state: "active"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_md_disks
+            exporter: core
+            device: "md0"
+            state: "active"
+        value: 2
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_md_blocks
+            exporter: core
+            device: "md0"
+        value: 4190208
+
+    # cpufreq: kHz values are exported as hertz, keyed by the cpu label.
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_cpu_frequency_hertz
+            exporter: core
+            cpu: "0"
+        value: 1800000000
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_cpu_frequency_max_hertz
+            exporter: core
+            cpu: "1"
+        value: 3700000000
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_cpu_frequency_min_hertz
+            exporter: core
+            cpu: "0"
+        value: 800000000
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_cpu_scaling_frequency_hertz
+            exporter: core
+            cpu: "0"
+        value: 1700000000
+
+    # cpu
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_cpu_seconds_total
+            exporter: core
+            cpu: "0"
+            mode: "idle"
+        value: 45
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_cpu_seconds_total
+            exporter: core
+            cpu: "1"
+            mode: "iowait"
+        value: 0.25
+
+    # filesystem: labels from the mounts file, values statfs'd below rootfs_path;
+    # /scratch is dropped by mount_points_exclude.
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_filesystem_readonly
+            exporter: core
+            device: "/dev/sdb1"
+            mountpoint: "/data"
+            fstype: "ext4"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_filesystem_size_bytes
+            exporter: core
+            device: "/dev/sdb1"
+            mountpoint: "/data"
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_filesystem_device_error
+            exporter: core
+            mountpoint: "/"
+
+    # netdev: device label; device_exclude drops veth1.
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_network_receive_bytes_total
+            exporter: core
+            device: "eth0"
+        value: 123456
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_network_transmit_packets_total
+            exporter: core
+            device: "eth0"
+        value: 987
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_network_receive_multicast_total
+            exporter: core
+            device: "eth0"
+        value: 5
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_network_receive_bytes_total
+            exporter: core
+            device: "lo"
+        value: 1000
+
+    # Option effects: every enabled collector reports success.
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: core
+            collector: "cpu"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: core
+            collector: "cpufreq"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: core
+            collector: "diskstats"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: core
+            collector: "filesystem"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: core
+            collector: "mdadm"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: core
+            collector: "meminfo"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: core
+            collector: "netdev"
+        value: 1
+
+    # enable_collectors adds netdev; disable_collectors removes cpufreq and loadavg,
+    # so their series never appear. veth1 is only dropped by core's device_exclude.
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: edited
+            collector: "meminfo"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: edited
+            collector: "netdev"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_network_receive_bytes_total
+            exporter: edited
+            device: "veth1"
+        value: 555

@@ -183,4 +183,8 @@ func TestPrometheusExporterUnix(t *testing.T) {
 	})
 
 	mimir.QueryMetrics(t, testName, slices.Concat(nodeMetrics, textfileMetrics))
+
+	// Label values every Linux node has: the idle cpu mode and the loopback device.
+	mimir.QueryMetricsWithLabelMatch(t, testName, []string{"node_cpu_seconds_total"}, map[string]string{"mode": "idle"})
+	mimir.QueryMetricsWithLabelMatch(t, testName, []string{"node_network_receive_bytes_total"}, map[string]string{"device": "lo"})
 }
