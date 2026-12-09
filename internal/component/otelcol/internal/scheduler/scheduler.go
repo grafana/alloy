@@ -159,7 +159,7 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 		// data or panic. The consumer is left paused, since resuming would send
 		// blocked callers into the stopped components. Run's ctx can already be done, so
 		// the wait for calls in flight is bounded by a new one.
-		pauseCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		pauseCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		cs.onPause(pauseCtx)
 		stopComponents(context.Background(), cs.log, running...)
