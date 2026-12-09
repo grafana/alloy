@@ -56,6 +56,7 @@ func (a *Alloy) Install(ctx *harness.TestContext) error {
 	if len(a.opts.ExtraFiles) > 0 && a.opts.ConfigPath == "" {
 		return fmt.Errorf("alloy extra files require a config path")
 	}
+	a.installed = true
 	if a.opts.ConfigPath != "" {
 		if err := createAlloyConfigMap(a.opts.Namespace, a.opts.ConfigPath, a.opts.ExtraFiles); err != nil {
 			return err
@@ -103,13 +104,11 @@ func (a *Alloy) Install(ctx *harness.TestContext) error {
 	if err := harness.RunCommand(args[0], args[1:]...); err != nil {
 		return err
 	}
-	a.installed = true
 
 	a.localPorts = make(map[int]string, len(a.opts.ForwardPorts))
 	for _, port := range a.opts.ForwardPorts {
 		localPort, stop, pfErr := startPortForwardWithRetries(a.opts.Namespace, a.opts.Release, 5, strconv.Itoa(port))
 		if pfErr != nil {
-			a.Cleanup()
 			return pfErr
 		}
 		a.localPorts[port] = localPort
