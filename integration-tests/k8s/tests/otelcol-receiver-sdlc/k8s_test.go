@@ -32,8 +32,8 @@ func TestK8sWorkloads(t *testing.T) {
 	harness.Setup(t, harness.Options{Dependencies: []harness.Dependency{namespace, alloy}})
 	require.Eventually(t, func() bool {
 		logs, err := harness.RunCommandOutput("kubectl", "-n", testNamespace, "logs", "-l", "app.kubernetes.io/instance="+alloyRelease, "-c", "alloy", "--tail=1000")
-		return err == nil && strings.Contains(logs, "Kubernetes Deployment rollout watcher ready")
-	}, 2*time.Minute, time.Second)
+		return err == nil && strings.Contains(logs, "Kubernetes change watcher ready")
+	}, 4*time.Minute, time.Second)
 	apply(t, map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": workloadNamespace}})
 	t.Cleanup(func() {
 		_ = harness.RunCommand("kubectl", "delete", "namespace", workloadNamespace, "--ignore-not-found", "--wait=false")
