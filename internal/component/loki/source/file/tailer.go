@@ -119,34 +119,37 @@ func (t *tailer) initRun() error {
 // startPosition returns the stored offset to start reading at and whether to start
 // at the end of the file when there is none.
 func (t *tailer) startPosition() (int64, bool, error) {
-	var (
-		startFromEnd = t.tailFromEnd
-		pos, err     = t.positions.Get(t.key.Path, t.key.Labels)
-	)
+	found := t.positions.Has(t.key.Path, t.key.Labels)
 
+	// If we translated legacy positions we should try to get position offset without labels
+	// when no other position was matched.
+	if !found && t.legacyPositionUsed && t.positions.Has(t.key.Path, "{}") {
+		pos, err := t.positions.Get(t.key.Path, "{}")
+		if err != nil {
+			return 0, false, fmt.Errorf("failed to get file position with empty labels: %w", err)
+		}
+		return pos, false, nil
+	}
+
+	if !found {
+		return 0, t.tailFromEnd, nil
+	}
+
+	pos, err := t.positions.Get(t.key.Path, t.key.Labels)
 	if err != nil {
 		switch t.onPositionsFileError {
 		case OnPositionsFileErrorSkip:
 			return 0, false, fmt.Errorf("failed to get file position: %w", err)
 		case OnPositionsFileErrorRestartEnd:
-			startFromEnd = true
 			t.logger.Info("reset position to end of file after position error")
+			return 0, true, nil
 		default:
-			pos = 0
 			t.logger.Info("reset position to start of file after positions error")
+			return 0, false, nil
 		}
 	}
 
-	// If we translated legacy positions we should try to get position offset without labels
-	// when no other position was matched.
-	if pos == 0 && t.legacyPositionUsed {
-		pos, err = t.positions.Get(t.key.Path, "{}")
-		if err != nil {
-			return 0, false, fmt.Errorf("failed to get file position with empty labels: %w", err)
-		}
-	}
-
-	return pos, startFromEnd, nil
+	return pos, false, nil
 }
 
 // tail forwards lines from the file to the batcher. It returns when ctx or stop
