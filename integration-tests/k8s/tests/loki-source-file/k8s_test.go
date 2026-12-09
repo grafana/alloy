@@ -29,7 +29,7 @@ func TestLokiSourceFile(t *testing.T) {
 		Dependencies: []harness.Dependency{ns, target, loki, gen, alloy},
 	})
 
-	loki.QueryLogs(t, "loki-source-file",
+	loki.AssertLogCounts(t, "loki-source-file",
 		deps.ExpectedLogResult{
 			EntryCount:         10,
 			Labels:             map[string]string{"namespace": target.Name()},
