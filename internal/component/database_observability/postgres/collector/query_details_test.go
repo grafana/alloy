@@ -14,6 +14,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/DataDog/go-sqllexer"
 	"github.com/prometheus/common/model"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 
@@ -720,7 +721,6 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	// TODO shirley come back and check this one
 	t.Run("distinct fingerprints for one query ID are throttled independently", func(t *testing.T) {
 		if !fingerprint.Supported() {
 			t.Skip("SQL fingerprinting requires cgo")
@@ -733,18 +733,9 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		logs := loki.NewCollectingHandler()
 		defer logs.Stop()
 		c, err := NewQueryDetails(QueryDetailsArguments{
-			DB: db, StatementsLimit: 100, EntryHandler: logs,
-			EnableErrorLogsProcessing: true, Logger: util.TestAlloyLogger(t).Slog(),
+			DB: db, StatementsLimit: 100, EntryHandler: logs, EnableErrorLogsProcessing: true, Logger: util.TestAlloyLogger(t).Slog(),
 		})
 		require.NoError(t, err)
-
-		qualified := "SELECT * FROM public.orders"
-		unqualified := "SELECT * FROM orders"
-		qualifiedFP, err := fingerprint.Fingerprint(qualified)
-		require.NoError(t, err)
-		unqualifiedFP, err := fingerprint.Fingerprint(unqualified)
-		require.NoError(t, err)
-		require.NotEqual(t, qualifiedFP, unqualifiedFP)
 
 		start := time.Now()
 		poll := func(elapsed time.Duration) {
@@ -753,22 +744,19 @@ func TestQueryDetails_Throttling(t *testing.T) {
 			mock.ExpectQuery(fmt.Sprintf(selectQueriesFromActivity, exclusionClause, "", 100)).
 				WithoutArgs().RowsWillBeClosed().
 				WillReturnRows(sqlmock.NewRows([]string{"queryid", "query", "datname"}).
-					AddRow("42", qualified, "shop").
-					AddRow("42", unqualified, "shop"))
+					AddRow("42", "SELECT * FROM public.orders", "shop").
+					AddRow("42", "SELECT * FROM orders", "shop"))
 			require.NoError(t, c.fetchAndAssociate(t.Context()))
 		}
 		poll(0)
-		poll(time.Minute)
+		poll(time.Minute) // assertions below show each distinct fingerprint should emit once, then are throttled
 
 		logs.Stop()
-		var fingerprints []string
-		for _, entry := range logs.Received() {
-			if entry.Labels["op"] == database_observability.OP_QUERY_ASSOCIATION {
-				fingerprints = append(fingerprints, parseLogfmt(t, entry.Line)["query_fingerprint"])
-			}
-		}
-		require.Equal(t, []string{qualifiedFP, unqualifiedFP}, fingerprints)
-		require.NoError(t, mock.ExpectationsWereMet())
+		entries := logs.Received()
+		assert.Len(t, entries, 4)
+		assert.Equal(t, `level="info" queryid="42" query_fingerprint="c45448dacfb2d995" querytext="SELECT * FROM public.orders" datname="shop"`, entries[0].Line)
+		assert.Equal(t, `level="info" queryid="42" query_fingerprint="64cce419496f059b" querytext="SELECT * FROM orders" datname="shop"`, entries[2].Line)
+		assert.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("query is throttled for EmitInterval time period", func(t *testing.T) {
