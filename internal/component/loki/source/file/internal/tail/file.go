@@ -38,7 +38,13 @@ func NewFile(logger *slog.Logger, cfg *Config) (*File, error) {
 		return nil, err
 	}
 
-	reader, err := newReader(logger, f, cfg.Offset, encoding, cfg.Compression, cfg.StartFromEnd)
+	offset, startFromEnd, err := startOffset(f, cfg)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+
+	reader, err := newReader(logger, f, offset, encoding, cfg.Compression, startFromEnd)
 	if err != nil {
 		f.Close()
 		return nil, err
@@ -52,6 +58,26 @@ func NewFile(logger *slog.Logger, cfg *Config) (*File, error) {
 		reader:    reader,
 		signature: sig,
 	}, nil
+}
+
+// startOffset returns the offset to start reading f at and whether to start at its end instead.
+func startOffset(f *os.File, cfg *Config) (int64, bool, error) {
+	// Offsets of compressed files count decompressed bytes, so they can't be compared with the file size.
+	if cfg.Compression != "" {
+		return cfg.Offset, cfg.StartFromEnd, nil
+	}
+
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, false, err
+	}
+
+	// The file is smaller than the offset, so it was truncated or replaced since it was read. Read it from the start.
+	if cfg.Offset > fi.Size() {
+		return 0, false, nil
+	}
+
+	return cfg.Offset, cfg.StartFromEnd, nil
 }
 
 // File represents a file being tailed. It provides methods to read lines

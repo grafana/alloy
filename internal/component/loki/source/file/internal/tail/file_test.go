@@ -104,6 +104,39 @@ func TestFile(t *testing.T) {
 		})
 	})
 
+	t.Run("offset past end of file starts at the beginning", func(t *testing.T) {
+		name := createFile(t, "shrunk", "hello\nworld\n")
+		defer removeFile(t, name)
+
+		file, err := NewFile(logging.NewSlogNop(), &Config{
+			Offset:   100,
+			Filename: name,
+		})
+		require.NoError(t, err)
+		defer file.Close()
+
+		verifyResult(t, file, &Line{Text: "hello"}, 6, nil)
+		verifyResult(t, file, &Line{Text: "world"}, 12, nil)
+		verifyResult(t, file, nil, 12, io.EOF)
+	})
+
+	t.Run("offset past end of file starts at the beginning with start from end", func(t *testing.T) {
+		name := createFile(t, "shrunk", "hello\nworld\n")
+		defer removeFile(t, name)
+
+		file, err := NewFile(logging.NewSlogNop(), &Config{
+			Offset:       100,
+			StartFromEnd: true,
+			Filename:     name,
+		})
+		require.NoError(t, err)
+		defer file.Close()
+
+		verifyResult(t, file, &Line{Text: "hello"}, 6, nil)
+		verifyResult(t, file, &Line{Text: "world"}, 12, nil)
+		verifyResult(t, file, nil, 12, io.EOF)
+	})
+
 	t.Run("partial line", func(t *testing.T) {
 		name := createFile(t, "partial", "hello\nwo")
 		defer removeFile(t, name)
