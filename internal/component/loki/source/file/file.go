@@ -352,15 +352,17 @@ func (c *Component) scheduleSources() {
 			fi, err := os.Stat(target.Path)
 			if err != nil {
 				c.metrics.totalBytes.DeleteLabelValues(target.Path)
-				return nil, fmt.Errorf("failed to tail file, stat failed: %w", err)
-			}
-
-			if fi.IsDir() {
+				// Allow missing static targets (when file match and decompression are disabled)
+				// to be scheduled so SourceWithRetry retries until the file is created.
+				if !errors.Is(err, os.ErrNotExist) || c.args.FileMatch.Enabled || c.args.DecompressionConfig.Enabled {
+					return nil, fmt.Errorf("failed to tail file, stat failed: %w", err)
+				}
+			} else if fi.IsDir() {
 				c.metrics.totalBytes.DeleteLabelValues(target.Path)
 				return nil, errors.New("failed to tail file, is directory")
+			} else {
+				c.metrics.totalBytes.WithLabelValues(target.Path).Set(float64(fi.Size()))
 			}
-
-			c.metrics.totalBytes.WithLabelValues(target.Path).Set(float64(fi.Size()))
 
 			return c.newSource(sourceOptions{
 				path:                 target.Path,
