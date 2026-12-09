@@ -20,51 +20,50 @@ import (
 	"gopkg.in/yaml.v2"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/common/loki/lokitest"
 	"github.com/grafana/alloy/internal/component/loki/source/internal/positions"
 	"github.com/grafana/alloy/internal/component/loki/source/journal/internal/sdjournal"
 )
 
 func TestTailer(t *testing.T) {
 	t.Run("parsing error", func(t *testing.T) {
-		pos := positions.NewNop()
+		runTailerTest(t, func(t *testing.T, send sendFunc, received func() []loki.Entry) {
+			pos := positions.NewNop()
 
-		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
-
-		registry := prometheus.NewRegistry()
-		relabelCfg := `
+			registry := prometheus.NewRegistry()
+			relabelCfg := `
 - regex: 'job'
   action: 'labeldrop'`
 
-		j := newFakeJournal()
-		tailer := newTailerWithJournal(tailerOptions{
-			logger:  slog.New(slog.DiscardHandler),
-			metrics: newMetrics(registry),
-			id:      "test",
-			send:    sendToV1(loki.NewFanout([]loki.LogsReceiver{handler.Receiver()})),
-			pos:     pos,
-			rcs:     parseRelabelRules(t, relabelCfg),
-		}, j)
-		tailer.Start()
-		defer tailer.Stop()
+			j := newFakeJournal()
+			tailer := newTailerWithJournal(tailerOptions{
+				logger:  slog.New(slog.DiscardHandler),
+				metrics: newMetrics(registry),
+				id:      "test",
+				send:    send,
+				pos:     pos,
+				rcs:     parseRelabelRules(t, relabelCfg),
+			}, j)
+			tailer.Start()
+			defer tailer.Stop()
 
-		// No labels but correct message
-		for range 10 {
-			j.Write(map[string]string{
-				"MESSAGE":   "ping",
-				"CODE_FILE": "journaltarget_test.go",
-			})
-		}
+			// No labels but correct message
+			for range 10 {
+				j.Write(map[string]string{
+					"MESSAGE":   "ping",
+					"CODE_FILE": "journaltarget_test.go",
+				})
+			}
 
-		// No labels and no message
-		for range 10 {
-			j.Write(map[string]string{
-				"CODE_FILE": "journaltarget_test.go",
-			})
-		}
+			// No labels and no message
+			for range 10 {
+				j.Write(map[string]string{
+					"CODE_FILE": "journaltarget_test.go",
+				})
+			}
 
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			expectedMetrics := `# HELP loki_source_journal_target_lines_total Total number of successful journal lines read
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				expectedMetrics := `# HELP loki_source_journal_target_lines_total Total number of successful journal lines read
 	# TYPE loki_source_journal_target_lines_total counter
 	loki_source_journal_target_lines_total 0
 	# HELP loki_source_journal_target_parsing_errors_total Total number of parsing errors while reading journal messages
@@ -72,61 +71,77 @@ func TestTailer(t *testing.T) {
 	loki_source_journal_target_parsing_errors_total{error="empty_labels"} 10
 	loki_source_journal_target_parsing_errors_total{error="no_message"} 10
 	`
-			require.NoError(c, testutil.GatherAndCompare(registry, strings.NewReader(expectedMetrics)))
-			require.Len(c, handler.Received(), 0)
-		}, 3*time.Second, 100*time.Millisecond)
+				require.NoError(c, testutil.GatherAndCompare(registry, strings.NewReader(expectedMetrics)))
+				require.Len(c, received(), 0)
+			}, 3*time.Second, 100*time.Millisecond)
+		})
 	})
 
 	t.Run("json messages", func(t *testing.T) {
-		pos := positions.NewNop()
+		runTailerTest(t, func(t *testing.T, send sendFunc, received func() []loki.Entry) {
+			pos := positions.NewNop()
 
-		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
+			registry := prometheus.NewRegistry()
 
-		registry := prometheus.NewRegistry()
-
-		// Keep only entries from this code file, and copy the code file into a
-		// real label so the entry isn't dropped for having no labels.
-		relabelCfg := `
+			// Keep only entries from this code file, and copy the code file into a
+			// real label so the entry isn't dropped for having no labels.
+			relabelCfg := `
 - source_labels: ['__journal_code_file']
   regex: 'journaltarget_test\.go'
   action: 'keep'
 - source_labels: ['__journal_code_file']
   target_label: 'code_file'`
 
-		j := newFakeJournal()
+			j := newFakeJournal()
 
-		const numMessages = 10
-		for range numMessages {
-			j.Write(map[string]string{
-				"MESSAGE":     "ping",
-				"CODE_FILE":   "journaltarget_test.go",
-				"OTHER_FIELD": "foobar",
-			})
-		}
-
-		tailer := newTailerWithJournal(tailerOptions{
-			logger:  slog.New(slog.DiscardHandler),
-			metrics: newMetrics(registry),
-			id:      "test",
-			send:    sendToV1(loki.NewFanout([]loki.LogsReceiver{handler.Receiver()})),
-			pos:     pos,
-			rcs:     parseRelabelRules(t, relabelCfg),
-			asJSON:  true,
-		}, j)
-		tailer.Start()
-		defer tailer.Stop()
-
-		// asJSON marshals every field of the entry into the line.
-		expectMsg := `{"CODE_FILE":"journaltarget_test.go","MESSAGE":"ping","OTHER_FIELD":"foobar"}`
-
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			received := handler.Received()
-			require.Len(c, received, numMessages)
-			for i := range received {
-				require.Equal(c, expectMsg, received[i].Line)
+			const numMessages = 10
+			for range numMessages {
+				j.Write(map[string]string{
+					"MESSAGE":     "ping",
+					"CODE_FILE":   "journaltarget_test.go",
+					"OTHER_FIELD": "foobar",
+				})
 			}
-		}, 3*time.Second, 100*time.Millisecond)
+
+			tailer := newTailerWithJournal(tailerOptions{
+				logger:  slog.New(slog.DiscardHandler),
+				metrics: newMetrics(registry),
+				id:      "test",
+				send:    send,
+				pos:     pos,
+				rcs:     parseRelabelRules(t, relabelCfg),
+				asJSON:  true,
+			}, j)
+			tailer.Start()
+			defer tailer.Stop()
+
+			// asJSON marshals every field of the entry into the line.
+			expectMsg := `{"CODE_FILE":"journaltarget_test.go","MESSAGE":"ping","OTHER_FIELD":"foobar"}`
+
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				entries := received()
+				require.Len(c, entries, numMessages)
+				for i := range entries {
+					require.Equal(c, expectMsg, entries[i].Line)
+				}
+			}, 3*time.Second, 100*time.Millisecond)
+		})
+	})
+}
+
+func runTailerTest(t *testing.T, run func(t *testing.T, send sendFunc, received func() []loki.Entry)) {
+	t.Helper()
+
+	t.Run("pipeline v1", func(t *testing.T) {
+		recv := lokitest.NewCollectingReceiver()
+		defer recv.Stop()
+		run(t, sendToV1(loki.NewFanout([]loki.LogsReceiver{recv})), recv.Entries)
+	})
+
+	t.Run("pipeline v2", func(t *testing.T) {
+		consumer := lokitest.NewCollectingConsumer()
+		defer consumer.Stop()
+		run(t, sendToV2(slog.New(slog.DiscardHandler), consumer), consumer.Entries)
 	})
 }
 
