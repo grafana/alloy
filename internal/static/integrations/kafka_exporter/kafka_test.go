@@ -1,6 +1,8 @@
 package kafka_exporter
 
 import (
+	"bytes"
+	"log/slog"
 	"testing"
 
 	"github.com/IBM/sarama"
@@ -72,4 +74,30 @@ func TestOffsetShowAllFalse_EmptyMemberAssignment(t *testing.T) {
 	// Should not panic.
 	_, err = reg.Gather()
 	require.NoError(t, err)
+}
+
+// TestNew_LogsGoToLogger checks the exporter's logs reach the logger it was
+// given, not io.Discard: New warns about the deprecated
+// prune_interval_seconds and the exporter logs while it connects.
+func TestNew_LogsGoToLogger(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	broker := sarama.NewMockBroker(t, 1)
+	defer broker.Close()
+	broker.SetHandlerByMap(map[string]sarama.MockResponse{
+		"MetadataRequest": sarama.NewMockMetadataResponse(t).
+			SetBroker(broker.Addr(), broker.BrokerID()),
+	})
+
+	cfg := DefaultConfig
+	cfg.KafkaURIs = []string{broker.Addr()}
+	cfg.PruneIntervalSeconds = 10
+	_, err := New(logger, &cfg)
+	require.NoError(t, err)
+
+	require.Contains(t, buf.String(), "prune_interval_seconds is not used anymore")
+
+	// The exporter's own debug log, written while New connects to the broker.
+	require.Contains(t, buf.String(), "Done with kafka client initialization")
 }
