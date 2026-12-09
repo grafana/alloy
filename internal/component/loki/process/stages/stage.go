@@ -94,10 +94,7 @@ func newStageWithOpts(
 	case cfg.LimitConfig != nil:
 		s = newLimitStage(*cfg.LimitConfig, opts)
 	case cfg.DropConfig != nil:
-		s, err = newDropStage(*cfg.DropConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newDropStage(*cfg.DropConfig, opts)
 	case cfg.MultilineConfig != nil:
 		s = newMultilineStage(*cfg.MultilineConfig, opts)
 	case cfg.PackConfig != nil:
