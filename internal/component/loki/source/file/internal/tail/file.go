@@ -123,7 +123,7 @@ func (f *File) Next() (*Line, error) {
 		return nil, err
 	}
 
-	return f.makeLine(text)
+	return f.makeLine(text), nil
 }
 
 // Flush returns any remaining data at the end of the file not
@@ -133,27 +133,26 @@ func (f *File) Flush() (*Line, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f.makeLine(text)
+	return f.makeLine(text), nil
 }
 
-func (f *File) makeLine(text string) (*Line, error) {
-	offset := f.reader.position()
-
+func (f *File) makeLine(text string) *Line {
 	// Recompute signature if we've crossed a threshold and haven't reached it yet.
 	// This progressively builds a more complete signature as the file grows.
-	if f.signature.shouldRecompute(offset) {
+	if f.signature.shouldRecompute(f.reader.position()) {
 		sig, err := newSignatureFromFile(f.file)
+		// The line is already consumed, so failing here would drop it. Keep the previous signature instead.
 		if err != nil {
-			return nil, err
+			f.logger.Debug("failed to recompute file signature, keeping the previous one", "err", err)
+		} else {
+			f.signature = sig
 		}
-
-		f.signature = sig
 	}
 
 	return &Line{
 		Text: text,
 		Time: time.Now(),
-	}, nil
+	}
 }
 
 // Offset returns the byte offset after the last line returned by Next or Flush.
