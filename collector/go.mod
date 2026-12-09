@@ -2,7 +2,7 @@
 
 module github.com/grafana/alloy/otel_engine
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/grafana/alloy v1.22.0
