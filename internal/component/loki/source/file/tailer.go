@@ -99,6 +99,9 @@ func (t *tailer) initRun() (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to tail file: %w", err)
 	}
+	if fi.IsDir() {
+		return 0, errors.New("failed to tail file, is directory")
+	}
 
 	startFromEnd := t.tailFromEnd
 

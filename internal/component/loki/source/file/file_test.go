@@ -894,6 +894,39 @@ func TestComponentV2(t *testing.T) {
 			require.Equal(t, int64(28), position(t, ctrl, f.Name()))
 			require.Len(t, recv.Entries(), 3)
 		})
+
+		t.Run("tails static target created after start", func(t *testing.T) {
+			dir := t.TempDir()
+			readyPath := filepath.Join(dir, "ready.log")
+			delayedPath := filepath.Join(dir, "delayed.log")
+			neverCreatedPath := filepath.Join(dir, "never.log")
+			require.NoError(t, os.WriteFile(readyPath, []byte("hello before start\n"), 0o600))
+
+			recv := env.NewReceiver(t)
+			cfg := args(readyPath, recv)
+			cfg.FileMatch = FileMatch{Enabled: false, SyncPeriod: time.Hour}
+			cfg.Targets = append(cfg.Targets,
+				discovery.NewTargetFromMap(map[string]string{
+					"__path__": delayedPath,
+					"foo":      "bar",
+				}),
+				discovery.NewTargetFromMap(map[string]string{
+					"__path__": neverCreatedPath,
+					"foo":      "bar",
+				}),
+			)
+
+			_, stop := env.Run(t, "loki.source.file", cfg)
+			defer stop()
+
+			entries := recv.NextWithin(t, 1, 5*time.Second)
+			require.Equal(t, "hello before start", entries[0].Line)
+
+			require.NoError(t, os.WriteFile(delayedPath, []byte("hello after start\n"), 0o600))
+
+			entries = recv.NextWithin(t, 1, 5*time.Second)
+			require.Equal(t, "hello after start", entries[0].Line)
+		})
 	})
 }
 
