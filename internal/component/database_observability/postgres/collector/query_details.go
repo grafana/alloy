@@ -82,7 +82,7 @@ type QueryDetails struct {
 	// to at most one emission per EmitInterval per query.
 	lastEmittedAt map[queryDetailsKey]time.Time
 	// unvalidated tracks schemas that were unavailable when a query's parsed
-	// tables were emitted, so the query can be retried once those schemas appear.
+	// tables were emitted, so the query can be retried once any of them appears.
 	unvalidated map[queryDetailsKey]map[schema]struct{}
 	now         func() time.Time
 
@@ -197,7 +197,7 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 		}
 		key := queryDetailsKey{database: databaseName, queryID: queryID, fingerprint: fp}
 		if last, ok := c.lastEmittedAt[key]; ok && now.Sub(last) < database_observability.EmitInterval {
-			if missing := c.unvalidated[key]; len(missing) == 0 || !c.tableRegistryContains(databaseName, missing) {
+			if missing := c.unvalidated[key]; len(missing) == 0 || !c.anySchemaAvailable(databaseName, missing) {
 				continue
 			}
 		}
@@ -283,16 +283,18 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 	return missingSchemas
 }
 
-func (c *QueryDetails) tableRegistryContains(database database, missingSchemas map[schema]struct{}) bool {
+// anySchemaAvailable reports whether at least one previously missing schema is
+// now in the registry.
+func (c *QueryDetails) anySchemaAvailable(database database, missingSchemas map[schema]struct{}) bool {
 	if c.tableRegistry == nil {
 		return false
 	}
 	for schema := range missingSchemas {
-		if !c.tableRegistry.HasSchema(database, schema) {
-			return false
+		if c.tableRegistry.HasSchema(database, schema) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // pruneThrottle drops entries whose last emission was at least EmitInterval ago

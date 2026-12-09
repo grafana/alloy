@@ -884,7 +884,7 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		c.now = func() time.Time { return startTime }
 		key := queryDetailsKey{database: database("shop"), queryID: "42"}
 		query := fmt.Sprintf(selectQueriesFromActivity, exclusionClause, "", 100)
-		sample := "SELECT * FROM public.customers JOIN reporting.orders ON public.customers.id = reporting.orders.customer_id"
+		sample := "SELECT * FROM public.customers JOIN reporting.orders ON public.customers.id = reporting.orders.customer_id JOIN pg_catalog.pg_class ON true"
 		poll := func() {
 			t.Helper()
 			mock.ExpectQuery(query).
@@ -894,27 +894,33 @@ func TestQueryDetails_Throttling(t *testing.T) {
 			require.NoError(t, c.fetchAndAssociate(t.Context()))
 		}
 
-		// Poll 1: the database has metadata for "public.customers", but the query also references another schema, "reporting.orders", which is not yet present in tableRegistry
+		// Poll 1: the database has metadata for "public.customers", but the query also references another schema, "reporting.orders", and "pg_catalog.pg_class", neither of which is present in tableRegistry
 		poll()
 		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
-		require.Contains(t, c.unvalidated[key], schema("reporting"))
-		require.Equal(t, `level="info" queryid="42" datname="shop" tables="[{\"table\":\"public.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":false}]"`, lokiClient.Received()[1].Line)
+		require.Equal(t, map[schema]struct{}{"reporting": {}, "pg_catalog": {}}, c.unvalidated[key])
+		require.Equal(t, `level="info" queryid="42" datname="shop" tables="[{\"table\":\"public.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":false},{\"table\":\"pg_catalog.pg_class\",\"validated\":false}]"`, lokiClient.Received()[1].Line)
 
-		// Poll 2: throttled while "reporting" is still missing
+		// Poll 2: throttled while both schemas are still missing
 		c.now = func() time.Time { return startTime.Add(time.Minute) }
 		poll()
 		require.Equal(t, startTime, c.lastEmittedAt[key])
 		require.Len(t, lokiClient.Received(), 2)
 
-		// Poll 3: "reporting" metadata arrives, "reporting" is now emitted as validated true
+		// Poll 3: "reporting" metadata arrives, but "pg_catalog" does not. The query re-emits because one of its missing schemas appeared
 		tableRegistry.SetTablesForDatabase("shop", []*tableInfo{customers, orders})
 		readyAt := startTime.Add(2 * time.Minute)
 		c.now = func() time.Time { return readyAt }
 		poll()
 		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 4 }, 5*time.Second, 20*time.Millisecond)
 		require.Equal(t, readyAt, c.lastEmittedAt[key])
-		require.NotContains(t, c.unvalidated, key)
-		require.Equal(t, `level="info" queryid="42" datname="shop" tables="[{\"table\":\"public.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":true}]"`, lokiClient.Received()[3].Line)
+		require.Equal(t, map[schema]struct{}{"pg_catalog": {}}, c.unvalidated[key])
+		require.Equal(t, `level="info" queryid="42" datname="shop" tables="[{\"table\":\"public.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":true},{\"table\":\"pg_catalog.pg_class\",\"validated\":false}]"`, lokiClient.Received()[3].Line)
+
+		// Poll 4: nothing changed since the retry, so the throttle holds.
+		c.now = func() time.Time { return readyAt.Add(time.Minute) }
+		poll()
+		require.Equal(t, readyAt, c.lastEmittedAt[key])
+		require.Len(t, lokiClient.Received(), 4)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
