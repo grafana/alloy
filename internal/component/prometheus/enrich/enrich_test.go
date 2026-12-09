@@ -196,16 +196,19 @@ func TestEnricher(t *testing.T) {
 				h := &histogram.Histogram{Count: 1, Sum: 1}
 				appends := testappender.Appends{
 					V1: func(app storage.Appender) error {
-						if _, err := app.AppendSTZeroSample(0, lbls, 20, 10); err != nil {
+						// Like the scrape loop, pass the ST zero sample's ref to the sample.
+						ref, err := app.AppendSTZeroSample(0, lbls, 20, 10)
+						if err != nil {
 							return err
 						}
-						if _, err := app.Append(0, lbls, 20, 1); err != nil {
+						if _, err := app.Append(ref, lbls, 20, 1); err != nil {
 							return err
 						}
-						if _, err := app.AppendHistogramSTZeroSample(0, lbls, 20, 10, h, nil); err != nil {
+						ref, err = app.AppendHistogramSTZeroSample(0, lbls, 20, 10, h, nil)
+						if err != nil {
 							return err
 						}
-						_, err := app.AppendHistogram(0, lbls, 20, h, nil)
+						_, err = app.AppendHistogram(ref, lbls, 20, h, nil)
 						return err
 					},
 					V2: func(app storage.AppenderV2) error {

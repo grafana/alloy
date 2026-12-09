@@ -237,20 +237,25 @@ func TestMetrics(t *testing.T) {
 	appendSample := func(st int64) testappender.Appends {
 		return testappender.Appends{
 			V1: func(app storage.Appender) error {
+				// Like the scrape loop, pass the ref returned by each call to the next.
+				var (
+					ref storage.SeriesRef
+					err error
+				)
 				if st != 0 {
-					if _, err := app.AppendSTZeroSample(0, lbls, 10, st); err != nil {
+					if ref, err = app.AppendSTZeroSample(ref, lbls, 10, st); err != nil {
 						return err
 					}
 				}
-				if _, err := app.Append(0, lbls, 10, 1); err != nil {
+				if ref, err = app.Append(ref, lbls, 10, 1); err != nil {
 					return err
 				}
 				for _, e := range exemplars {
-					if _, err := app.AppendExemplar(0, lbls, e); err != nil {
+					if _, err = app.AppendExemplar(ref, lbls, e); err != nil {
 						return err
 					}
 				}
-				_, err := app.UpdateMetadata(0, lbls, meta)
+				_, err = app.UpdateMetadata(ref, lbls, meta)
 				return err
 			},
 			V2: func(app storage.AppenderV2) error {
