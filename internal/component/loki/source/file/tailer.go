@@ -78,7 +78,7 @@ func (t *tailer) Run(ctx, stop context.Context) {
 		return
 	}
 
-	pos, err := t.initRun()
+	err := t.initRun()
 	if err != nil {
 		// We are retrying tailers until the target has disappeared.
 		// We are mostly interested in this log if this happens directly when
@@ -91,13 +91,13 @@ func (t *tailer) Run(ctx, stop context.Context) {
 
 	// We call report so that retries won't log.
 	t.report.Do(func() {})
-	t.tail(ctx, stop, pos)
+	t.tail(ctx, stop)
 }
 
-func (t *tailer) initRun() (int64, error) {
+func (t *tailer) initRun() error {
 	pos, startFromEnd, err := t.startPosition()
 	if err != nil {
-		return 0, err
+		return err
 	}
 
 	file, err := tail.NewFile(t.logger, &tail.Config{
@@ -109,11 +109,11 @@ func (t *tailer) initRun() (int64, error) {
 		WatcherConfig: t.watcherConfig,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("failed to tail the file: %w", err)
+		return fmt.Errorf("failed to tail the file: %w", err)
 	}
 
 	t.file = file
-	return pos, nil
+	return nil
 }
 
 // startPosition returns the stored offset to start reading at and whether to start
@@ -153,7 +153,7 @@ func (t *tailer) startPosition() (int64, bool, error) {
 // is canceled, or when a file that is read once reaches the end.
 // If ctx is canceled it delivers what is left in the file first, if stop is
 // canceled it returns without reading more.
-func (t *tailer) tail(ctx, stop context.Context, pos int64) {
+func (t *tailer) tail(ctx, stop context.Context) {
 	t.running.Store(true)
 	t.metrics.filesActive.Add(1.)
 	t.logger.Info("start tailing file")
@@ -165,14 +165,9 @@ func (t *tailer) tail(ctx, stop context.Context, pos int64) {
 
 	// metricsInterval is how often the file metrics are updated while the tailer is delivering entries.
 	const metricsInterval = 10 * time.Second
-	var lastUpdatedMetrics = time.Time{}
-
 	var (
-		// readOffset is the offset after the last line added to the batcher,
-		// deliveredOffset after the last flushed one. Only deliveredOffset is
-		// stored in positions.
-		readOffset      = pos
-		deliveredOffset = pos
+		lastUpdatedMetrics = time.Time{}
+		deliveredOffset    = t.file.Offset()
 	)
 
 	defer func() { t.finish(stop, deliveredOffset) }()
@@ -194,7 +189,7 @@ func (t *tailer) tail(ctx, stop context.Context, pos int64) {
 		switch {
 		case errors.Is(err, io.EOF):
 			// Nothing more to read right now so we flush what we have.
-			deliveredOffset = t.flush(stop, readOffset, deliveredOffset)
+			deliveredOffset = t.flush(stop, t.file.Offset(), deliveredOffset)
 			t.updateMetrics(t.file, deliveredOffset)
 			if t.readOnce() || draining() {
 				return
@@ -211,7 +206,7 @@ func (t *tailer) tail(ctx, stop context.Context, pos int64) {
 			continue
 		case err != nil:
 			// Lines read before the error are not guaranteed to be read again, so deliver them.
-			deliveredOffset = t.flush(stop, readOffset, deliveredOffset)
+			deliveredOffset = t.flush(stop, t.file.Offset(), deliveredOffset)
 
 			// While draining, a deleted file may already be closed, so the read fails. That is expected.
 			expected := draining() && util.IsEphemeralOrFileClosed(err)
@@ -221,14 +216,13 @@ func (t *tailer) tail(ctx, stop context.Context, pos int64) {
 			return
 		}
 
-		readOffset = t.file.Offset()
 		t.metrics.readLines.WithLabelValues(t.key.Path).Inc()
 		full := t.batcher.Add(push.Entry{
 			Timestamp: line.Time,
 			Line:      line.Text,
 		})
 		if full {
-			deliveredOffset = t.flush(stop, readOffset, deliveredOffset)
+			deliveredOffset = t.flush(stop, t.file.Offset(), deliveredOffset)
 			// The metrics need a stat call, so outside of EOF they are only updated once per interval.
 			// FIXME(kalleep): We can remove the inteval check once we have fully migrated to V2.
 			if time.Since(lastUpdatedMetrics) >= metricsInterval {
