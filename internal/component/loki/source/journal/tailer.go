@@ -22,10 +22,16 @@ import (
 	"github.com/grafana/alloy/internal/component/loki/source/journal/internal/sdjournal"
 )
 
+type sendFunc func(ctx context.Context, entry loki.Entry) error
+
+func sendToV1(fanout *loki.Fanout) sendFunc {
+	return fanout.Send
+}
+
 type tailerOptions struct {
 	logger  *slog.Logger
 	metrics *metrics
-	fanout  *loki.Fanout
+	send    sendFunc
 
 	path string
 	id   string
@@ -67,7 +73,7 @@ func newTailerWithJournal(opts tailerOptions, journal journal) *tailer {
 
 	return &tailer{
 		journal: journal,
-		fanout:  opts.fanout,
+		send:    opts.send,
 		logger:  opts.logger,
 		metrics: opts.metrics,
 
@@ -95,7 +101,7 @@ type tailer struct {
 	journal journal
 	logger  *slog.Logger
 	metrics *metrics
-	fanout  *loki.Fanout
+	send    sendFunc
 
 	rcs    []*relabel.Config
 	labels labels.Labels
@@ -114,10 +120,8 @@ type tailer struct {
 func (t *tailer) Start() {
 	t.wg.Go(func() {
 		for {
-			select {
-			case <-t.ctx.Done():
+			if t.ctx.Err() != nil {
 				return
-			default:
 			}
 
 			fields, cursor, err := t.journal.Next()
@@ -199,7 +203,7 @@ func (t *tailer) Start() {
 				ts = time.Now()
 			}
 
-			if err := t.fanout.Send(t.ctx, loki.NewEntry(lset, push.Entry{
+			if err := t.send(t.ctx, loki.NewEntry(lset, push.Entry{
 				Timestamp: ts,
 				Line:      line,
 			})); err != nil {

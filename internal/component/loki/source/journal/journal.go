@@ -140,14 +140,11 @@ func (c *Component) CurrentHealth() component.Health {
 
 func (c *Component) reloadTailer() {
 	c.mut.RLock()
-	var tailerToStop *tailer
-	if c.tailer != nil {
-		tailerToStop = c.tailer
-	}
+	tailer := c.tailer
 	c.mut.RUnlock()
 
-	if tailerToStop != nil {
-		tailerToStop.Stop()
+	if tailer != nil {
+		tailer.Stop()
 	}
 
 	c.mut.Lock()
@@ -156,7 +153,7 @@ func (c *Component) reloadTailer() {
 	tailer, err := newTailer(tailerOptions{
 		logger:  c.opts.Logger,
 		metrics: c.metrics,
-		fanout:  c.fanout,
+		send:    sendToV1(c.fanout),
 		path:    c.args.Path,
 		id:      c.opts.ID,
 		pos:     c.positions,

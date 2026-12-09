@@ -41,7 +41,7 @@ func TestTailer(t *testing.T) {
 			logger:  slog.New(slog.DiscardHandler),
 			metrics: newMetrics(registry),
 			id:      "test",
-			fanout:  loki.NewFanout([]loki.LogsReceiver{handler.Receiver()}),
+			send:    sendToV1(loki.NewFanout([]loki.LogsReceiver{handler.Receiver()})),
 			pos:     pos,
 			rcs:     parseRelabelRules(t, relabelCfg),
 		}, j)
@@ -109,7 +109,7 @@ func TestTailer(t *testing.T) {
 			logger:  slog.New(slog.DiscardHandler),
 			metrics: newMetrics(registry),
 			id:      "test",
-			fanout:  loki.NewFanout([]loki.LogsReceiver{handler.Receiver()}),
+			send:    sendToV1(loki.NewFanout([]loki.LogsReceiver{handler.Receiver()})),
 			pos:     pos,
 			rcs:     parseRelabelRules(t, relabelCfg),
 			asJSON:  true,
