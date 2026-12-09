@@ -59,9 +59,9 @@ func TestPrometheusWritePaths(t *testing.T) {
 				"golang_mixed_histogram",
 			)
 
-			mimir.QueryMetrics(t, path.testName, append(append([]string{}, floatMetrics...), histogramMetrics...))
-			mimir.QueryPositive(t, path.testName, floatMetrics)
-			mimir.QueryHistograms(t, path.testName, histogramMetrics, func(c *assert.CollectT, sample deps.HistogramSample) {
+			mimir.AssertMetricNames(t, path.testName, append(append([]string{}, floatMetrics...), histogramMetrics...))
+			mimir.AssertSamplesPositive(t, path.testName, floatMetrics)
+			mimir.AssertHistograms(t, path.testName, histogramMetrics, func(c *assert.CollectT, sample deps.HistogramSample) {
 				assert.Greaterf(c, sample.Count, 10.0, "%s: count", sample.Name())
 				assert.Greaterf(c, sample.Sum, 10.0, "%s: sum", sample.Name())
 				assert.NotEmptyf(c, sample.Buckets, "%s: buckets", sample.Name())
@@ -71,7 +71,7 @@ func TestPrometheusWritePaths(t *testing.T) {
 				return
 			}
 
-			mimir.QueryMetadata(t, map[string]deps.ExpectedMetadata{
+			mimir.AssertMetadata(t, map[string]deps.MetricMetadata{
 				path.prefix + "golang_counter":          {Type: "counter", Help: "The counter description string"},
 				path.prefix + "golang_gauge":            {Type: "gauge", Help: "The gauge description string"},
 				path.prefix + "golang_histogram":        {Type: "histogram", Help: "The histogram description string"},

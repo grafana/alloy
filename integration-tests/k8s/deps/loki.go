@@ -25,7 +25,7 @@ const (
 	lokiSelector = "app=loki"
 	lokiHTTPPort = "3100"
 
-	// lokiQueryLimit caps how many entries Loki returns per QueryLogs call.
+	// lokiQueryLimit caps how many entries Loki returns per query.
 	// High enough to cover any realistic test.
 	lokiQueryLimit = 1000
 
@@ -103,47 +103,6 @@ func (l *Loki) endpoint(path string) string {
 	return "http://localhost:" + l.localPort + path
 }
 
-// ExpectedLogResult is the per-assertion shape used by QueryLogs. An entry
-// matches when its stream labels are a superset of Labels and its structured
-// metadata is a superset of StructuredMetadata.
-type ExpectedLogResult struct {
-	EntryCount         int
-	Labels             map[string]string
-	StructuredMetadata map[string]string
-}
-
-// QueryLogs polls Loki for entries labelled alloy_test_name=<testName> and
-// asserts each ExpectedLogResult provided.
-func (l *Loki) QueryLogs(t *testing.T, testName string, expected ...ExpectedLogResult) {
-	t.Helper()
-
-	queryURL, err := url.Parse(l.endpoint("/loki/api/v1/query_range"))
-	require.NoError(t, err)
-	values := queryURL.Query()
-	values.Set("query", "{"+testNameLabel+"="+strconv.Quote(testName)+"}")
-	values.Set("limit", strconv.Itoa(lokiQueryLimit))
-	queryURL.RawQuery = values.Encode()
-
-	// Without categorize-labels structured metadata would be part of the stream.
-	headers := http.Header{
-		"X-Loki-Response-Encoding-Flags": []string{"categorize-labels"},
-	}
-
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		resp := curl(c, queryURL.String(), headers)
-
-		var parsed lokihttp.LogResponse
-		err := json.Unmarshal([]byte(resp), &parsed)
-		require.NoError(c, err, "failed to parse loki response")
-		require.Equal(c, "success", parsed.Status, "loki query failed: %s", parsed.Status)
-
-		for _, e := range expected {
-			entries := matchingEntries(e.Labels, e.StructuredMetadata, parsed.Data.Result)
-			assert.Lenf(c, entries, e.EntryCount, "unexpected entry count for labels %v and structured metadata %v", e.Labels, e.StructuredMetadata)
-		}
-	}, timeout, retryInterval)
-}
-
 // LogMatcher selects entries by stream labels and structured metadata. Both are
 // treated as subsets of the entry's own.
 type LogMatcher struct {
@@ -151,27 +110,80 @@ type LogMatcher struct {
 	StructuredMetadata map[string]string
 }
 
-// QueryLogsPresent asserts at least one entry matches each matcher. Use it
-// instead of QueryLogs when the number of entries is not deterministic.
-//
-// Each matcher's Labels go into the LogQL selector, so a matcher is unaffected
-// by unrelated entries pushing it past the query limit. StructuredMetadata is
-// matched on the returned entries.
-func (l *Loki) QueryLogsPresent(t *testing.T, testName string, matchers ...LogMatcher) {
-	t.Helper()
+// ExpectedLogResult is the per-assertion shape used by AssertLogCounts. An
+// entry matches when its stream labels are a superset of Labels and its
+// structured metadata is a superset of StructuredMetadata.
+type ExpectedLogResult struct {
+	EntryCount         int
+	Labels             map[string]string
+	StructuredMetadata map[string]string
+}
 
+// AssertLogs polls Loki for the entries of testName selected by m and calls
+// assertEntries with them, so callers decide what to check. Assertions are
+// retried, so use the supplied CollectT rather than t.
+//
+// The matcher's Labels go into the LogQL selector, so it is unaffected by
+// unrelated entries pushing it past the query limit. StructuredMetadata is
+// matched on the returned entries.
+func (l *Loki) AssertLogs(t *testing.T, testName string, m LogMatcher, assertEntries func(c *assert.CollectT, entries []lokihttp.LogEntry)) {
+	t.Helper()
+	l.assertLogs(t, testName, logCheck{matcher: m, assertEntries: assertEntries})
+}
+
+// AssertLogCounts asserts that exactly EntryCount entries of testName match
+// each ExpectedLogResult.
+func (l *Loki) AssertLogCounts(t *testing.T, testName string, expected ...ExpectedLogResult) {
+	t.Helper()
+	checks := make([]logCheck, 0, len(expected))
+	for _, e := range expected {
+		checks = append(checks, logCheck{
+			matcher: LogMatcher{Labels: e.Labels, StructuredMetadata: e.StructuredMetadata},
+			assertEntries: func(c *assert.CollectT, entries []lokihttp.LogEntry) {
+				assert.Lenf(c, entries, e.EntryCount, "unexpected entry count for labels %v and structured metadata %v", e.Labels, e.StructuredMetadata)
+			},
+		})
+	}
+	l.assertLogs(t, testName, checks...)
+}
+
+// AssertLogsPresent asserts at least one entry of testName matches each
+// matcher. Use it instead of AssertLogCounts when the number of entries is not
+// deterministic.
+func (l *Loki) AssertLogsPresent(t *testing.T, testName string, matchers ...LogMatcher) {
+	t.Helper()
+	checks := make([]logCheck, 0, len(matchers))
+	for _, m := range matchers {
+		checks = append(checks, logCheck{
+			matcher: m,
+			assertEntries: func(c *assert.CollectT, entries []lokihttp.LogEntry) {
+				assert.NotEmptyf(c, entries, "no entries for labels %v and structured metadata %v", m.Labels, m.StructuredMetadata)
+			},
+		})
+	}
+	l.assertLogs(t, testName, checks...)
+}
+
+type logCheck struct {
+	matcher       LogMatcher
+	assertEntries func(c *assert.CollectT, entries []lokihttp.LogEntry)
+}
+
+// assertLogs runs every check in one retry loop, so all of them must pass on
+// the same poll.
+func (l *Loki) assertLogs(t *testing.T, testName string, checks ...logCheck) {
+	t.Helper()
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		for _, m := range matchers {
-			entries := l.queryEntries(c, testName, m)
-			assert.NotEmptyf(c, entries, "no entries for labels %v and structured metadata %v", m.Labels, m.StructuredMetadata)
+		for _, check := range checks {
+			check.assertEntries(c, l.queryEntries(c, testName, check.matcher))
 		}
 	}, timeout, retryInterval)
 }
 
-// QueryLabelsNotIndexed asserts that no series labelled
+// AssertLabelsNotIndexed asserts that no series labelled
 // alloy_test_name=<testName> has any of labels as an index label. Call it
-// after QueryLogs, as it only checks series Loki already has.
-func (l *Loki) QueryLabelsNotIndexed(t *testing.T, testName string, labels ...string) {
+// after AssertLogCounts, as it only checks series Loki already has.
+func (l *Loki) AssertLabelsNotIndexed(t *testing.T, testName string, labels ...string) {
 	t.Helper()
 
 	seriesURL, err := url.Parse(l.endpoint("/loki/api/v1/series"))
@@ -219,16 +231,14 @@ func (l *Loki) queryEntries(c *assert.CollectT, testName string, m LogMatcher) [
 	require.Equal(c, "success", parsed.Status, "loki query failed: %s", parsed.Status)
 
 	// Labels are already enforced by the selector.
-	return matchingEntries(nil, m.StructuredMetadata, parsed.Data.Result)
+	return matchingEntries(m.StructuredMetadata, parsed.Data.Result)
 }
 
-// matchingEntries returns all entries who partially matches stream labels and structured metadata.
-func matchingEntries(labels, metadata map[string]string, result []lokihttp.LogData) []lokihttp.LogEntry {
+// matchingEntries returns all entries whose structured metadata is a superset
+// of metadata.
+func matchingEntries(metadata map[string]string, result []lokihttp.LogData) []lokihttp.LogEntry {
 	var entries []lokihttp.LogEntry
 	for _, r := range result {
-		if !mapContains(r.Stream, labels) {
-			continue
-		}
 		for _, v := range r.Values {
 			if mapContains(v.Metadata.StructuredMetadata, metadata) {
 				entries = append(entries, v)
