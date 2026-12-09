@@ -734,6 +734,39 @@ func TestDeleteRecreateFile(t *testing.T) {
 	})
 }
 
+func TestFileCreatedAfterStart(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
+		match.SyncPeriod = 250 * time.Millisecond
+
+		// The file doesn't exist yet when the component starts.
+		path := filepath.Join(t.TempDir(), "example")
+
+		recv := env.NewReceiver(t)
+
+		env.Run(t, "loki.source.file", Arguments{
+			Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+				"__path__": path,
+				"foo":      "bar",
+			})},
+			ForwardTo: []loki.LogsReceiver{recv},
+			FileMatch: match,
+		})
+
+		f, err := os.Create(path)
+		require.NoError(t, err)
+		defer f.Close()
+
+		_, err = f.Write([]byte("writing some text\n"))
+		require.NoError(t, err)
+
+		entries := recv.NextWithin(t, 1, 10*match.SyncPeriod)
+		require.Equal(t, "writing some text", entries[0].Line)
+		require.Equal(t, model.LabelSet{"filename": model.LabelValue(path), "foo": "bar"}, entries[0].Labels)
+	})
+}
+
 func TestComponentV2(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 

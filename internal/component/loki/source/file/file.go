@@ -5,6 +5,7 @@ import (
 	"encoding"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -287,10 +288,6 @@ func (c *Component) Run(ctx context.Context) error {
 				return
 			case <-c.watcher.C:
 				c.mut.Lock()
-				if !c.args.FileMatch.Enabled {
-					c.mut.Unlock()
-					continue
-				}
 				c.scheduleSources()
 				c.mut.Unlock()
 			case <-pruneTicker.C:
@@ -350,6 +347,12 @@ func (c *Component) scheduleSources() {
 		},
 		func(_ positions.Entry, target resolvedTarget) (source.Source[positions.Entry], error) {
 			fi, err := os.Stat(target.Path)
+			if errors.Is(err, fs.ErrNotExist) {
+				// Not an error. Try again on the next sync
+				c.metrics.totalBytes.DeleteLabelValues(target.Path)
+				c.opts.Logger.Debug("file does not exist yet, will retry", "path", target.Path)
+				return nil, source.ErrSkip
+			}
 			if err != nil {
 				c.metrics.totalBytes.DeleteLabelValues(target.Path)
 				return nil, fmt.Errorf("failed to tail file, stat failed: %w", err)
