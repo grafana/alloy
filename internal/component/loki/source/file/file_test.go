@@ -164,6 +164,11 @@ func TestComponentStops(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
 	t.Run("stop while retrying unreadable file", func(t *testing.T) {
+		// chmod 000 doesn't stop root from opening a file.
+		if os.Geteuid() == 0 {
+			t.Skip("skipping test as root, root ignores file permissions")
+		}
+
 		runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
 			synctest.Test(t, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "app.log")
@@ -454,6 +459,11 @@ func TestRemoveTarget(t *testing.T) {
 	})
 
 	t.Run("stop retrying unreadable file when removed", func(t *testing.T) {
+		// chmod 000 doesn't stop root from opening a file.
+		if os.Geteuid() == 0 {
+			t.Skip("skipping test as root, root ignores file permissions")
+		}
+
 		runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
 			synctest.Test(t, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "app.log")
@@ -1007,6 +1017,11 @@ func runTests(t *testing.T, run func(t *testing.T, match FileMatch, env lokitest
 
 func TestUnreadableFile(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	// chmod 000 doesn't stop root from opening a file.
+	if os.Geteuid() == 0 {
+		t.Skip("skipping test as root, root ignores file permissions")
+	}
 
 	type testCase struct {
 		name string
