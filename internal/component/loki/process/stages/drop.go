@@ -77,7 +77,7 @@ func (c *DropConfig) Validate() error {
 var _ entryProcessor = (*dropStage)(nil)
 
 // newDropStage creates a DropStage from config
-func newDropStage(config DropConfig, opts stageOpts) (*dropStage, error) {
+func newDropStage(config DropConfig, opts stageOpts) *dropStage {
 	// The first step to exclude `value` and fully replace it with the `expression`.
 	// It will simplify code and less confusing for the end-user on which option to choose.
 	var regex *regexp.Regexp
@@ -90,28 +90,22 @@ func newDropStage(config DropConfig, opts stageOpts) (*dropStage, error) {
 		regex = &config.Expression
 	}
 
-	dropCount, err := getDropCountMetric(opts.registerer)
-
-	if err != nil {
-		return nil, err
-	}
-
 	return &dropStage{
-		next:      opts.next,
-		logger:    opts.slogger.With("stage", "drop"),
-		cfg:       &config,
-		regex:     regex,
-		dropCount: dropCount,
-	}, nil
+		next:         opts.next,
+		logger:       opts.slogger.With("stage", "drop"),
+		cfg:          &config,
+		regex:        regex,
+		linesDropped: opts.metrics.linesDropped.WithLabelValues(config.DropReason),
+	}
 }
 
 // dropStage applies Label matchers to determine if the include stages should be run
 type dropStage struct {
-	next      nextFn
-	logger    *slog.Logger
-	cfg       *DropConfig
-	regex     *regexp.Regexp
-	dropCount *prometheus.CounterVec
+	next         nextFn
+	logger       *slog.Logger
+	cfg          *DropConfig
+	regex        *regexp.Regexp
+	linesDropped prometheus.Counter
 }
 
 func (d *dropStage) process(ctx context.Context, entries []Entry) error {
@@ -119,7 +113,7 @@ func (d *dropStage) process(ctx context.Context, entries []Entry) error {
 
 	for _, e := range entries {
 		if d.shouldDrop(e) {
-			d.dropCount.WithLabelValues(d.cfg.DropReason).Inc()
+			d.linesDropped.Inc()
 			continue
 		}
 		entries[dst] = e

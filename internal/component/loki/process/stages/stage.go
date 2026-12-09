@@ -6,6 +6,7 @@ import (
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/featuregate"
+	"github.com/grafana/alloy/internal/util"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -18,8 +19,25 @@ type stageOpts struct {
 	slogger      *slog.Logger
 	registerer   prometheus.Registerer
 	minStability featuregate.Stability
+	metrics      *stageMetrics
+	next         nextFn
+}
 
-	next nextFn
+// stageMetrics holds metrics shared by multiple stages.
+type stageMetrics struct {
+	// linesDropped counts lines dropped by any stage, by reason.
+	linesDropped *prometheus.CounterVec
+}
+
+func newStageMetrics(reg prometheus.Registerer) *stageMetrics {
+	linesDropped := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "loki_process_dropped_lines_total",
+		Help: "A count of all log lines dropped as a result of a pipeline stage",
+	}, []string{"reason"})
+
+	return &stageMetrics{
+		linesDropped: util.MustRegisterOrGet(reg, linesDropped).(*prometheus.CounterVec),
+	}
 }
 
 func newStageWithOpts(
@@ -77,22 +95,13 @@ func newStageWithOpts(
 	case cfg.ReplaceConfig != nil:
 		s = newReplaceStage(*cfg.ReplaceConfig, opts)
 	case cfg.LimitConfig != nil:
-		s, err = newLimitStage(*cfg.LimitConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newLimitStage(*cfg.LimitConfig, opts)
 	case cfg.DropConfig != nil:
-		s, err = newDropStage(*cfg.DropConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newDropStage(*cfg.DropConfig, opts)
 	case cfg.MultilineConfig != nil:
 		s = newMultilineStage(*cfg.MultilineConfig, opts)
 	case cfg.PackConfig != nil:
-		s, err = newPackStage(*cfg.PackConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newPackStage(*cfg.PackConfig, opts)
 	case cfg.LabelKeepConfig != nil:
 		s = newLabelKeepStage(*cfg.LabelKeepConfig, opts)
 	case cfg.LabelDropConfig != nil:
@@ -110,10 +119,7 @@ func newStageWithOpts(
 	case cfg.DecolorizeConfig != nil:
 		s = newDecolorizeStage(*cfg.DecolorizeConfig, opts)
 	case cfg.SamplingConfig != nil:
-		s, err = newSamplingStage(*cfg.SamplingConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newSamplingStage(*cfg.SamplingConfig, opts)
 	case cfg.EventLogMessageConfig != nil:
 		s = newEventLogMessageStage(cfg.EventLogMessageConfig, opts)
 	case cfg.WindowsEventConfig != nil:
