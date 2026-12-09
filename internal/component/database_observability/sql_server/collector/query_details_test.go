@@ -566,20 +566,20 @@ func TestQueryDetails_with_mixed_validated_unvalidated_schemas_emits_when_unvali
 	base := time.Now()
 	c.now = func() time.Time { return base }
 	key := queryMetricsKey{database: testDatabase, queryHash: testHash}
-	queryText := "SELECT * FROM [dbo].[customers] c JOIN [reporting].[orders] o ON c.id = o.customer_id"
+	queryText := "SELECT * FROM [dbo].[customers] c JOIN [reporting].[orders] o ON c.id = o.customer_id JOIN [sys].[objects] s ON s.id = c.id"
 	poll := func() {
 		t.Helper()
 		expectQueryText(t, mock, []string{testHash}, []driver.Value{queryHashBytes, queryText})
 		require.NoError(t, c.collect(context.Background()))
 	}
 
-	// Poll 1: schema dbo is validated, while schema reporting is missing.
+	// Poll 1: schema dbo is validated, while schemas reporting and sys are missing.
 	poll()
 	require.Eventually(t, func() bool {
 		return len(lokiClient.Received()) == 2
 	}, 5*time.Second, 20*time.Millisecond)
-	require.Contains(t, c.unvalidated[key], "reporting")
-	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":false}]"`, lokiClient.Received()[1].Line)
+	require.Equal(t, map[string]struct{}{"reporting": {}, "sys": {}}, c.unvalidated[key])
+	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":false},{\"table\":\"sys.objects\",\"validated\":false}]"`, lokiClient.Received()[1].Line)
 
 	// Poll 2: throttled while reporting is still missing.
 	c.now = func() time.Time { return base.Add(time.Minute) }
@@ -588,7 +588,8 @@ func TestQueryDetails_with_mixed_validated_unvalidated_schemas_emits_when_unvali
 	require.Contains(t, c.unvalidated[key], "reporting")
 	require.Len(t, lokiClient.Received(), 2)
 
-	// Poll 3: reporting metadata arrives, so the query emits again with both tables validated.
+	// Poll 3: reporting metadata arrives while sys never does. Any missing schema appearing
+	// triggers one retry, after which only sys is still tracked.
 	tableRegistry.SetTablesForDatabase(testDatabase, []*tableInfo{customers, orders})
 	readyAt := base.Add(2 * time.Minute)
 	c.now = func() time.Time { return readyAt }
@@ -597,8 +598,14 @@ func TestQueryDetails_with_mixed_validated_unvalidated_schemas_emits_when_unvali
 		return len(lokiClient.Received()) == 4
 	}, 5*time.Second, 20*time.Millisecond)
 	require.Equal(t, readyAt, c.lastEmittedAt[key])
-	require.NotContains(t, c.unvalidated, key)
-	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":true}]"`, lokiClient.Received()[3].Line)
+	require.Equal(t, map[string]struct{}{"sys": {}}, c.unvalidated[key])
+	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":true},{\"table\":\"sys.objects\",\"validated\":false}]"`, lokiClient.Received()[3].Line)
+
+	// Poll 4: nothing changed since the retry, so the throttle holds.
+	c.now = func() time.Time { return readyAt.Add(time.Minute) }
+	poll()
+	require.Equal(t, readyAt, c.lastEmittedAt[key])
+	require.Len(t, lokiClient.Received(), 4)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
