@@ -8,6 +8,7 @@ name: Check signed commits
 # checkout is the base branch (the default for this trigger), never PR code, and
 # the tool only reads commit metadata through the API.
 on:
+  # zizmor: ignore[dangerous-triggers] see above
   pull_request_target:
     types: [opened, reopened, synchronize]
 
