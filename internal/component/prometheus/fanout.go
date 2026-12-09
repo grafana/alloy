@@ -445,6 +445,11 @@ func (a *appenderV2) AppendExemplars(ref storage.SeriesRef, l labels.Labels, exe
 	if a.start.IsZero() {
 		a.start = time.Now()
 	}
+	if ref == 0 {
+		// Remote Write 1.0 sends exemplars without samples as ref 0. Look up
+		// the id only. An exemplar must not add a series to the label store.
+		ref = storage.SeriesRef(a.fanout.ls.GetGlobalRefID(l))
+	}
 
 	var (
 		multiErr   error

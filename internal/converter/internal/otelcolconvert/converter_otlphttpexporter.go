@@ -80,7 +80,7 @@ type clientKeepalive struct {
 }
 
 // effectiveClientKeepalive returns the keep-alive settings of cfg. Upstream
-// disables keep-alives when the keepalive section is unset.
+// disables keep-alives when the keepalive section is None.
 func effectiveClientKeepalive(cfg confighttp.ClientConfig) clientKeepalive {
 	ka := cfg.Keepalive.Get()
 	if ka == nil {
