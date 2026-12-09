@@ -41,5 +41,4 @@ jobs:
       - name: Check signed commits
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DEMO_UNSIGNED: "1" # DEMO ONLY
         run: go run -C tools ./cmd signedcommits check
