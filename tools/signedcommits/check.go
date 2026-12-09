@@ -50,8 +50,9 @@ Reads GITHUB_TOKEN and the run context from the GitHub Actions environment.`,
 func check(ctx context.Context) error {
 	var event struct {
 		PullRequest struct {
-			Number int
-			User   struct{ Login string }
+			Number  int
+			Commits int
+			User    struct{ Login string }
 		} `json:"pull_request"`
 	}
 	data, err := os.ReadFile(os.Getenv("GITHUB_EVENT_PATH"))
@@ -85,6 +86,11 @@ func check(ctx context.Context) error {
 
 	unsigned := unsignedCommits(commits)
 	if len(unsigned) == 0 {
+		// The API lists at most 250 commits. Don't claim everything is signed
+		// when some commits could not be checked.
+		if len(commits) < event.PullRequest.Commits {
+			return fmt.Errorf("checked only %d of %d commits: the API lists at most 250", len(commits), event.PullRequest.Commits)
+		}
 		return markSigned(ctx, client, owner, repo, pr)
 	}
 
