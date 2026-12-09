@@ -130,6 +130,17 @@ func (m *Mimir) Cleanup() {
 	_ = harness.DeleteManifest(m.namespace, mimirManifest)
 }
 
+// labelMatchers returns the PromQL matchers selecting testName's series that
+// also carry every label in matchLabels, in sorted order. Values are quoted so
+// a quote or backslash in them cannot break the query.
+func labelMatchers(testName string, matchLabels map[string]string) string {
+	matchers := testNameLabel + "=" + strconv.Quote(testName)
+	for _, name := range slices.Sorted(maps.Keys(matchLabels)) {
+		matchers += "," + name + "=" + strconv.Quote(matchLabels[name])
+	}
+	return matchers
+}
+
 // QueryMetrics polls Mimir for series labelled with alloy_test_name=testName
 // and asserts every expected metric name is present.
 func (m *Mimir) QueryMetrics(t *testing.T, testName string, expectedMetrics []string) {
@@ -145,10 +156,7 @@ func (m *Mimir) QueryMetricsWithLabelMatch(t *testing.T, testName string, expect
 	t.Helper()
 	mimirURL := m.endpoint("/prometheus/api/v1/")
 
-	selector := testNameLabel + "=\"" + testName + "\""
-	for _, name := range slices.Sorted(maps.Keys(matchLabels)) {
-		selector += "," + name + "=\"" + matchLabels[name] + "\""
-	}
+	selector := labelMatchers(testName, matchLabels)
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		queryURL, err := url.Parse(mimirURL + "series")
@@ -191,7 +199,7 @@ func (m *Mimir) QueryPositive(t *testing.T, testName string, metrics []string) {
 			queryURL, err := url.Parse(base)
 			require.NoError(c, err)
 			values := queryURL.Query()
-			values.Set("query", metric+"{"+testNameLabel+"=\""+testName+"\"}")
+			values.Set("query", metric+"{"+labelMatchers(testName, nil)+"}")
 			queryURL.RawQuery = values.Encode()
 			resp := curl(c, queryURL.String(), nil)
 
@@ -227,10 +235,7 @@ func (m *Mimir) QuerySampleTimestamps(t *testing.T, testName, metric, window str
 	t.Helper()
 	base := m.endpoint("/prometheus/api/v1/query")
 
-	selector := testNameLabel + "=\"" + testName + "\""
-	for _, name := range slices.Sorted(maps.Keys(matchLabels)) {
-		selector += "," + name + "=\"" + matchLabels[name] + "\""
-	}
+	selector := labelMatchers(testName, matchLabels)
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		queryURL, err := url.Parse(base)
@@ -292,7 +297,7 @@ func (m *Mimir) QueryHistograms(t *testing.T, testName string, metrics []string,
 			queryURL, err := url.Parse(base)
 			require.NoError(c, err)
 			values := queryURL.Query()
-			values.Set("query", metric+"{"+testNameLabel+"=\""+testName+"\"}")
+			values.Set("query", metric+"{"+labelMatchers(testName, nil)+"}")
 			queryURL.RawQuery = values.Encode()
 			resp := curl(c, queryURL.String(), nil)
 
@@ -374,7 +379,7 @@ func numericField(data map[string]any, field string) (float64, error) {
 func (m *Mimir) QueryMetricWithLabelsPresent(t *testing.T, testName, metricName string, labelNames ...string) {
 	t.Helper()
 
-	matchers := testNameLabel + "=\"" + testName + "\""
+	matchers := labelMatchers(testName, nil)
 	for _, labelName := range labelNames {
 		matchers += "," + labelName + "=~\".+\""
 	}
