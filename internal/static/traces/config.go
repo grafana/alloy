@@ -28,7 +28,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	prom_config "github.com/prometheus/common/config"
 	"go.opentelemetry.io/collector/component/componenttest"
-	"go.opentelemetry.io/collector/config/configopaque"
 	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/confmap/provider/yamlprovider"
 	otel_exporter "go.opentelemetry.io/collector/exporter"
@@ -293,6 +292,65 @@ type OAuth2Config struct {
 	Timeout        time.Duration    `yaml:"timeout,omitempty"`
 }
 
+// oauth2ConfigRevealed has the same YAML shape as OAuth2Config, but its secrets
+// are plain strings. SecretString always marshals as "<secret>", so this type
+// carries the real values into the OTel config.
+type oauth2ConfigRevealed struct {
+	ClientID       string                   `yaml:"client_id"`
+	ClientSecret   string                   `yaml:"client_secret"`
+	EndpointParams url.Values               `yaml:"endpoint_params,omitempty"`
+	TokenURL       string                   `yaml:"token_url"`
+	Scopes         []string                 `yaml:"scopes,omitempty"`
+	TLS            tlsClientSettingRevealed `yaml:"tls,omitempty"`
+	Timeout        time.Duration            `yaml:"timeout,omitempty"`
+}
+
+// tlsClientSettingRevealed is the revealed form of TLSClientSetting.
+type tlsClientSettingRevealed struct {
+	CAFile                   string        `yaml:"ca_file,omitempty"`
+	CAPem                    string        `yaml:"ca_pem,omitempty"`
+	IncludeSystemCACertsPool bool          `yaml:"include_system_ca_certs_pool"`
+	CertFile                 string        `yaml:"cert_file,omitempty"`
+	CertPem                  string        `yaml:"cert_pem,omitempty"`
+	KeyFile                  string        `yaml:"key_file,omitempty"`
+	KeyPem                   string        `yaml:"key_pem,omitempty"`
+	MinVersion               string        `yaml:"min_version,omitempty"`
+	MaxVersion               string        `yaml:"max_version,omitempty"`
+	CipherSuites             []string      `yaml:"cipher_suites,omitempty"`
+	ReloadInterval           time.Duration `yaml:"reload_interval"`
+	Insecure                 bool          `yaml:"insecure"`
+	InsecureSkipVerify       bool          `yaml:"insecure_skip_verify"`
+	ServerNameOverride       string        `yaml:"server_name_override,omitempty"`
+}
+
+// revealed returns c with secrets as plain strings.
+func (c *OAuth2Config) revealed() oauth2ConfigRevealed {
+	return oauth2ConfigRevealed{
+		ClientID:       c.ClientID,
+		ClientSecret:   string(c.ClientSecret),
+		EndpointParams: c.EndpointParams,
+		TokenURL:       c.TokenURL,
+		Scopes:         c.Scopes,
+		TLS: tlsClientSettingRevealed{
+			CAFile:                   c.TLS.CAFile,
+			CAPem:                    string(c.TLS.CAPem),
+			IncludeSystemCACertsPool: c.TLS.IncludeSystemCACertsPool,
+			CertFile:                 c.TLS.CertFile,
+			CertPem:                  string(c.TLS.CertPem),
+			KeyFile:                  c.TLS.KeyFile,
+			KeyPem:                   string(c.TLS.KeyPem),
+			MinVersion:               c.TLS.MinVersion,
+			MaxVersion:               c.TLS.MaxVersion,
+			CipherSuites:             c.TLS.CipherSuites,
+			ReloadInterval:           c.TLS.ReloadInterval,
+			Insecure:                 c.TLS.Insecure,
+			InsecureSkipVerify:       c.TLS.InsecureSkipVerify,
+			ServerNameOverride:       c.TLS.ServerNameOverride,
+		},
+		Timeout: c.Timeout,
+	}
+}
+
 // RemoteWriteConfig controls the configuration of an exporter
 type RemoteWriteConfig struct {
 	Endpoint    string `yaml:"endpoint,omitempty"`
@@ -544,7 +602,7 @@ func (c *InstanceConfig) extensions() (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		extensions[getAuthExtensionName(exporterName)] = remoteWriteConfig.Oauth2
+		extensions[getAuthExtensionName(exporterName)] = remoteWriteConfig.Oauth2.revealed()
 	}
 	if c.JaegerRemoteSampling != nil {
 		if len(c.JaegerRemoteSampling) == 0 {
@@ -982,17 +1040,6 @@ func orderProcessors(processors []string, splitPipelines bool) [][]string {
 func otelcolConfigFromStringMap(otelMapStructure map[string]any, factories *otelcol.Factories) (*otelcol.Config, error) {
 	var b bytes.Buffer
 	enc := yaml.NewEncoder(&b)
-
-	enc.SetHook(func(in any) (ok bool, out any, err error) {
-		switch v := in.(type) {
-		case SecretString:
-			return true, string(v), nil
-		case configopaque.String:
-			return true, string(v), nil
-		default:
-			return false, nil, nil
-		}
-	})
 
 	if err := enc.Encode(otelMapStructure); err != nil {
 		return nil, err
