@@ -249,8 +249,8 @@ func (p *Processor) Update(args component.Arguments) error {
 		p.consumer.SetConsumers(tracesProcessor, metricsProcessor, logsProcessor)
 	}
 	// Reject data until a later update starts.
-	onFailed := func() {
-		p.consumer.SetConsumers(nil, nil, nil)
+	onFailed := func(err error) {
+		p.consumer.SetStartError(err)
 	}
 
 	// Schedule the components to run once our component is running.

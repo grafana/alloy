@@ -61,7 +61,7 @@ type Scheduler struct {
 type scheduled struct {
 	ctx        context.Context
 	onStarted  func()
-	onFailed   func()
+	onFailed   func(err error)
 	host       otelcomponent.Host
 	components []otelcomponent.Component
 }
@@ -94,12 +94,13 @@ func NewWithPauseCallbacks(l *slog.Logger, onPause func(context.Context), onResu
 //
 // onStarted is called once all the new components have started, before any data reaches them.
 // It is expected to point the wrapping consumer of the Alloy component at the new components.
-// onFailed is called instead if a component failed to start. All the new components are then
-// stopped, and it is expected to make the wrapping consumer reject data until a later Schedule succeeds.
+// onFailed is called instead, with the start error, if a component failed to start. All the new
+// components are then stopped, and it is expected to make the wrapping consumer reject data until
+// a later Schedule succeeds.
 //
 // Schedule doesn't wait for Run to switch to the new components. If it is
 // called again before Run takes them, only the latest set is started.
-func (cs *Scheduler) Schedule(ctx context.Context, onStarted func(), onFailed func(), h otelcomponent.Host, cc ...otelcomponent.Component) {
+func (cs *Scheduler) Schedule(ctx context.Context, onStarted func(), onFailed func(err error), h otelcomponent.Host, cc ...otelcomponent.Component) {
 	cs.pendingMut.Lock()
 	replaced := cs.pending
 	cs.pending = &scheduled{ctx: ctx, onStarted: onStarted, onFailed: onFailed, host: h, components: cc}
@@ -229,7 +230,7 @@ func (cs *Scheduler) Run(ctx context.Context) error {
 			// the failure and a later Schedule tries again.
 			cs.log.Error("failed to start scheduled components", "err", err)
 			stopComponents(s.ctx, cs.log, s.components...)
-			s.onFailed()
+			s.onFailed(err)
 		} else {
 			running = started
 			s.onStarted()

@@ -4,6 +4,7 @@ package lazyconsumer
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -37,6 +38,8 @@ type Consumer struct {
 	// when the calls take too long to return, and Resume replaces it.
 	inflightCtx    context.Context
 	cancelInflight context.CancelFunc
+	// startErr is set by SetStartError. Calls are rejected with it until SetConsumers is called.
+	startErr error
 
 	metricsConsumer otelconsumer.Metrics
 	logsConsumer    otelconsumer.Logs
@@ -169,6 +172,19 @@ func (c *Consumer) SetConsumers(t otelconsumer.Traces, m otelconsumer.Metrics, l
 	c.metricsConsumer = m
 	c.logsConsumer = l
 	c.tracesConsumer = t
+	c.startErr = nil
+}
+
+// SetStartError makes the consumer reject data with err, because the components it forwards to
+// failed to start. It lasts until SetConsumers is called.
+func (c *Consumer) SetStartError(err error) {
+	c.mut.Lock()
+	defer c.mut.Unlock()
+
+	c.metricsConsumer = nil
+	c.logsConsumer = nil
+	c.tracesConsumer = nil
+	c.startErr = err
 }
 
 // Pause stops the consumer from forwarding new data until Resume is called. Consume* calls made
@@ -293,6 +309,9 @@ func tryEnter[T any](c *Consumer, get func(*Consumer) T) (T, context.Context, <-
 	}
 	if c.resumed != nil {
 		return zero, nil, c.resumed, nil
+	}
+	if c.startErr != nil {
+		return zero, nil, nil, fmt.Errorf("component failed to start: %w", c.startErr)
 	}
 
 	c.inflight++

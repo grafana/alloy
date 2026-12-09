@@ -246,8 +246,8 @@ func (e *Exporter) Update(args component.Arguments) error {
 		e.consumer.SetConsumers(tracesExporter, metricsExporter, logsExporter)
 	}
 	// Reject data until a later update starts.
-	onFailed := func() {
-		e.consumer.SetConsumers(nil, nil, nil)
+	onFailed := func(err error) {
+		e.consumer.SetStartError(err)
 	}
 
 	// Schedule the components to run once our component is running.

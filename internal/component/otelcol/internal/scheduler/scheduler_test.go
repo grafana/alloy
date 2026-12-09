@@ -39,7 +39,7 @@ func TestScheduler(t *testing.T) {
 		// Schedule our component, which should notify the started trigger once it is
 		// running.
 		component, started, _ := newTriggerComponent()
-		cs.Schedule(t.Context(), func() {}, func() {}, h, component)
+		cs.Schedule(t.Context(), func() {}, func(error) {}, h, component)
 		require.NoError(t, started.Wait(5*time.Second), "component did not start")
 	})
 
@@ -59,12 +59,12 @@ func TestScheduler(t *testing.T) {
 		// Schedule our component, which should notify the started and stopped
 		// trigger once it starts and stops respectively.
 		component, started, stopped := newTriggerComponent()
-		cs.Schedule(t.Context(), func() {}, func() {}, h, component)
+		cs.Schedule(t.Context(), func() {}, func(error) {}, h, component)
 
 		// Wait for the component to start, and then unschedule all components, which
 		// should cause our running component to terminate.
 		require.NoError(t, started.Wait(5*time.Second), "component did not start")
-		cs.Schedule(t.Context(), func() {}, func() {}, h)
+		cs.Schedule(t.Context(), func() {}, func(error) {}, h)
 		require.NoError(t, stopped.Wait(5*time.Second), "component did not shutdown")
 	})
 
@@ -95,7 +95,7 @@ func TestScheduler(t *testing.T) {
 		// Schedule our component, which should notify the started and stopped
 		// trigger once it starts and stops respectively.
 		component, started, stopped := newTriggerComponent()
-		cs.Schedule(ctx, func() {}, func() {}, h, component)
+		cs.Schedule(ctx, func() {}, func(error) {}, h, component)
 
 		require.EventuallyWithT(t, func(t *assert.CollectT) {
 			assert.Equal(t, 1, toInt(pauseCalls), "pause callbacks should be called on schedule")
@@ -105,7 +105,7 @@ func TestScheduler(t *testing.T) {
 		// Wait for the component to start, and then unschedule all components, which
 		// should cause our running component to terminate.
 		require.NoError(t, started.Wait(5*time.Second), "component did not start")
-		cs.Schedule(ctx, func() {}, func() {}, h)
+		cs.Schedule(ctx, func() {}, func(error) {}, h)
 
 		require.EventuallyWithT(t, func(t *assert.CollectT) {
 			assert.Equal(t, 2, toInt(pauseCalls), "pause callback should be called on second schedule")
@@ -142,7 +142,7 @@ func TestScheduler(t *testing.T) {
 		// Schedule our component which will notify our trigger when Shutdown gets
 		// called.
 		component, started, stopped := newTriggerComponent()
-		cs.Schedule(ctx, func() {}, func() {}, h, component)
+		cs.Schedule(ctx, func() {}, func(error) {}, h, component)
 
 		// Wait for the component to start, and then stop our scheduler, which
 		// should cause our running component to terminate.
@@ -169,7 +169,7 @@ func TestScheduler_Async(t *testing.T) {
 
 		release := make(chan struct{})
 		old, oldStarted, oldStopped := newBlockingShutdownComponent(release)
-		cs.Schedule(t.Context(), func() {}, func() {}, h, old)
+		cs.Schedule(t.Context(), func() {}, func(error) {}, h, old)
 		require.NoError(t, oldStarted.Wait(timeout), "old component did not start")
 
 		// The old component blocks in Shutdown, as a component does when it
@@ -177,7 +177,7 @@ func TestScheduler_Async(t *testing.T) {
 		updated := atomic.NewBool(false)
 		next, nextStarted, _ := newTriggerComponent()
 		requireReturns(t, timeout, func() {
-			cs.Schedule(t.Context(), func() { updated.Store(true) }, func() {}, h, next)
+			cs.Schedule(t.Context(), func() { updated.Store(true) }, func(error) {}, h, next)
 		})
 		require.NoError(t, oldStopped.Wait(timeout), "old component was not stopped")
 		require.False(t, updated.Load(), "consumers changed before the old component stopped")
@@ -203,8 +203,8 @@ func TestScheduler_Async(t *testing.T) {
 		t.Cleanup(func() { close(release) })
 		skipped, skippedStarted, skippedStopped := newBlockingShutdownComponent(release)
 		latest, latestStarted, _ := newTriggerComponent()
-		cs.Schedule(t.Context(), func() {}, func() {}, h, skipped)
-		requireReturns(t, timeout, func() { cs.Schedule(t.Context(), func() {}, func() {}, h, latest) })
+		cs.Schedule(t.Context(), func() {}, func(error) {}, h, skipped)
+		requireReturns(t, timeout, func() { cs.Schedule(t.Context(), func() {}, func(error) {}, h, latest) })
 		require.NoError(t, skippedStopped.Wait(timeout), "replaced component was not shut down")
 
 		componenttest.RunInBackground(t, cs.Run)
@@ -221,7 +221,7 @@ func TestScheduler_Async(t *testing.T) {
 
 		release := make(chan struct{})
 		old, oldStarted, oldStopped := newBlockingShutdownComponent(release)
-		cs.Schedule(t.Context(), func() {}, func() {}, h, old)
+		cs.Schedule(t.Context(), func() {}, func(error) {}, h, old)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		runDone := make(chan error, 1)
@@ -234,7 +234,7 @@ func TestScheduler_Async(t *testing.T) {
 
 		// Schedule while Run exits, then let Run exit.
 		next, nextStarted, nextStopped := newTriggerComponent()
-		requireReturns(t, timeout, func() { cs.Schedule(t.Context(), func() {}, func() {}, h, next) })
+		requireReturns(t, timeout, func() { cs.Schedule(t.Context(), func() {}, func(error) {}, h, next) })
 		close(release)
 		select {
 		case err := <-runDone:
@@ -254,7 +254,7 @@ func TestScheduler_Async(t *testing.T) {
 		)
 
 		c, started, stopped := newTriggerComponent()
-		cs.Schedule(t.Context(), func() {}, func() {}, h, c)
+		cs.Schedule(t.Context(), func() {}, func(error) {}, h, c)
 
 		// select picks at random when both cases are ready, so try many times.
 		canceled, cancel := context.WithCancel(t.Context())
@@ -338,14 +338,14 @@ func TestScheduler_StuckPause(t *testing.T) {
 		}()
 
 		component1, started1, stopped1 := newTriggerComponent()
-		cs.Schedule(ctx, func() {}, func() {}, host, component1)
+		cs.Schedule(ctx, func() {}, func(error) {}, host, component1)
 		synctest.Wait()
 		require.True(t, triggered(started1), "component did not start")
 
 		// The next pause never finishes, so the update waits for it.
 		stuck.Store(true)
 		component2, started2, stopped2 := newTriggerComponent()
-		cs.Schedule(ctx, func() {}, func() {}, host, component2)
+		cs.Schedule(ctx, func() {}, func(error) {}, host, component2)
 		synctest.Wait()
 		require.False(t, triggered(started2), "the update should wait for the pause")
 		require.False(t, triggered(stopped1), "the running component should not stop")
@@ -391,7 +391,7 @@ func TestScheduler_SlowPause(t *testing.T) {
 		}()
 
 		component1, started1, _ := newTriggerComponent()
-		cs.Schedule(ctx, func() {}, func() {}, host, component1)
+		cs.Schedule(ctx, func() {}, func(error) {}, host, component1)
 		synctest.Wait()
 		require.True(t, triggered(started1), "component did not start")
 		require.Equal(t, component.HealthTypeHealthy, cs.CurrentHealth().Health)
@@ -399,7 +399,7 @@ func TestScheduler_SlowPause(t *testing.T) {
 		// The next update waits for the pause.
 		slow.Store(true)
 		component2, started2, _ := newTriggerComponent()
-		cs.Schedule(ctx, func() {}, func() {}, host, component2)
+		cs.Schedule(ctx, func() {}, func(error) {}, host, component2)
 
 		time.Sleep(10 * time.Second)
 		synctest.Wait()
@@ -452,7 +452,7 @@ func TestScheduler_FailedStart(t *testing.T) {
 					return nil
 				},
 			}
-			cs.Schedule(ctx, func() { failedStarted.Store(true) }, func() { failedFailed.Store(true) }, h, failing)
+			cs.Schedule(ctx, func() { failedStarted.Store(true) }, func(error) { failedFailed.Store(true) }, h, failing)
 			synctest.Wait()
 
 			require.False(t, failedStarted.Load(), "onStarted was called for a failed start")
@@ -467,7 +467,7 @@ func TestScheduler_FailedStart(t *testing.T) {
 
 			recovered := &atomic.Bool{}
 			next, nextStarted, _ := newTriggerComponent()
-			cs.Schedule(ctx, func() { recovered.Store(true) }, func() {}, h, next)
+			cs.Schedule(ctx, func() { recovered.Store(true) }, func(error) {}, h, next)
 			synctest.Wait()
 
 			require.True(t, triggered(nextStarted), "the later component did not start")
@@ -504,7 +504,7 @@ func TestScheduler_FailedStart(t *testing.T) {
 			}
 			onStarted := &atomic.Bool{}
 			onFailed := &atomic.Bool{}
-			cs.Schedule(ctx, func() { onStarted.Store(true) }, func() { onFailed.Store(true) }, h, good, failing)
+			cs.Schedule(ctx, func() { onStarted.Store(true) }, func(error) { onFailed.Store(true) }, h, good, failing)
 			synctest.Wait()
 
 			require.True(t, triggered(goodStarted), "the good component did not start")
@@ -561,7 +561,7 @@ func TestScheduler_ReloadWithLazyConsumer(t *testing.T) {
 			return nil
 		}}
 
-		cs.Schedule(ctx, func() { consumer.SetConsumers(oldConsumer, nil, nil) }, func() {}, h, oldComponent)
+		cs.Schedule(ctx, func() { consumer.SetConsumers(oldConsumer, nil, nil) }, func(error) {}, h, oldComponent)
 		synctest.Wait()
 
 		callDone := make(chan struct{})
@@ -573,7 +573,7 @@ func TestScheduler_ReloadWithLazyConsumer(t *testing.T) {
 
 		// The reload waits for the call in flight, so the old component keeps running.
 		newComponent, newStarted, _ := newTriggerComponent()
-		cs.Schedule(ctx, func() { consumer.SetConsumers(newConsumer, nil, nil) }, func() {}, h, newComponent)
+		cs.Schedule(ctx, func() { consumer.SetConsumers(newConsumer, nil, nil) }, func(error) {}, h, newComponent)
 		synctest.Wait()
 		require.False(t, oldStopped.Load(), "the old component was stopped with a call in flight")
 		require.False(t, triggered(newStarted), "the new component started with a call in flight")
