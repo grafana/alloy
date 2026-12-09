@@ -71,7 +71,9 @@ type File struct {
 
 	// bufferedLines stores lines that were read from an old file handle before
 	// it was closed during file rotation.
-	bufferedLines []Line
+	bufferedLines []bufferedLine
+	// bufferedOffset is the offset where bufferedLines[0] starts.
+	bufferedOffset int64
 }
 
 // Next returns the next available line from the file.
@@ -84,9 +86,10 @@ func (f *File) Next() (*Line, error) {
 	// These are lines that were read from the old file handle before it was closed,
 	// ensuring we don't lose any data during file rotation.
 	if len(f.bufferedLines) > 0 {
-		line := f.bufferedLines[0]
+		buffered := f.bufferedLines[0]
 		f.bufferedLines = f.bufferedLines[1:]
-		return &line, nil
+		f.bufferedOffset = buffered.offset
+		return &buffered.line, nil
 	}
 
 	text, err := f.reader.next()
@@ -122,10 +125,17 @@ func (f *File) makeLine(text string) (*Line, error) {
 	}
 
 	return &Line{
-		Text:   text,
-		Offset: offset,
-		Time:   time.Now(),
+		Text: text,
+		Time: time.Now(),
 	}, nil
+}
+
+// Offset returns the byte offset after the last line returned by Next or Flush.
+func (f *File) Offset() int64 {
+	if len(f.bufferedLines) > 0 {
+		return f.bufferedOffset
+	}
+	return f.reader.position()
 }
 
 // Size returns the current size of the file in bytes.
@@ -189,33 +199,40 @@ func (f *File) handleTruncation() error {
 // to ensure we don't lose any data from the old file before switching to the new one.
 // drain is best effort and will stop if it encounters any errors.
 func (f *File) drain() {
+	f.bufferedOffset = f.reader.position()
 	for {
 		text, err := f.reader.next()
 		if err != nil {
 			if text != "" {
-				f.bufferedLines = append(f.bufferedLines, Line{
-					Text:   text,
-					Offset: f.reader.position(),
-					Time:   time.Now(),
+				f.bufferedLines = append(f.bufferedLines, bufferedLine{
+					line: Line{
+						Text: text,
+						Time: time.Now(),
+					},
+					offset: f.reader.position(),
 				})
 			}
 
 			// flush any remaining data in buffer
 			text, _ = f.reader.flush()
 			if text != "" {
-				f.bufferedLines = append(f.bufferedLines, Line{
-					Text:   text,
-					Offset: f.reader.position(),
-					Time:   time.Now(),
+				f.bufferedLines = append(f.bufferedLines, bufferedLine{
+					line: Line{
+						Text: text,
+						Time: time.Now(),
+					},
+					offset: f.reader.position(),
 				})
 			}
 
 			return
 		}
-		f.bufferedLines = append(f.bufferedLines, Line{
-			Text:   text,
-			Offset: f.reader.position(),
-			Time:   time.Now(),
+		f.bufferedLines = append(f.bufferedLines, bufferedLine{
+			line: Line{
+				Text: text,
+				Time: time.Now(),
+			},
+			offset: f.reader.position(),
 		})
 	}
 }

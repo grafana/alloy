@@ -47,11 +47,11 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "test", Offset: 5}, nil)
-		verifyResult(t, file, &Line{Text: testString, Offset: 4104}, nil)
-		verifyResult(t, file, &Line{Text: "hello", Offset: 4110}, nil)
-		verifyResult(t, file, &Line{Text: "world", Offset: 4116}, nil)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, &Line{Text: "test"}, 5, nil)
+		verifyResult(t, file, &Line{Text: testString}, 4104, nil)
+		verifyResult(t, file, &Line{Text: "hello"}, 4110, nil)
+		verifyResult(t, file, &Line{Text: "world"}, 4116, nil)
+		verifyResult(t, file, nil, 4116, io.EOF)
 	})
 
 	t.Run("read", func(t *testing.T) {
@@ -72,10 +72,10 @@ func TestFile(t *testing.T) {
 			require.NoError(t, err)
 			defer file.Close()
 
-			verifyResult(t, file, &Line{Text: "hello", Offset: first}, nil)
-			verifyResult(t, file, &Line{Text: "world", Offset: middle}, nil)
-			verifyResult(t, file, &Line{Text: "test", Offset: end}, nil)
-			verifyResult(t, file, nil, io.EOF)
+			verifyResult(t, file, &Line{Text: "hello"}, first, nil)
+			verifyResult(t, file, &Line{Text: "world"}, middle, nil)
+			verifyResult(t, file, &Line{Text: "test"}, end, nil)
+			verifyResult(t, file, nil, end, io.EOF)
 		})
 
 		t.Run("skip first", func(t *testing.T) {
@@ -86,9 +86,9 @@ func TestFile(t *testing.T) {
 			require.NoError(t, err)
 			defer file.Close()
 
-			verifyResult(t, file, &Line{Text: "world", Offset: middle}, nil)
-			verifyResult(t, file, &Line{Text: "test", Offset: end}, nil)
-			verifyResult(t, file, nil, io.EOF)
+			verifyResult(t, file, &Line{Text: "world"}, middle, nil)
+			verifyResult(t, file, &Line{Text: "test"}, end, nil)
+			verifyResult(t, file, nil, end, io.EOF)
 		})
 
 		t.Run("last", func(t *testing.T) {
@@ -99,8 +99,8 @@ func TestFile(t *testing.T) {
 			require.NoError(t, err)
 			defer file.Close()
 
-			verifyResult(t, file, &Line{Text: "test", Offset: end}, nil)
-			verifyResult(t, file, nil, io.EOF)
+			verifyResult(t, file, &Line{Text: "test"}, end, nil)
+			verifyResult(t, file, nil, end, io.EOF)
 		})
 	})
 
@@ -115,12 +115,12 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "hello", Offset: 6}, nil)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, &Line{Text: "hello"}, 6, nil)
+		verifyResult(t, file, nil, 6, io.EOF)
 		appendToFile(t, name, "rld\n")
 		require.NoError(t, file.Wait(t.Context()))
-		verifyResult(t, file, &Line{Text: "world", Offset: 12}, nil)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, &Line{Text: "world"}, 12, nil)
+		verifyResult(t, file, nil, 12, io.EOF)
 	})
 
 	t.Run("truncate in place keeps file handle", func(t *testing.T) {
@@ -137,14 +137,14 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "before-truncate", Offset: 16}, nil)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, &Line{Text: "before-truncate"}, 16, nil)
+		verifyResult(t, file, nil, 16, io.EOF)
 
 		original := file.file
 		truncateFile(t, name, "after-truncate\n")
 		require.NoError(t, file.Wait(t.Context()))
 		require.Same(t, original, file.file, "truncation should not close and reopen the file")
-		verifyResult(t, file, &Line{Text: "after-truncate", Offset: 15}, nil)
+		verifyResult(t, file, &Line{Text: "after-truncate"}, 15, nil)
 	})
 
 	t.Run("truncate", func(t *testing.T) {
@@ -161,17 +161,17 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "a really long string goes here", Offset: 31}, nil)
-		verifyResult(t, file, &Line{Text: "hello", Offset: 37}, nil)
-		verifyResult(t, file, &Line{Text: "world", Offset: 43}, nil)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, &Line{Text: "a really long string goes here"}, 31, nil)
+		verifyResult(t, file, &Line{Text: "hello"}, 37, nil)
+		verifyResult(t, file, &Line{Text: "world"}, 43, nil)
+		verifyResult(t, file, nil, 43, io.EOF)
 
 		truncateFile(t, name, "h311o\nw0r1d\nendofworld\n")
 		require.NoError(t, file.Wait(t.Context()))
 
-		verifyResult(t, file, &Line{Text: "h311o", Offset: 6}, nil)
-		verifyResult(t, file, &Line{Text: "w0r1d", Offset: 12}, nil)
-		verifyResult(t, file, &Line{Text: "endofworld", Offset: 23}, nil)
+		verifyResult(t, file, &Line{Text: "h311o"}, 6, nil)
+		verifyResult(t, file, &Line{Text: "w0r1d"}, 12, nil)
+		verifyResult(t, file, &Line{Text: "endofworld"}, 23, nil)
 	})
 
 	t.Run("stopped during wait", func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "hello", Offset: 6}, nil)
+		verifyResult(t, file, &Line{Text: "hello"}, 6, nil)
 		ctx, cancel := context.WithCancel(t.Context())
 
 		go func() {
@@ -210,9 +210,9 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "hello", Offset: 6}, nil)
+		verifyResult(t, file, &Line{Text: "hello"}, 6, nil)
 		removeFile(t, name)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, nil, 6, io.EOF)
 		ctx, cancel := context.WithCancel(t.Context())
 
 		go func() {
@@ -233,7 +233,7 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		file.Close()
 
-		verifyResult(t, file, nil, fs.ErrClosed)
+		verifyResult(t, file, nil, 0, fs.ErrClosed)
 	})
 
 	t.Run("file rotation drains remaining lines from old file", func(t *testing.T) {
@@ -251,8 +251,8 @@ func TestFile(t *testing.T) {
 		defer file.Close()
 
 		// Read first two lines
-		verifyResult(t, file, &Line{Text: "line1", Offset: 6}, nil)
-		verifyResult(t, file, &Line{Text: "line2", Offset: 12}, nil)
+		verifyResult(t, file, &Line{Text: "line1"}, 6, nil)
+		verifyResult(t, file, &Line{Text: "line2"}, 12, nil)
 
 		// Rotate the file
 		rotateFile(t, name, "newline1\nnewline2\n")
@@ -260,16 +260,16 @@ func TestFile(t *testing.T) {
 		// After rotation is detected, drain() should read all remaining
 		// lines from the old file (line3, line4, partial) before reading from the new file.
 		// Verify we get the remaining old lines first, then new lines
-		verifyResult(t, file, &Line{Text: "line3", Offset: 18}, nil)
-		verifyResult(t, file, &Line{Text: "line4", Offset: 24}, nil)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, &Line{Text: "line3"}, 18, nil)
+		verifyResult(t, file, &Line{Text: "line4"}, 24, nil)
+		verifyResult(t, file, nil, 24, io.EOF)
 		require.NoError(t, file.Wait(t.Context()))
-		verifyResult(t, file, &Line{Text: "partial", Offset: 31}, nil)
+		verifyResult(t, file, &Line{Text: "partial"}, 31, nil)
 
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, nil, 31, io.EOF)
 		require.NoError(t, file.Wait(t.Context()))
-		verifyResult(t, file, &Line{Text: "newline1", Offset: 9}, nil)
-		verifyResult(t, file, &Line{Text: "newline2", Offset: 18}, nil)
+		verifyResult(t, file, &Line{Text: "newline1"}, 9, nil)
+		verifyResult(t, file, &Line{Text: "newline2"}, 18, nil)
 	})
 
 	t.Run("deleted while reading", func(t *testing.T) {
@@ -294,12 +294,12 @@ func TestFile(t *testing.T) {
 			_ = os.Remove(name)
 		}()
 
-		verifyResult(t, file, &Line{Text: "1", Offset: 2}, nil)
-		verifyResult(t, file, &Line{Text: "2", Offset: 4}, nil)
+		verifyResult(t, file, &Line{Text: "1"}, 2, nil)
+		verifyResult(t, file, &Line{Text: "2"}, 4, nil)
 		<-appended
-		verifyResult(t, file, &Line{Text: "3", Offset: 6}, nil)
+		verifyResult(t, file, &Line{Text: "3"}, 6, nil)
 		close(deleteNow)
-		verifyResult(t, file, &Line{Text: "4", Offset: 8}, nil)
+		verifyResult(t, file, &Line{Text: "4"}, 8, nil)
 	})
 
 	t.Run("should handle atomic writes", func(t *testing.T) {
@@ -317,14 +317,14 @@ func TestFile(t *testing.T) {
 		defer file.Close()
 
 		// Read first two lines
-		verifyResult(t, file, &Line{Text: "line1", Offset: 6}, nil)
-		verifyResult(t, file, &Line{Text: "line2", Offset: 12}, nil)
+		verifyResult(t, file, &Line{Text: "line1"}, 6, nil)
+		verifyResult(t, file, &Line{Text: "line2"}, 12, nil)
 		atomicWrite(t, name, "line1\nline2\nline3\nline4\nnewline1\n")
-		verifyResult(t, file, &Line{Text: "line3", Offset: 18}, nil)
-		verifyResult(t, file, &Line{Text: "line4", Offset: 24}, nil)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, &Line{Text: "line3"}, 18, nil)
+		verifyResult(t, file, &Line{Text: "line4"}, 24, nil)
+		verifyResult(t, file, nil, 24, io.EOF)
 		require.NoError(t, file.Wait(t.Context()))
-		verifyResult(t, file, &Line{Text: "newline1", Offset: 33}, nil)
+		verifyResult(t, file, &Line{Text: "newline1"}, 33, nil)
 	})
 
 	t.Run("should handle atomic writes with new content", func(t *testing.T) {
@@ -342,15 +342,15 @@ func TestFile(t *testing.T) {
 		defer file.Close()
 
 		// Read first two lines
-		verifyResult(t, file, &Line{Text: "line1", Offset: 6}, nil)
-		verifyResult(t, file, &Line{Text: "line2", Offset: 12}, nil)
+		verifyResult(t, file, &Line{Text: "line1"}, 6, nil)
+		verifyResult(t, file, &Line{Text: "line2"}, 12, nil)
 		atomicWrite(t, name, "newline1\n")
 		// Because we buffer lines when file is deleted we still get line3 and line4.
-		verifyResult(t, file, &Line{Text: "line3", Offset: 18}, nil)
-		verifyResult(t, file, &Line{Text: "line4", Offset: 24}, nil)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, &Line{Text: "line3"}, 18, nil)
+		verifyResult(t, file, &Line{Text: "line4"}, 24, nil)
+		verifyResult(t, file, nil, 24, io.EOF)
 		require.NoError(t, file.Wait(t.Context()))
-		verifyResult(t, file, &Line{Text: "newline1", Offset: 9}, nil)
+		verifyResult(t, file, &Line{Text: "newline1"}, 9, nil)
 	})
 
 	t.Run("UTF-16LE", func(t *testing.T) {
@@ -361,14 +361,14 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "2025-03-11 11:11:02.58 Server      Microsoft SQL Server 2019 (RTM) - 15.0.2000.5 (X64) ", Offset: 180}, nil)
-		verifyResult(t, file, &Line{Text: "	Sep 24 2019 13:48:23 ", Offset: 228}, nil)
-		verifyResult(t, file, &Line{Text: "	Copyright (C) 2019 Microsoft Corporation", Offset: 314}, nil)
-		verifyResult(t, file, &Line{Text: "	Enterprise Edition (64-bit) on Windows Server 2022 Standard 10.0 <X64> (Build 20348: ) (Hypervisor)", Offset: 518}, nil)
-		verifyResult(t, file, &Line{Text: "", Offset: 522}, nil)
-		verifyResult(t, file, &Line{Text: "2025-03-11 11:11:02.71 Server      UTC adjustment: 1:00", Offset: 636}, nil)
-		verifyResult(t, file, &Line{Text: "2025-03-11 11:11:02.71 Server      (c) Microsoft Corporation.", Offset: 762}, nil)
-		verifyResult(t, file, &Line{Text: "2025-03-11 11:11:02.72 Server      All rights reserved.", Offset: 876}, nil)
+		verifyResult(t, file, &Line{Text: "2025-03-11 11:11:02.58 Server      Microsoft SQL Server 2019 (RTM) - 15.0.2000.5 (X64) "}, 180, nil)
+		verifyResult(t, file, &Line{Text: "	Sep 24 2019 13:48:23 "}, 228, nil)
+		verifyResult(t, file, &Line{Text: "	Copyright (C) 2019 Microsoft Corporation"}, 314, nil)
+		verifyResult(t, file, &Line{Text: "	Enterprise Edition (64-bit) on Windows Server 2022 Standard 10.0 <X64> (Build 20348: ) (Hypervisor)"}, 518, nil)
+		verifyResult(t, file, &Line{Text: ""}, 522, nil)
+		verifyResult(t, file, &Line{Text: "2025-03-11 11:11:02.71 Server      UTC adjustment: 1:00"}, 636, nil)
+		verifyResult(t, file, &Line{Text: "2025-03-11 11:11:02.71 Server      (c) Microsoft Corporation."}, 762, nil)
+		verifyResult(t, file, &Line{Text: "2025-03-11 11:11:02.72 Server      All rights reserved."}, 876, nil)
 	})
 
 	t.Run("should detect UTF-16LE encoding from BOM", func(t *testing.T) {
@@ -385,7 +385,7 @@ func TestFile(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		verifyResult(t, file, &Line{Text: "Hello, 世界", Offset: 24}, nil)
+		verifyResult(t, file, &Line{Text: "Hello, 世界"}, 24, nil)
 		file.Close()
 
 		enc = unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM).NewEncoder()
@@ -403,7 +403,7 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "newline", Offset: 42}, nil)
+		verifyResult(t, file, &Line{Text: "newline"}, 42, nil)
 	})
 
 	t.Run("should detect UTF-16BE encoding from BOM", func(t *testing.T) {
@@ -420,7 +420,7 @@ func TestFile(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		verifyResult(t, file, &Line{Text: "Hello, 世界", Offset: 24}, nil)
+		verifyResult(t, file, &Line{Text: "Hello, 世界"}, 24, nil)
 		file.Close()
 
 		enc = unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM).NewEncoder()
@@ -438,7 +438,7 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "newline", Offset: 42}, nil)
+		verifyResult(t, file, &Line{Text: "newline"}, 42, nil)
 	})
 
 	t.Run("should detect UTF-8 encoding from BOM", func(t *testing.T) {
@@ -454,7 +454,7 @@ func TestFile(t *testing.T) {
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "Hello, 世界", Offset: 18}, nil)
+		verifyResult(t, file, &Line{Text: "Hello, 世界"}, 18, nil)
 	})
 
 	var (
@@ -483,36 +483,36 @@ func TestFile(t *testing.T) {
 	})
 
 	t.Run("start from end", func(t *testing.T) {
-		startFromEndTest(t, "utf-8", nopEncoder, nopEncoder, false, 0, []Line{{Text: "line3", Offset: 18}})
-		startFromEndTest(t, "utf-16be", utf16beBOMEncoder, utf16beEncoder, false, 0, []Line{{Text: "line3", Offset: 38}})
-		startFromEndTest(t, "utf-16le", utf16leBOMEncoder, utf16leEncoder, false, 0, []Line{{Text: "line3", Offset: 38}})
+		startFromEndTest(t, "utf-8", nopEncoder, nopEncoder, false, 0, []Line{{Text: "line3"}}, []int64{18})
+		startFromEndTest(t, "utf-16be", utf16beBOMEncoder, utf16beEncoder, false, 0, []Line{{Text: "line3"}}, []int64{38})
+		startFromEndTest(t, "utf-16le", utf16leBOMEncoder, utf16leEncoder, false, 0, []Line{{Text: "line3"}}, []int64{38})
 	})
 
 	t.Run("start from end with start offset", func(t *testing.T) {
 		startFromEndTest(t, "utf-8", nopEncoder, nopEncoder, false, 6, []Line{
-			{Text: "line2", Offset: 12},
-			{Text: "line3", Offset: 18},
-		})
+			{Text: "line2"},
+			{Text: "line3"},
+		}, []int64{12, 18})
 		startFromEndTest(t, "utf-8-cr", nopEncoder, nopEncoder, true, 7, []Line{
-			{Text: "line2", Offset: 14},
-			{Text: "line3", Offset: 21},
-		})
+			{Text: "line2"},
+			{Text: "line3"},
+		}, []int64{14, 21})
 		startFromEndTest(t, "utf-16be", utf16beBOMEncoder, utf16beEncoder, false, 14, []Line{
-			{Text: "line2", Offset: 26},
-			{Text: "line3", Offset: 38},
-		})
+			{Text: "line2"},
+			{Text: "line3"},
+		}, []int64{26, 38})
 		startFromEndTest(t, "utf-16be-cr", utf16beBOMEncoder, utf16beEncoder, true, 16, []Line{
-			{Text: "line2", Offset: 30},
-			{Text: "line3", Offset: 44},
-		})
+			{Text: "line2"},
+			{Text: "line3"},
+		}, []int64{30, 44})
 		startFromEndTest(t, "utf-16le", utf16leBOMEncoder, utf16leEncoder, false, 14, []Line{
-			{Text: "line2", Offset: 26},
-			{Text: "line3", Offset: 38},
-		})
+			{Text: "line2"},
+			{Text: "line3"},
+		}, []int64{26, 38})
 		startFromEndTest(t, "utf-16le", utf16leBOMEncoder, utf16leEncoder, true, 16, []Line{
-			{Text: "line2", Offset: 30},
-			{Text: "line3", Offset: 44},
-		})
+			{Text: "line2"},
+			{Text: "line3"},
+		}, []int64{30, 44})
 	})
 }
 
@@ -534,10 +534,10 @@ func compressionTest(t *testing.T, name, compression string, enc *encoding.Encod
 		})
 		require.NoError(t, err)
 
-		verifyResult(t, file, &Line{Text: "line1", Offset: offsets[0]}, nil)
-		verifyResult(t, file, &Line{Text: "line2", Offset: offsets[1]}, nil)
-		verifyResult(t, file, &Line{Text: "line3", Offset: offsets[2]}, nil)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, &Line{Text: "line1"}, offsets[0], nil)
+		verifyResult(t, file, &Line{Text: "line2"}, offsets[1], nil)
+		verifyResult(t, file, &Line{Text: "line3"}, offsets[2], nil)
+		verifyResult(t, file, nil, offsets[2], io.EOF)
 		require.NoError(t, file.Close())
 
 		file, err = NewFile(logging.NewSlogNop(), &Config{
@@ -552,14 +552,14 @@ func compressionTest(t *testing.T, name, compression string, enc *encoding.Encod
 		require.NoError(t, err)
 		defer file.Close()
 
-		verifyResult(t, file, &Line{Text: "line2", Offset: offsets[1]}, nil)
-		verifyResult(t, file, &Line{Text: "line3", Offset: offsets[2]}, nil)
-		verifyResult(t, file, nil, io.EOF)
+		verifyResult(t, file, &Line{Text: "line2"}, offsets[1], nil)
+		verifyResult(t, file, &Line{Text: "line3"}, offsets[2], nil)
+		verifyResult(t, file, nil, offsets[2], io.EOF)
 	})
 }
 
-func startFromEndTest(t *testing.T, name string, encoder, appendEncoder *encoding.Encoder, useCR bool, offset int64, expected []Line) {
-	verify := func(t *testing.T, f *File, line *Line) {
+func startFromEndTest(t *testing.T, name string, encoder, appendEncoder *encoding.Encoder, useCR bool, offset int64, expected []Line, expectedOffsets []int64) {
+	verify := func(t *testing.T, f *File, line *Line, expectedOffset int64) {
 		t.Helper()
 		for {
 			got, err := f.Next()
@@ -569,7 +569,7 @@ func startFromEndTest(t *testing.T, name string, encoder, appendEncoder *encodin
 			}
 
 			require.Equal(t, line.Text, got.Text)
-			require.Equal(t, line.Offset, got.Offset)
+			require.Equal(t, expectedOffset, f.Offset())
 			return
 		}
 	}
@@ -609,8 +609,8 @@ func startFromEndTest(t *testing.T, name string, encoder, appendEncoder *encodin
 
 		appendToFile(t, name, toAppend)
 
-		for _, line := range expected {
-			verify(t, file, &line)
+		for i, line := range expected {
+			verify(t, file, &line, expectedOffsets[i])
 		}
 	})
 }
@@ -679,7 +679,7 @@ func createCompressedFile(t *testing.T, name, compression string, reader io.Read
 	return path
 }
 
-func verifyResult(t *testing.T, f *File, expectedLine *Line, expectedErr error) {
+func verifyResult(t *testing.T, f *File, expectedLine *Line, expectedOffset int64, expectedErr error) {
 	t.Helper()
 	line, err := f.Next()
 	require.ErrorIs(t, err, expectedErr)
@@ -687,8 +687,8 @@ func verifyResult(t *testing.T, f *File, expectedLine *Line, expectedErr error) 
 		require.Nil(t, line)
 	} else {
 		require.Equal(t, expectedLine.Text, line.Text)
-		require.Equal(t, expectedLine.Offset, line.Offset)
 	}
+	require.Equal(t, expectedOffset, f.Offset())
 }
 
 var benchLine *Line

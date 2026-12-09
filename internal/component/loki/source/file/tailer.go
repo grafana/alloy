@@ -95,13 +95,7 @@ func (t *tailer) Run(ctx, stop context.Context) {
 }
 
 func (t *tailer) initRun() (int64, error) {
-	fi, err := os.Stat(t.key.Path)
-	if err != nil {
-		return 0, fmt.Errorf("failed to tail file: %w", err)
-	}
-
 	startFromEnd := t.tailFromEnd
-
 	pos, err := t.positions.Get(t.key.Path, t.key.Labels)
 	if err != nil {
 		switch t.onPositionsFileError {
@@ -126,6 +120,11 @@ func (t *tailer) initRun() (int64, error) {
 		if err != nil {
 			return 0, fmt.Errorf("failed to get file position with empty labels: %w", err)
 		}
+	}
+
+	fi, err := os.Stat(t.key.Path)
+	if err != nil {
+		return 0, fmt.Errorf("failed to tail file: %w", err)
 	}
 
 	// NOTE: The code assumes that if a position is available and that the file is smaller than the position, then
@@ -227,7 +226,7 @@ func (t *tailer) tail(ctx, stop context.Context, pos int64) {
 			return
 		}
 
-		readOffset = line.Offset
+		readOffset = t.file.Offset()
 		t.metrics.readLines.WithLabelValues(t.key.Path).Inc()
 		full := t.batcher.Add(push.Entry{
 			Timestamp: line.Time,
