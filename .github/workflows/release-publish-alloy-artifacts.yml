@@ -98,7 +98,7 @@ jobs:
   # every release binary embeds the same UI assets.
   build_ui:
     name: Build Alloy UI
-    container: grafana/alloy-build-image:v0.1.39@sha256:f1169d4f72898768a3481ccb2413c6bf41929acb909a8c9f9e780ca2e5c1bf02
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
     runs-on:
       labels: github-hosted-ubuntu-x64-large
     needs:
@@ -128,7 +128,7 @@ jobs:
 
   build_alloy:
     name: Build Alloy
-    container: grafana/alloy-build-image:v0.1.39@sha256:f1169d4f72898768a3481ccb2413c6bf41929acb909a8c9f9e780ca2e5c1bf02
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
     runs-on:
       labels: github-hosted-ubuntu-x64-large
     needs:
@@ -252,7 +252,7 @@ jobs:
 
   build_alloy_windows_installer:
     name: Build Alloy Windows installer with signed executables
-    container: grafana/alloy-build-image:v0.1.39@sha256:f1169d4f72898768a3481ccb2413c6bf41929acb909a8c9f9e780ca2e5c1bf02
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
     runs-on:
       labels: github-hosted-ubuntu-x64-large
     needs:
@@ -363,7 +363,7 @@ jobs:
 
   upload_release_artifacts:
     name: Upload release artifacts
-    container: grafana/alloy-build-image:v0.1.39@sha256:f1169d4f72898768a3481ccb2413c6bf41929acb909a8c9f9e780ca2e5c1bf02
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
     runs-on:
       labels: github-hosted-ubuntu-x64-large
     needs:
