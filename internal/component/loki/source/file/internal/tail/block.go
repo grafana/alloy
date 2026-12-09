@@ -22,7 +22,8 @@ const (
 
 // blockUntilEvent blocks until it detects a file system event for the given file or the context is canceled.
 // It polls the file system to detect modifications, truncations, deletions, or renames.
-// The pos parameter is the current file position and is used to detect truncation events.
+// prevSize is the number of bytes already read from the file. A smaller file means it was
+// truncated, a larger one means new data was written.
 // Returns the detected event type, or eventCanceled if the context is canceled.
 func blockUntilEvent(ctx context.Context, f *os.File, prevSize int64, cfg *Config) event {
 	// NOTE: it is important that we stat the open file here. Later we do os.Stat(cfg.Filename)
