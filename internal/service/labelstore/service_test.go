@@ -24,6 +24,19 @@ func TestAddingMarker(t *testing.T) {
 	require.Len(t, mapping.labelsHashToGlobal, 1)
 }
 
+func TestGetGlobalRefIDDoesNotAdd(t *testing.T) {
+	mapping := newLabelStore(slog.New(slog.DiscardHandler), prometheus.DefaultRegisterer)
+	l := labels.FromStrings("__name__", "test")
+
+	require.Zero(t, mapping.GetGlobalRefID(l))
+	require.Empty(t, mapping.labelsHashToGlobal)
+	require.Zero(t, mapping.GetGlobalRefID(labels.EmptyLabels()))
+
+	globalID := mapping.GetOrAddGlobalRefID(l)
+	require.Equal(t, globalID, mapping.GetGlobalRefID(l))
+	require.Len(t, mapping.labelsHashToGlobal, 1)
+}
+
 func TestAddingDifferentMarkers(t *testing.T) {
 	mapping := newLabelStore(slog.New(slog.DiscardHandler), prometheus.DefaultRegisterer)
 	l := labels.FromStrings("__name__", "test")
