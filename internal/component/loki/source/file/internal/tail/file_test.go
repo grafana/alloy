@@ -589,6 +589,24 @@ func compressionTest(t *testing.T, name, compression string, enc *encoding.Encod
 		verifyResult(t, file, &Line{Text: "line3"}, offsets[2], nil)
 		verifyResult(t, file, nil, offsets[2], io.EOF)
 
+		// Starting from the end isn't supported for compressed files, so the file is read from the start.
+		fromEnd, err := NewFile(logging.NewSlogNop(), &Config{
+			Filename: fileName,
+			WatcherConfig: WatcherConfig{
+				MinPollFrequency: 50 * time.Millisecond,
+				MaxPollFrequency: 50 * time.Millisecond,
+			},
+			Compression:  compression,
+			StartFromEnd: true,
+		})
+		require.NoError(t, err)
+		defer fromEnd.Close()
+
+		verifyResult(t, fromEnd, &Line{Text: "line1"}, offsets[0], nil)
+		verifyResult(t, fromEnd, &Line{Text: "line2"}, offsets[1], nil)
+		verifyResult(t, fromEnd, &Line{Text: "line3"}, offsets[2], nil)
+		verifyResult(t, fromEnd, nil, offsets[2], io.EOF)
+
 		// An offset past the decompressed data means the file was already read, so opening it
 		// succeeds and there is nothing left to read.
 		past, err := NewFile(logging.NewSlogNop(), &Config{

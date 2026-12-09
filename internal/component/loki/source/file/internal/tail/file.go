@@ -62,9 +62,11 @@ func NewFile(logger *slog.Logger, cfg *Config) (*File, error) {
 
 // startOffset returns the offset to start reading f at and whether to start at its end instead.
 func startOffset(f *os.File, cfg *Config) (int64, bool, error) {
-	// Offsets of compressed files count decompressed bytes, so they can't be compared with the file size.
+	// Compressed files skip both checks. The offset counts decompressed bytes but the file size is in
+	// compressed bytes, so comparing them says nothing. And a compressed file is read once and not
+	// expected to grow, so starting at its end would skip all of it.
 	if cfg.Compression != "" {
-		return cfg.Offset, cfg.StartFromEnd, nil
+		return cfg.Offset, false, nil
 	}
 
 	fi, err := f.Stat()
