@@ -151,9 +151,10 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 	database := target.database
 
 	hashes := c.tracker.GetQueryHashes(database)
+	now := c.now()
 	if len(hashes) == 0 {
 		// query_metrics is enabled but nothing is tracked yet: emit nothing.
-		c.pruneThrottle(nil)
+		c.pruneThrottle(now)
 		return nil
 	}
 
@@ -166,11 +167,8 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 		return err
 	}
 
-	now := c.now()
-
-	// seen collects every (database, query_hash) returned this cycle, including
-	// throttled ones, so pruneThrottle only drops queries that truly left Query
-	// Store rather than those merely skipped by the throttle.
+	// seen deduplicates query hashes because a hash can map to multiple
+	// query_text_id rows.
 	seen := map[queryMetricsKey]struct{}{}
 
 	err = withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
@@ -226,7 +224,7 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 		return err
 	}
 
-	c.pruneThrottle(seen)
+	c.pruneThrottle(now)
 	return nil
 }
 
@@ -291,9 +289,7 @@ func (c *QueryDetails) emit(database, queryHash, queryText string) map[string]st
 	return missingSchemas
 }
 
-// anySchemaAvailable reports whether at least one previously missing schema is
-// now in the registry. Any-of avoids a schema that never appears (e.g. sys)
-// blocking retries for the others; each retry shrinks the tracked set.
+// anySchemaAvailable reports whether at least one previously missing schema is now in the registry.
 func (c *QueryDetails) anySchemaAvailable(database string, missingSchemas map[string]struct{}) bool {
 	if c.tableRegistry == nil {
 		return false
@@ -514,11 +510,10 @@ func isSQLServerTypeStart(char byte) bool {
 		char == '_'
 }
 
-// pruneThrottle drops throttle entries whose (database, query_hash) was not
-// observed this cycle so the map stays bounded as queries leave Query Store.
-func (c *QueryDetails) pruneThrottle(seen map[queryMetricsKey]struct{}) {
-	for key := range c.lastEmittedAt {
-		if _, ok := seen[key]; !ok {
+// pruneThrottle drops entries whose last emission was at least EmitInterval ago.
+func (c *QueryDetails) pruneThrottle(now time.Time) {
+	for key, last := range c.lastEmittedAt {
+		if now.Sub(last) >= database_observability.EmitInterval {
 			delete(c.lastEmittedAt, key)
 			delete(c.unvalidated, key)
 		}
