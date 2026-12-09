@@ -1,5 +1,7 @@
 package config
 
+import "slices"
+
 // instrumentationValues are the values Beyla's schema accepts at "MetricsConfig.instrumentations".
 var instrumentationValues = []string{
 	"*",
@@ -100,6 +102,15 @@ var tracePrinterValues = []string{
 	"json",
 	"json_indent",
 	"text",
+}
+
+// instrumentCudaValues are the values Beyla accepts at "ebpf.instrument_cuda".
+// Beyla's schema declares an integer, but its parser accepts only these names.
+var instrumentCudaValues = []string{"auto", "off", "on"}
+
+// validInstrumentCuda reports whether v is an accepted "ebpf.instrument_cuda" value.
+func validInstrumentCuda(v string) bool {
+	return slices.Contains(instrumentCudaValues, v)
 }
 
 // validTracePrinter reports whether v is an accepted "trace_printer" value.
