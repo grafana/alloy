@@ -85,10 +85,6 @@ func check(ctx context.Context) error {
 	}
 
 	unsigned := unsignedCommits(commits)
-	// DEMO ONLY: pretend the last commit is unsigned. Remove before merging.
-	if os.Getenv("DEMO_UNSIGNED") != "" && len(commits) > 0 {
-		unsigned = append(unsigned, commits[len(commits)-1].GetSHA())
-	}
 	if len(unsigned) == 0 {
 		// The API lists at most 250 commits. Don't claim everything is signed
 		// when some commits could not be checked.
