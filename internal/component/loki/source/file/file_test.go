@@ -160,6 +160,52 @@ func TestComponent(t *testing.T) {
 	})
 }
 
+func TestComponentStops(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	t.Run("stop while retrying unreadable file", func(t *testing.T) {
+		runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "app.log")
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				require.NoError(t, err)
+
+				recv := env.NewReceiver(t)
+				ctrl, stop := env.Run(t, "loki.source.file", Arguments{
+					Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+						"__path__": path,
+					})},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileWatch: FileWatch{MinPollFrequency: 10 * time.Millisecond, MaxPollFrequency: 50 * time.Millisecond},
+					FileMatch: match,
+				})
+
+				comp, err := ctrl.GetComponent()
+				require.NoError(t, err)
+				c := comp.(*Component)
+
+				_, err = f.WriteString("line 1\n")
+				require.NoError(t, err)
+				recv.Next(t, 1)
+
+				// Rotate to a file that can't be opened, so the tailer keeps retrying to reopen it.
+				require.NoError(t, f.Close())
+				require.NoError(t, os.Rename(path, path+".1"))
+				f = createUnreadable(t, path)
+				defer func() { f.Close() }()
+
+				// Fake time only advances while every goroutine is blocked, so the tailer retries meanwhile.
+				time.Sleep(time.Second)
+				require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.filesActive))
+
+				// stop waits for the component and its tailers to exit, so it only returns once the tailer stopped retrying.
+				stop()
+				require.Equal(t, float64(0), testutil.ToFloat64(c.metrics.filesActive))
+			})
+		})
+	})
+}
+
 func TestUpdateRemoveFileWhileReading(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
@@ -403,6 +449,55 @@ func TestRemoveTarget(t *testing.T) {
 					lines = append(lines, entry.Line)
 				}
 				require.Equal(t, []string{"line 1", "line 2", "line 3", "line 4", "line 5"}, lines)
+			})
+		})
+	})
+
+	t.Run("stop retrying unreadable file when removed", func(t *testing.T) {
+		runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "app.log")
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				require.NoError(t, err)
+
+				recv := env.NewReceiver(t)
+				ctrl, _ := env.Run(t, "loki.source.file", Arguments{
+					Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+						"__path__": path,
+					})},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileWatch: FileWatch{MinPollFrequency: 10 * time.Millisecond, MaxPollFrequency: 50 * time.Millisecond},
+					FileMatch: match,
+				})
+
+				comp, err := ctrl.GetComponent()
+				require.NoError(t, err)
+				c := comp.(*Component)
+
+				_, err = f.WriteString("line 1\n")
+				require.NoError(t, err)
+				recv.Next(t, 1)
+
+				// Rotate to a file that can't be opened, so the tailer keeps retrying to reopen it.
+				require.NoError(t, f.Close())
+				require.NoError(t, os.Rename(path, path+".1"))
+				f = createUnreadable(t, path)
+				defer func() { f.Close() }()
+
+				// Fake time only advances while every goroutine is blocked, so the tailer retries meanwhile.
+				time.Sleep(time.Second)
+				require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.filesActive))
+
+				require.NoError(t, ctrl.Update(Arguments{
+					Targets:   []discovery.Target{},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileWatch: FileWatch{MinPollFrequency: 10 * time.Millisecond, MaxPollFrequency: 50 * time.Millisecond},
+					FileMatch: match,
+				}))
+
+				// The tailer stops retrying and exits once its target is removed.
+				time.Sleep(time.Second)
+				require.Equal(t, float64(0), testutil.ToFloat64(c.metrics.filesActive))
 			})
 		})
 	})
