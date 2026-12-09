@@ -73,7 +73,7 @@ From there you can also go to the component documentation or to its correspondin
 {{< admonition type="note" >}}
 Values marked as a [secret][] display only as the text `(secret)`.
 
-[secret]: ../../get-started/configuration-syntax/expressions/types_and_values/#secrets
+[secret]: ../../get-started/expressions/types_and_values/#secrets
 {{< /admonition >}}
 
 ### Clustering page
