@@ -232,6 +232,35 @@ func TestTableRegistryIsValid(t *testing.T) {
 	require.Equal(t, "books", resolved)
 }
 
+func TestTableRegistryHasSchema(t *testing.T) {
+	registry := NewTableRegistry()
+	registry.SetTablesForDatabase("books_store", []*tableInfo{
+		{database: "books_store", schema: "dbo", tableName: "rentals"},
+		{database: "books_store", schema: "sales", tableName: "orders"},
+	})
+	registry.SetTablesForDatabase("empty_database", nil)
+
+	t.Run("returns true for a collected schema", func(t *testing.T) {
+		require.True(t, registry.HasSchema("books_store", "dbo"))
+	})
+
+	t.Run("matches schema names case insensitively", func(t *testing.T) {
+		require.True(t, registry.HasSchema("books_store", "SALES"))
+	})
+
+	t.Run("returns false for an unknown schema", func(t *testing.T) {
+		require.False(t, registry.HasSchema("books_store", "archive"))
+	})
+
+	t.Run("returns false for an unknown database", func(t *testing.T) {
+		require.False(t, registry.HasSchema("missing", "dbo"))
+	})
+
+	t.Run("returns true for empty schema for a known database", func(t *testing.T) {
+		require.True(t, registry.HasSchema("books_store", ""))
+	})
+}
+
 func TestSchemaDetails(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
