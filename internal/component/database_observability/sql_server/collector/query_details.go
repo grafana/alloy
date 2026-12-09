@@ -57,7 +57,7 @@ type QueryDetails struct {
 	// to at most one emission per EmitInterval per query.
 	lastEmittedAt map[queryMetricsKey]time.Time
 	// unvalidated tracks the schemas that were unavailable when a query's
-	// parsed tables were emitted, so the query can retry when those schemas appear.
+	// parsed tables were emitted, so the query can retry when any of them appears.
 	unvalidated map[queryMetricsKey]map[string]struct{}
 
 	// now allows overriding time.Now() in tests.
@@ -203,7 +203,7 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 
 			if last, ok := c.lastEmittedAt[key]; ok && now.Sub(last) < database_observability.EmitInterval {
 				missingSchemas, pending := c.unvalidated[key]
-				if !pending || !c.tableRegistryContains(database, missingSchemas) {
+				if !pending || !c.anySchemaAvailable(database, missingSchemas) {
 					continue
 				}
 			}
@@ -291,16 +291,19 @@ func (c *QueryDetails) emit(database, queryHash, queryText string) map[string]st
 	return missingSchemas
 }
 
-func (c *QueryDetails) tableRegistryContains(database string, missingSchemas map[string]struct{}) bool {
+// anySchemaAvailable reports whether at least one previously missing schema is
+// now in the registry. Any-of avoids a schema that never appears (e.g. sys)
+// blocking retries for the others; each retry shrinks the tracked set.
+func (c *QueryDetails) anySchemaAvailable(database string, missingSchemas map[string]struct{}) bool {
 	if c.tableRegistry == nil {
 		return false
 	}
 	for schema := range missingSchemas {
-		if !c.tableRegistry.HasSchema(database, schema) {
-			return false
+		if c.tableRegistry.HasSchema(database, schema) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func stripSQLServerComments(queryText string) (string, error) {
