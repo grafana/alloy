@@ -61,15 +61,15 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		return nil, err
 	}
 
-	positionFile := filepath.Join(o.DataPath, "positions.yml")
+	positionPath := filepath.Join(o.DataPath, "positions.yml")
 	if args.LegacyPosition != nil {
-		if err := positions.ConvertLegacyPositionsFileJournal(args.LegacyPosition.File, args.LegacyPosition.Name, positionFile, o.ID, o.Logger); err != nil {
+		if err := positions.ConvertLegacyPositionsFileJournal(args.LegacyPosition.File, args.LegacyPosition.Name, positionPath, o.ID, o.Logger); err != nil {
 			return nil, err
 		}
 	}
 
 	positionsFile, err := positions.New(o.Logger, positions.Config{
-		Path: positionFile,
+		Path: positionPath,
 	})
 	if err != nil {
 		return nil, err
@@ -183,6 +183,7 @@ func (c *Component) reloadTailer() {
 	})
 
 	if err != nil {
+		c.tailer = nil
 		c.opts.Logger.Error("error creating journal tailer", "err", err, "path", c.args.Path)
 		c.healthErr = fmt.Errorf("error creating journal tailer: %w", err)
 	} else {
