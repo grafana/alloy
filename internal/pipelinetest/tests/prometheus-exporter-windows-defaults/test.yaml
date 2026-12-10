@@ -33,7 +33,7 @@ assert:
         labels:
           mode: partial
           values:
-            __name__: windows_cpu_time_total
+            __name__: windows_cpu_time_seconds_total
     - type: contains
       match:
         labels:
