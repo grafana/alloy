@@ -2,11 +2,9 @@ package convert
 
 import (
 	"errors"
-	"log/slog"
 	"sync"
 	"time"
 
-	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
@@ -26,7 +24,7 @@ type memorySeries struct {
 	labels   labels.Labels     // Labels used for writing.
 	metadata map[string]string // Extra (optional) metadata used for conversion.
 
-	id storage.SeriesRef // id returned by storage.Appender.
+	id storage.SeriesRef // id returned by storage.AppenderV2.
 
 	timestamp time.Time // Timestamp used for out-of-order detection.
 	lastSeen  time.Time // Timestamp used for garbage collection.
@@ -109,156 +107,78 @@ func (series *memorySeries) SetValue(newValue float64) {
 	series.value = newValue
 }
 
-// writeOptions describe what is written together with the sample of a series.
+// writeOptions carries what is appended together with a series' sample.
 type writeOptions struct {
-	// st is the start timestamp of the sample. 0 means unknown.
+	// st is the start timestamp of the sample. 0 means unknown. The appender
+	// decides how to store it, for example by injecting a zero sample.
 	st int64
-	// h and fh are set for native histograms, instead of the float value of the
-	// series.
+	// h and fh are set instead of the series' float value for native histograms.
 	h  *histogram.Histogram
 	fh *histogram.FloatHistogram
 	// exemplars of the sample.
 	exemplars []exemplar.Exemplar
-	// skipSample is set if the sample is out of order, i.e. older than the newest
-	// sample already written for the series, and must not be written.
-	// Its start timestamp and exemplars are still written.
-	skipSample bool
-
-	// log and logArgs report the errors of the start timestamp and the exemplars.
-	log     *slog.Logger
-	logArgs []any
+	// md is attached to the sample, together with the name of its metric family.
+	// It is nil if metadata is disabled.
+	md *memoryMetadata
 }
 
-// WriteTo appends the sample of the series to app, together with its start
-// timestamp and exemplars, in this order.
-func (series *memorySeries) WriteTo(app storage.Appender, ts time.Time, o writeOptions) error {
+// WriteTo appends the sample of the series to app, together with the start
+// timestamp, exemplars and metadata of o. This is one AppenderV2 call.
+func (series *memorySeries) WriteTo(app storage.AppenderV2, ts time.Time, o writeOptions) error {
 	series.Lock()
 	defer series.Unlock()
 
-	t := timestamp.FromTime(ts)
-	isHistogram := o.h != nil || o.fh != nil
-
-	// The appender rejects start timestamps that are not strictly older than the
-	// sample (ErrSTNewerThanSample) or that would be out of order (ErrOutOfOrderST).
-	// Both are expected - the latter is the steady-state case for long-lived
-	// counters - and are not logged.
-	err := series.writeSTZeroSample(app, t, o)
-	if err != nil && !errors.Is(err, storage.ErrOutOfOrderST) && !errors.Is(err, storage.ErrSTNewerThanSample) {
-		msg := "failed to inject start-timestamp zero sample"
-		if isHistogram {
-			msg = "failed to inject start-timestamp zero histogram"
-		}
-		o.log.Debug(msg, "series", series.labels.String(), "err", err)
+	// Inject the zero sample at most once per start timestamp, so multiple data
+	// points of the same series in one batch don't each emit a duplicate zero.
+	st := o.st
+	if st != 0 && st <= series.lastZeroST {
+		st = 0
 	}
 
-	var sampleErr error
-	switch {
-	case o.skipSample:
-		// Out of order: no sample, but the exemplars below are still written.
-	case isHistogram:
-		_, sampleErr = app.AppendHistogram(series.id, series.labels, t, o.h, o.fh)
-		if sampleErr != nil {
-			// The exemplars of a native histogram follow its sample.
-			return sampleErr
-		}
-	default:
-		var newID storage.SeriesRef
-		newID, sampleErr = app.Append(series.id, series.labels, t, series.value)
-		if sampleErr == nil && newID != series.id {
-			series.id = newID
-		}
+	opts := storage.AppendV2Options{Exemplars: o.exemplars}
+	if o.md != nil {
+		// AppenderV2 wants the metadata with every sample, even if it did not change.
+		opts.MetricFamilyName = o.md.Name
+		opts.Metadata = o.md.Get()
 	}
 
-	for _, e := range o.exemplars {
-		if _, err := app.AppendExemplar(series.id, series.labels, e); err != nil {
-			o.log.Error("failed to add exemplar", append(o.logArgs, "err", err)...)
-		}
-	}
-
-	return sampleErr
-}
-
-// writeSTZeroSample appends a synthetic zero sample (or an empty histogram, if
-// o has one) at the start timestamp of o ahead of the sample at t. It injects it
-// at most once per start timestamp, so multiple data points of the same series
-// in one batch don't each emit a duplicate zero. The caller must hold the lock.
-func (series *memorySeries) writeSTZeroSample(app storage.Appender, t int64, o writeOptions) error {
-	if o.st == 0 || o.st <= series.lastZeroST {
-		return nil
-	}
-
-	var (
-		newID storage.SeriesRef
-		err   error
-	)
-	if o.h != nil || o.fh != nil {
-		newID, err = app.AppendHistogramSTZeroSample(series.id, series.labels, t, o.st, o.h, o.fh)
-	} else {
-		newID, err = app.AppendSTZeroSample(series.id, series.labels, t, o.st)
-	}
-	if err != nil {
+	newID, err := app.Append(series.id, series.labels, st, timestamp.FromTime(ts), series.value, o.h, o.fh, opts)
+	// A partial error means the sample was written but some exemplars were not.
+	if err != nil && !errors.Is(err, &storage.AppendPartialError{}) {
 		return err
 	}
 
 	if newID != series.id {
 		series.id = newID
 	}
-	series.lastZeroST = o.st
+	if st != 0 {
+		series.lastZeroST = st
+	}
 
-	return nil
+	return err
 }
 
 type memoryMetadata struct {
 	sync.Mutex
 
-	// ID returned by the underlying storage.Appender.
-	ID   storage.SeriesRef
 	Name string
 
 	lastSeen time.Time
 	metadata metadata.Metadata
-
-	// Used for determining when a write needs to occur.
-	lastWrite, lastUpdate time.Time
 }
 
-// WriteTo writes the metadata to app if the metadata has changed since the
-// last update, otherwise WriteTo is a no-op.
-func (md *memoryMetadata) WriteTo(app storage.Appender, ts time.Time) error {
+// Get returns the metadata.
+func (md *memoryMetadata) Get() metadata.Metadata {
 	md.Lock()
 	defer md.Unlock()
-
-	if !md.lastWrite.Before(md.lastUpdate) {
-		return nil
-	}
-
-	labels := labels.FromStrings(model.MetricNameLabel, md.Name)
-
-	ref, err := app.UpdateMetadata(md.ID, labels, md.metadata)
-	if err != nil {
-		return err
-	}
-	if ref != md.ID {
-		md.ID = ref
-	}
-
-	md.lastWrite = md.lastUpdate
-	return nil
+	return md.metadata
 }
 
-// Update updates the metadata used by md. The next call to WriteTo will write
-// the new metadata only if m is different from the last metadata stored.
+// Update updates the metadata used by md.
 func (md *memoryMetadata) Update(m metadata.Metadata) {
 	md.Lock()
 	defer md.Unlock()
 
 	md.lastSeen = time.Now()
-
-	// Metadata hasn't changed; don't do anything.
-	if m == md.metadata {
-		return
-	}
-
 	md.metadata = m
-	md.lastUpdate = time.Now()
 }

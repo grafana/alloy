@@ -4,6 +4,7 @@ package testappender
 
 import (
 	"fmt"
+	"strings"
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/model"
@@ -149,6 +150,17 @@ func (app *Appender) UpdateMetadata(ref storage.SeriesRef, l labels.Labels, m me
 	familyName := l.Get(model.MetricNameLabel)
 	if familyName == "" {
 		return 0, fmt.Errorf("__name__ label missing: %w", tsdb.ErrInvalidSample)
+	}
+	// Like the Prometheus scrape loop, AppenderV2 callers attach the metadata of
+	// a histogram or summary to its _bucket, _sum and _count series. Map those
+	// back to the family, which is what the metadata is about.
+	if m.Type == model.MetricTypeHistogram || m.Type == model.MetricTypeSummary {
+		for _, suffix := range []string{"_bucket", "_sum", "_count"} {
+			if strings.HasSuffix(familyName, suffix) {
+				familyName = strings.TrimSuffix(familyName, suffix)
+				break
+			}
+		}
 	}
 	app.metadata[familyName] = m
 	return 0, nil
