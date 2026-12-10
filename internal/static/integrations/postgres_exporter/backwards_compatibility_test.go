@@ -113,6 +113,36 @@ func TestCompatibilityCollectorDSNs(t *testing.T) {
 	require.Nil(t, col, "disabling everything must not re-enable upstream defaults")
 }
 
+func TestCompatibilityCollectorDuplicateDSNs(t *testing.T) {
+	first := "postgresql://first.example/app"
+	second := "postgresql://second.example/app"
+	dsns := []string{first, first, second, first, second}
+	for _, tt := range []struct {
+		name          string
+		autodiscovery bool
+	}{
+		{name: "autodiscovery enabled", autodiscovery: true},
+		{name: "autodiscovery disabled"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := slices.Clone(dsns)
+			col, err := NewCollector(logging.NewSlogNop(), &Config{AutodiscoverDatabases: tt.autodiscovery}, dsns)
+			require.NoError(t, err)
+			c := col.(*compatibilityCollector)
+			require.Len(t, c.migrated, 2, "repeated DSNs must not produce duplicate migrated metrics")
+			require.Equal(t, before, dsns, "deduplication must not change the configured DSNs")
+			for i, server := range []string{"first.example:5432", "second.example:5432"} {
+				descs := make(chan *prometheus.Desc, 2)
+				c.migrated[i].Describe(descs)
+				close(descs)
+				for desc := range descs {
+					require.Contains(t, desc.String(), `server="`+server+`"`)
+				}
+			}
+		})
+	}
+}
+
 func TestLegacyServerLabel(t *testing.T) {
 	for dsn, want := range map[string]string{
 		"postgresql://user:secret@db.example:5433/app?sslmode=disable": "db.example:5433",

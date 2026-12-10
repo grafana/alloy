@@ -75,8 +75,8 @@ func isMigratedCollector(name string) bool {
 }
 
 // NewCollector builds the compatibility collectors for the configured DSNs.
-// Migrated legacy groups retain their server label and run for every configured
-// DSN, independently of autodiscovery filters. The legacy exporter runs those
+// Migrated legacy groups retain their server label and run once per unique
+// configured DSN, independently of autodiscovery filters. The legacy exporter runs those
 // groups only on configured ("master") DSNs, not on discovered databases.
 // Pre-existing standalone collectors retain their labels and first-DSN scope.
 // Upstream's combined replication_slots collector and metric names are retained.
@@ -114,7 +114,13 @@ func NewCollector(logger *slog.Logger, cfg *Config, dsns []string, options ...pg
 		result.standalone = col
 	}
 	if len(migrated) != 0 {
+		seen := make(map[string]struct{}, len(dsns))
 		for _, dsn := range dsns {
+			// Repeated configured DSNs would emit identical migrated series.
+			if _, exists := seen[dsn]; exists {
+				continue
+			}
+			seen[dsn] = struct{}{}
 			col, err := pg_collector.NewPostgresCollector(logger, cfg.ExcludeDatabases, dsn, migrated, opts...)
 			if err != nil {
 				return nil, err
