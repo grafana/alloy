@@ -44,6 +44,8 @@ func TestInterceptorAppendHooks(t *testing.T) {
 		v1      func(storage.Appender, storage.SeriesRef) (storage.SeriesRef, error)
 		v2      func(storage.AppenderV2, storage.SeriesRef) (storage.SeriesRef, error)
 		wantErr string
+		// rejectExemplars makes the next appender reject every exemplar.
+		rejectExemplars bool
 	}{
 		{
 			name: "sample",
@@ -96,7 +98,19 @@ func TestInterceptorAppendHooks(t *testing.T) {
 			v2: func(app storage.AppenderV2, ref storage.SeriesRef) (storage.SeriesRef, error) {
 				return app.Append(ref, metricLabels, 0, 123, 1, nil, nil, storage.AppendV2Options{Exemplars: []exemplar.Exemplar{ex}})
 			},
-			wantErr: errRejectedExemplar.Error(),
+			wantErr:         errRejectedExemplar.Error(),
+			rejectExemplars: true,
+		},
+		// Exemplars appended without a sample. The next appender has to know
+		// the series already, so it is only linked if it does.
+		{
+			name: "exemplars without a sample",
+			v1: func(app storage.Appender, ref storage.SeriesRef) (storage.SeriesRef, error) {
+				return app.AppendExemplar(ref, metricLabels, ex)
+			},
+			v2: func(app storage.AppenderV2, ref storage.SeriesRef) (storage.SeriesRef, error) {
+				return app.(storage.ExemplarAppenderV2).AppendExemplars(ref, metricLabels, []exemplar.Exemplar{ex})
+			},
 		},
 	} {
 		// TODO: Remove V1 when the V1 appenders are removed.
@@ -122,8 +136,8 @@ func TestInterceptorAppendHooks(t *testing.T) {
 				// newInterceptor returns an interceptor whose next appender
 				// records the refs it gets, and returns localRef.
 				newInterceptor := func(ls labelstore.LabelStore, localRef storage.SeriesRef) (*prometheus.Interceptor, *refRecordingAppender) {
-					rec := &refRecordingAppender{returnRef: localRef}
-					store := interceptorTestStorage{appender: rec, appenderV2: adapter.AppenderV1AsV2(rec)}
+					rec := &refRecordingAppender{returnRef: localRef, rejectExemplars: tc.rejectExemplars}
+					store := interceptorTestStorage{appender: rec, appenderV2: exemplarRefAppenderV2{AppenderV2: adapter.AppenderV1AsV2(rec), rec: rec}}
 					return NewInterceptor(componentID, &atomic.Bool{}, livedebugging.NewLiveDebugging(), ls, store), rec
 				}
 
@@ -169,12 +183,14 @@ func TestInterceptorAppendHooks(t *testing.T) {
 	}
 }
 
-// errRejectedExemplar is returned by refRecordingAppender for every exemplar.
+// errRejectedExemplar is returned by refRecordingAppender for every exemplar,
+// when it rejects them.
 var errRejectedExemplar = errors.New("rejected exemplar")
 
-// refRecordingAppender records the ref of the first append it gets, returns
-// returnRef from every append, and rejects every exemplar. The V2 tests wrap
-// it with the V1 adapter, so that both versions share this one fake.
+// refRecordingAppender records the ref of the first append it gets, and returns
+// returnRef from every append. It rejects every exemplar if rejectExemplars is
+// set. The V2 tests wrap it with the V1 adapter, so that both versions share
+// this one fake.
 //
 // Only the first ref is recorded, because the adapter splits an append with a
 // start timestamp into two V1 calls. The first call creates the link, so the
@@ -182,9 +198,10 @@ var errRejectedExemplar = errors.New("rejected exemplar")
 // would hide whether the first call was translated.
 type refRecordingAppender struct {
 	appenders.Noop
-	returnRef storage.SeriesRef
-	gotRef    storage.SeriesRef
-	recorded  bool
+	returnRef       storage.SeriesRef
+	gotRef          storage.SeriesRef
+	recorded        bool
+	rejectExemplars bool
 }
 
 func (a *refRecordingAppender) record(ref storage.SeriesRef) (storage.SeriesRef, error) {
@@ -202,8 +219,11 @@ func (a *refRecordingAppender) AppendHistogram(ref storage.SeriesRef, _ labels.L
 	return a.record(ref)
 }
 
-func (a *refRecordingAppender) AppendExemplar(storage.SeriesRef, labels.Labels, exemplar.Exemplar) (storage.SeriesRef, error) {
-	return 0, errRejectedExemplar
+func (a *refRecordingAppender) AppendExemplar(ref storage.SeriesRef, _ labels.Labels, _ exemplar.Exemplar) (storage.SeriesRef, error) {
+	if a.rejectExemplars {
+		return 0, errRejectedExemplar
+	}
+	return a.record(ref)
 }
 
 func (a *refRecordingAppender) AppendSTZeroSample(ref storage.SeriesRef, _ labels.Labels, _, _ int64) (storage.SeriesRef, error) {
@@ -212,6 +232,18 @@ func (a *refRecordingAppender) AppendSTZeroSample(ref storage.SeriesRef, _ label
 
 func (a *refRecordingAppender) AppendHistogramSTZeroSample(ref storage.SeriesRef, _ labels.Labels, _, _ int64, _ *histogram.Histogram, _ *histogram.FloatHistogram) (storage.SeriesRef, error) {
 	return a.record(ref)
+}
+
+// exemplarRefAppenderV2 is the adapted refRecordingAppender, except that
+// AppendExemplars records the ref and returns the ref of the series, like the
+// WAL does. The adapter returns the ref it got instead.
+type exemplarRefAppenderV2 struct {
+	storage.AppenderV2
+	rec *refRecordingAppender
+}
+
+func (a exemplarRefAppenderV2) AppendExemplars(ref storage.SeriesRef, _ labels.Labels, _ []exemplar.Exemplar) (storage.SeriesRef, error) {
+	return a.rec.record(ref)
 }
 
 type interceptorTestStorage struct {
