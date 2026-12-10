@@ -1,6 +1,8 @@
 package convert
 
 import (
+	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -107,59 +109,93 @@ func (series *memorySeries) SetValue(newValue float64) {
 	series.value = newValue
 }
 
-func (series *memorySeries) WriteTo(app storage.Appender, ts time.Time) error {
-	series.Lock()
-	defer series.Unlock()
+// writeOptions describe what is written together with the sample of a series.
+type writeOptions struct {
+	// st is the start timestamp of the sample. 0 means unknown.
+	st int64
+	// h and fh are set for native histograms, instead of the float value of the
+	// series.
+	h  *histogram.Histogram
+	fh *histogram.FloatHistogram
+	// exemplars of the sample.
+	exemplars []exemplar.Exemplar
+	// skipSample is set if the sample is out of order, i.e. older than the newest
+	// sample already written for the series, and must not be written.
+	// Its start timestamp and exemplars are still written.
+	skipSample bool
 
-	newID, err := app.Append(series.id, series.labels, timestamp.FromTime(ts), series.value)
-	if err != nil {
-		return err
-	}
-
-	if newID != series.id {
-		series.id = newID
-	}
-
-	return nil
+	// log and logArgs report the errors of the start timestamp and the exemplars.
+	log     *slog.Logger
+	logArgs []any
 }
 
-func (series *memorySeries) WriteExemplarsTo(app storage.Appender, e exemplar.Exemplar) error {
+// WriteTo appends the sample of the series to app, together with its start
+// timestamp and exemplars, in this order.
+func (series *memorySeries) WriteTo(app storage.Appender, ts time.Time, o writeOptions) error {
 	series.Lock()
 	defer series.Unlock()
 
-	if _, err := app.AppendExemplar(series.id, series.labels, e); err != nil {
-		return err
+	t := timestamp.FromTime(ts)
+	isHistogram := o.h != nil || o.fh != nil
+
+	// The appender rejects start timestamps that are not strictly older than the
+	// sample (ErrSTNewerThanSample) or that would be out of order (ErrOutOfOrderST).
+	// Both are expected - the latter is the steady-state case for long-lived
+	// counters - and are not logged.
+	err := series.writeSTZeroSample(app, t, o)
+	if err != nil && !errors.Is(err, storage.ErrOutOfOrderST) && !errors.Is(err, storage.ErrSTNewerThanSample) {
+		msg := "failed to inject start-timestamp zero sample"
+		if isHistogram {
+			msg = "failed to inject start-timestamp zero histogram"
+		}
+		o.log.Debug(msg, "series", series.labels.String(), "err", err)
 	}
 
-	return nil
-}
-
-func (series *memorySeries) WriteNativeHistogramTo(app storage.Appender, ts time.Time, h *histogram.Histogram, fh *histogram.FloatHistogram) error {
-	series.Lock()
-	defer series.Unlock()
-
-	if _, err := app.AppendHistogram(series.id, series.labels, timestamp.FromTime(ts), h, fh); err != nil {
-		return err
+	var sampleErr error
+	switch {
+	case o.skipSample:
+		// Out of order: no sample, but the exemplars below are still written.
+	case isHistogram:
+		_, sampleErr = app.AppendHistogram(series.id, series.labels, t, o.h, o.fh)
+		if sampleErr != nil {
+			// The exemplars of a native histogram follow its sample.
+			return sampleErr
+		}
+	default:
+		var newID storage.SeriesRef
+		newID, sampleErr = app.Append(series.id, series.labels, t, series.value)
+		if sampleErr == nil && newID != series.id {
+			series.id = newID
+		}
 	}
 
-	return nil
+	for _, e := range o.exemplars {
+		if _, err := app.AppendExemplar(series.id, series.labels, e); err != nil {
+			o.log.Error("failed to add exemplar", append(o.logArgs, "err", err)...)
+		}
+	}
+
+	return sampleErr
 }
 
-// WriteSTZeroSampleTo appends a synthetic zero sample at the start timestamp st
-// ahead of the sample at t. The appender rejects start timestamps that are not
-// strictly older than the sample or that would be out of order; the caller is
-// expected to tolerate those errors.
-func (series *memorySeries) WriteSTZeroSampleTo(app storage.Appender, t, st int64) error {
-	series.Lock()
-	defer series.Unlock()
-
-	// Inject the zero sample at most once per start timestamp, so multiple data
-	// points of the same series in one batch don't each emit a duplicate zero.
-	if st <= series.lastZeroST {
+// writeSTZeroSample appends a synthetic zero sample (or an empty histogram, if
+// o has one) at the start timestamp of o ahead of the sample at t. It injects it
+// at most once per start timestamp, so multiple data points of the same series
+// in one batch don't each emit a duplicate zero. The caller must hold the lock.
+func (series *memorySeries) writeSTZeroSample(app storage.Appender, t int64, o writeOptions) error {
+	if o.st == 0 || o.st <= series.lastZeroST {
 		return nil
 	}
 
-	newID, err := app.AppendSTZeroSample(series.id, series.labels, t, st)
+	var (
+		newID storage.SeriesRef
+		err   error
+	)
+	if o.h != nil || o.fh != nil {
+		newID, err = app.AppendHistogramSTZeroSample(series.id, series.labels, t, o.st, o.h, o.fh)
+	} else {
+		newID, err = app.AppendSTZeroSample(series.id, series.labels, t, o.st)
+	}
 	if err != nil {
 		return err
 	}
@@ -167,32 +203,7 @@ func (series *memorySeries) WriteSTZeroSampleTo(app storage.Appender, t, st int6
 	if newID != series.id {
 		series.id = newID
 	}
-	series.lastZeroST = st
-
-	return nil
-}
-
-// WriteHistogramSTZeroSampleTo appends a synthetic empty histogram at the start
-// timestamp st ahead of the histogram at t. See WriteSTZeroSampleTo.
-func (series *memorySeries) WriteHistogramSTZeroSampleTo(app storage.Appender, t, st int64, h *histogram.Histogram, fh *histogram.FloatHistogram) error {
-	series.Lock()
-	defer series.Unlock()
-
-	// Inject the zero sample at most once per start timestamp, so multiple data
-	// points of the same series in one batch don't each emit a duplicate zero.
-	if st <= series.lastZeroST {
-		return nil
-	}
-
-	newID, err := app.AppendHistogramSTZeroSample(series.id, series.labels, t, st, h, fh)
-	if err != nil {
-		return err
-	}
-
-	if newID != series.id {
-		series.id = newID
-	}
-	series.lastZeroST = st
+	series.lastZeroST = o.st
 
 	return nil
 }

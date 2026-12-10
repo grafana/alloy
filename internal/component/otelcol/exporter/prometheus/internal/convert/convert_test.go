@@ -1976,6 +1976,54 @@ func TestConverterStartTimestampZeroIngestionDedup(t *testing.T) {
 	require.Len(t, realSamples, 2)
 }
 
+// TestConverterOutOfOrderSample checks what is written for an out-of-order data
+// point: one with an earlier timestamp than a data point of the same series that
+// was already written. For example, a late batch arrives after a newer one. Its
+// sample is skipped, but its start timestamp and exemplar are still written.
+func TestConverterOutOfOrderSample(t *testing.T) {
+	// Two data points of the same counter. The second one (100s) is older than the
+	// first one (200s).
+	input := `{
+		"resource_metrics": [{
+			"scope_metrics": [{
+				"metrics": [{
+					"name": "http_requests_total",
+					"sum": {
+						"aggregation_temporality": 2,
+						"is_monotonic": true,
+						"data_points": [
+							{ "start_time_unix_nano": 50000000000, "time_unix_nano": 200000000000, "as_double": 20,
+							  "exemplars": [{ "time_unix_nano": 200000000000, "as_double": 1, "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }] },
+							{ "start_time_unix_nano": 60000000000, "time_unix_nano": 100000000000, "as_double": 15,
+							  "exemplars": [{ "time_unix_nano": 300000000000, "as_double": 2, "trace_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }] }
+						]
+					}
+				}]
+			}]
+		}]
+	}`
+
+	payload, err := (&pmetric.JSONUnmarshaler{}).UnmarshalMetrics([]byte(input))
+	require.NoError(t, err)
+
+	app := &recordingAppender{}
+	l := util.TestAlloyLogger(t)
+	conv := convert.New(l.Slog(), appenderAppendable{Inner: app}, convert.Options{
+		EnableStartTimestampZeroIngestion: true,
+	})
+	require.NoError(t, conv.ConsumeMetrics(t.Context(), payload))
+
+	var calls []string
+	for _, s := range app.samples {
+		calls = append(calls, fmt.Sprintf("%s t=%d", s.method, s.t))
+	}
+	require.Equal(t, []string{
+		"append_st_zero t=200000", "append t=200000", "append_exemplar t=200000",
+		// The second data point is out of order.
+		"append_st_zero t=100000", "append_exemplar t=300000",
+	}, calls)
+}
+
 type recordedSample struct {
 	method string
 	labels string
@@ -2011,7 +2059,8 @@ func (a *recordingAppender) AppendHistogramSTZeroSample(_ storage.SeriesRef, l l
 	return 0, nil
 }
 
-func (a *recordingAppender) AppendExemplar(storage.SeriesRef, labels.Labels, exemplar.Exemplar) (storage.SeriesRef, error) {
+func (a *recordingAppender) AppendExemplar(_ storage.SeriesRef, l labels.Labels, e exemplar.Exemplar) (storage.SeriesRef, error) {
+	a.samples = append(a.samples, recordedSample{method: "append_exemplar", labels: l.String(), t: e.Ts, v: e.Value})
 	return 0, nil
 }
 

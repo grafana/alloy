@@ -10,7 +10,6 @@ package convert
 import (
 	"context"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -26,7 +25,6 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/otlptranslator"
 	"github.com/prometheus/prometheus/model/exemplar"
-	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/metadata"
 	"github.com/prometheus/prometheus/model/timestamp"
@@ -163,7 +161,7 @@ func (conv *Converter) consumeResourceMetrics(app storage.Appender, rm pmetric.R
 	opts := conv.getOpts()
 	if opts.IncludeTargetInfo {
 		// Write series data first, so the series exists before we write metadata.
-		if err := memResource.WriteTo(app, time.Now()); err != nil {
+		if err := memResource.WriteTo(app, time.Now(), writeOptions{}); err != nil {
 			conv.log.Error("failed to write target_info metric", "err", err)
 		}
 		// Write metadata after series data, so the series exists in the appender.
@@ -264,7 +262,7 @@ func (conv *Converter) consumeScopeMetrics(app storage.Appender, memResource *me
 	opts := conv.getOpts()
 	if opts.IncludeScopeInfo {
 		// Write series data first, so the series exists before we write metadata.
-		if err := memScope.WriteTo(app, time.Now()); err != nil {
+		if err := memScope.WriteTo(app, time.Now(), writeOptions{}); err != nil {
 			conv.log.Error("failed to write otel_scope_info metric", "err", err)
 		}
 		// Write metadata after series data, so the series exists in the appender.
@@ -355,7 +353,7 @@ func (conv *Converter) consumeGauge(app storage.Appender, memResource *memorySer
 		}
 
 		memSeries := conv.getOrCreateSeries(memResource, memScope, metricName, dp.Attributes())
-		if err := writeSeries(app, memSeries, dp, getNumberDataPointValue(dp)); err != nil {
+		if err := conv.writeSeries(app, memSeries, dp, getNumberDataPointValue(dp), writeOptions{}); err != nil {
 			conv.log.Error("failed to write metric sample", "metric_name", metricName, "err", err)
 		}
 	}
@@ -374,69 +372,68 @@ type otelcolDataPoint interface {
 	Flags() pmetric.DataPointFlags
 }
 
-// writeStartTimestampZeroSample injects a synthetic zero sample at the data
-// point's start timestamp ahead of the real sample, marking the point at which
-// the cumulative series started or reset. It is a no-op unless the feature is
-// enabled and the data point carries a start timestamp. The appender rejects
-// start timestamps that are not strictly older than the sample
-// (ErrSTNewerThanSample) or that would be out of order (ErrOutOfOrderST); both
-// are expected - the latter is the steady-state case for long-lived counters -
-// and are not logged.
-func (conv *Converter) writeStartTimestampZeroSample(app storage.Appender, series *memorySeries, dp otelcolDataPoint) {
+// startTimestamp returns the start timestamp of dp to write with its sample, or
+// 0 if start timestamp ingestion is disabled or dp has none. The appender
+// injects a synthetic zero sample at the start timestamp ahead of the real
+// sample, marking the point at which the cumulative series started or reset.
+func (conv *Converter) startTimestamp(dp otelcolDataPoint) int64 {
 	if !conv.getOpts().EnableStartTimestampZeroIngestion || dp.StartTimestamp() == 0 {
-		return
+		return 0
 	}
-
-	t := timestamp.FromTime(dp.Timestamp().AsTime())
-	st := timestamp.FromTime(dp.StartTimestamp().AsTime())
-	err := series.WriteSTZeroSampleTo(app, t, st)
-	if err != nil && !errors.Is(err, storage.ErrOutOfOrderST) && !errors.Is(err, storage.ErrSTNewerThanSample) {
-		conv.log.Debug("failed to inject start-timestamp zero sample", "series", series.labels.String(), "err", err)
-	}
+	return timestamp.FromTime(dp.StartTimestamp().AsTime())
 }
 
-// writeStartTimestampZeroHistogram is the native-histogram counterpart of
-// writeStartTimestampZeroSample. h carries the shape (schema, zero threshold,
-// custom values) that the synthetic empty histogram replicates.
-func (conv *Converter) writeStartTimestampZeroHistogram(app storage.Appender, series *memorySeries, dp otelcolDataPoint, h *histogram.Histogram, fh *histogram.FloatHistogram) {
-	if !conv.getOpts().EnableStartTimestampZeroIngestion || dp.StartTimestamp() == 0 {
-		return
-	}
-
-	t := timestamp.FromTime(dp.Timestamp().AsTime())
-	st := timestamp.FromTime(dp.StartTimestamp().AsTime())
-	err := series.WriteHistogramSTZeroSampleTo(app, t, st, h, fh)
-	if err != nil && !errors.Is(err, storage.ErrOutOfOrderST) && !errors.Is(err, storage.ErrSTNewerThanSample) {
-		conv.log.Debug("failed to inject start-timestamp zero histogram", "series", series.labels.String(), "err", err)
-	}
+// write writes the sample of series and what goes with it. logArgs are added to
+// the logs of the errors of the start timestamp and of the exemplars.
+func (conv *Converter) write(app storage.Appender, series *memorySeries, ts time.Time, o writeOptions, logArgs ...any) error {
+	o.log = conv.log
+	o.logArgs = logArgs
+	return series.WriteTo(app, ts, o)
 }
 
-func writeSeries(app storage.Appender, series *memorySeries, dp otelcolDataPoint, val float64) error {
+// writeSeries writes a float sample of dp. o carries the start timestamp and
+// exemplars that go with the sample.
+func (conv *Converter) writeSeries(app storage.Appender, series *memorySeries, dp otelcolDataPoint, val float64, o writeOptions, logArgs ...any) error {
 	ts := dp.Timestamp().AsTime()
 	if ts.Before(series.Timestamp()) {
-		// Out-of-order; skip.
-		return nil
-	}
-	series.SetTimestamp(ts)
+		// Out-of-order; skip the sample.
+		//
+		// TODO: Let the appender decide instead of dropping the sample here.
+		// Backends such as Prometheus and Mimir can accept out-of-order samples
+		// when configured to, and the WAL of prometheus.remote_write does.
+		o.skipSample = true
+	} else {
+		series.SetTimestamp(ts)
 
-	if dp.Flags().NoRecordedValue() {
-		val = math.Float64frombits(value.StaleNaN)
+		if dp.Flags().NoRecordedValue() {
+			val = math.Float64frombits(value.StaleNaN)
+		}
+		series.SetValue(val)
 	}
-	series.SetValue(val)
 
-	return series.WriteTo(app, ts)
+	return conv.write(app, series, ts, o, logArgs...)
 }
 
-func (conv *Converter) writeExemplar(app storage.Appender, series *memorySeries, otelExemplar pmetric.Exemplar) error {
+// appendExemplar converts otelExemplar and appends it to dst, unless it is
+// older than the last exemplar of series.
+func (conv *Converter) appendExemplar(dst []exemplar.Exemplar, series *memorySeries, otelExemplar pmetric.Exemplar) []exemplar.Exemplar {
 	ts := otelExemplar.Timestamp().AsTime()
 	if ts.Before(series.ExemplarTimestamp()) {
 		// Out-of-order; skip.
-		return nil
+		return dst
 	}
 	series.SetExemplarTimestamp(ts)
 
-	promExemplar := conv.convertExemplar(otelExemplar, ts)
-	return series.WriteExemplarsTo(app, promExemplar)
+	return append(dst, conv.convertExemplar(otelExemplar, ts))
+}
+
+// dataPointExemplars converts the exemplars of a data point of series.
+func (conv *Converter) dataPointExemplars(series *memorySeries, exemplars pmetric.ExemplarSlice) []exemplar.Exemplar {
+	var out []exemplar.Exemplar
+	for i := 0; i < exemplars.Len(); i++ {
+		out = conv.appendExemplar(out, series, exemplars.At(i))
+	}
+	return out
 }
 
 // getOrCreateSeries gets or creates a [*memorySeries] from the provided
@@ -534,23 +531,17 @@ func (conv *Converter) consumeSum(app storage.Appender, memResource *memorySerie
 
 		memSeries := conv.getOrCreateSeries(memResource, memScope, metricName, dp.Attributes())
 
-		// Only counters carry counter-reset semantics; non-monotonic sums become
-		// gauges, for which a start timestamp is meaningless.
+		// Only counters carry counter-reset semantics and exemplars. Non-monotonic
+		// sums become gauges, for which a start timestamp is meaningless.
+		var o writeOptions
 		if convType == model.MetricTypeCounter {
-			conv.writeStartTimestampZeroSample(app, memSeries, dp)
+			o.st = conv.startTimestamp(dp)
+			o.exemplars = conv.dataPointExemplars(memSeries, dp.Exemplars())
 		}
 
 		val := getNumberDataPointValue(dp)
-		if err := writeSeries(app, memSeries, dp, val); err != nil {
+		if err := conv.writeSeries(app, memSeries, dp, val, o, "metric_name", metricName); err != nil {
 			conv.log.Error("failed to write metric sample", "metric_name", metricName, "err", err)
-		}
-
-		if convType == model.MetricTypeCounter {
-			for i := 0; i < dp.Exemplars().Len(); i++ {
-				if err := conv.writeExemplar(app, memSeries, dp.Exemplars().At(i)); err != nil {
-					conv.log.Error("failed to write exemplar for metric sample", "metric_name", metricName, "err", err)
-				}
-			}
 		}
 	}
 
@@ -598,8 +589,8 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 			sumMetric := conv.getOrCreateSeries(memResource, memScope, metricName+"_sum", dp.Attributes())
 			sumMetricVal := dp.Sum()
 
-			conv.writeStartTimestampZeroSample(app, sumMetric, dp)
-			if err := writeSeries(app, sumMetric, dp, sumMetricVal); err != nil {
+			o := writeOptions{st: conv.startTimestamp(dp)}
+			if err := conv.writeSeries(app, sumMetric, dp, sumMetricVal, o, "metric_name", metricName); err != nil {
 				conv.log.Error("failed to write histogram sum sample", "metric_name", metricName, "err", err)
 			}
 		}
@@ -609,8 +600,8 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 			countMetric := conv.getOrCreateSeries(memResource, memScope, metricName+"_count", dp.Attributes())
 			countMetricVal := float64(dp.Count())
 
-			conv.writeStartTimestampZeroSample(app, countMetric, dp)
-			if err := writeSeries(app, countMetric, dp, countMetricVal); err != nil {
+			o := writeOptions{st: conv.startTimestamp(dp)}
+			if err := conv.writeSeries(app, countMetric, dp, countMetricVal, o, "metric_name", metricName); err != nil {
 				conv.log.Error("failed to write histogram count sample", "metric_name", metricName, "err", err)
 			}
 		}
@@ -665,19 +656,15 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 			bucket := conv.getOrCreateSeries(memResource, memScope, metricName+"_bucket", dp.Attributes(), bucketLabel)
 			bucketVal := float64(count)
 
-			conv.writeStartTimestampZeroSample(app, bucket, dp)
-			if err := writeSeries(app, bucket, dp, bucketVal); err != nil {
-				conv.log.Error("failed to write histogram bucket sample", "metric_name", metricName, "bucket", bucketLabel.Value, "err", err)
+			// The exemplars below the bound belong to this bucket.
+			var bucketExemplars []exemplar.Exemplar
+			for ; exemplarInd < len(exemplars) && exemplars[exemplarInd].DoubleValue() < bound; exemplarInd++ {
+				bucketExemplars = conv.appendExemplar(bucketExemplars, bucket, exemplars[exemplarInd])
 			}
 
-			for ; exemplarInd < len(exemplars); exemplarInd++ {
-				if exemplars[exemplarInd].DoubleValue() < bound {
-					if err := conv.writeExemplar(app, bucket, exemplars[exemplarInd]); err != nil {
-						conv.log.Error("failed to add exemplar", "metric_name", metricName, "bucket", bucketLabel.Value, "err", err)
-					}
-				} else {
-					break
-				}
+			o := writeOptions{st: conv.startTimestamp(dp), exemplars: bucketExemplars}
+			if err := conv.writeSeries(app, bucket, dp, bucketVal, o, "metric_name", metricName, "bucket", bucketLabel.Value); err != nil {
+				conv.log.Error("failed to write histogram bucket sample", "metric_name", metricName, "bucket", bucketLabel.Value, "err", err)
 			}
 		}
 
@@ -692,16 +679,15 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 			infBucket := conv.getOrCreateSeries(memResource, memScope, metricName+"_bucket", dp.Attributes(), bucketLabel)
 			infBucketVal := float64(dp.Count())
 
-			conv.writeStartTimestampZeroSample(app, infBucket, dp)
-			if err := writeSeries(app, infBucket, dp, infBucketVal); err != nil {
-				conv.log.Error("failed to write histogram bucket sample", "metric_name", metricName, "bucket", bucketLabel.Value, "err", err)
+			// The remaining exemplars belong to this bucket.
+			var infExemplars []exemplar.Exemplar
+			for ; exemplarInd < len(exemplars); exemplarInd++ {
+				infExemplars = conv.appendExemplar(infExemplars, infBucket, exemplars[exemplarInd])
 			}
 
-			// Add remaining exemplars.
-			for ; exemplarInd < len(exemplars); exemplarInd++ {
-				if err := conv.writeExemplar(app, infBucket, exemplars[exemplarInd]); err != nil {
-					conv.log.Error("failed to add exemplar", "metric_name", metricName, "bucket", bucketLabel.Value, "err", err)
-				}
+			o := writeOptions{st: conv.startTimestamp(dp), exemplars: infExemplars}
+			if err := conv.writeSeries(app, infBucket, dp, infBucketVal, o, "metric_name", metricName, "bucket", bucketLabel.Value); err != nil {
+				conv.log.Error("failed to write histogram bucket sample", "metric_name", metricName, "bucket", bucketLabel.Value, "err", err)
 			}
 		}
 	}
@@ -733,16 +719,13 @@ func (conv *Converter) writeClassicHistogramAsNHCB(app storage.Appender, memReso
 		return
 	}
 
-	conv.writeStartTimestampZeroHistogram(app, memSeries, dp, &h, nil)
-	if err := memSeries.WriteNativeHistogramTo(app, ts, &h, nil); err != nil {
-		conv.log.Error("failed to write native histogram with custom buckets", "metric_name", metricName, "err", err)
-		return
+	o := writeOptions{
+		st:        conv.startTimestamp(dp),
+		h:         &h,
+		exemplars: conv.dataPointExemplars(memSeries, dp.Exemplars()),
 	}
-
-	for i := 0; i < dp.Exemplars().Len(); i++ {
-		if err := conv.writeExemplar(app, memSeries, dp.Exemplars().At(i)); err != nil {
-			conv.log.Error("failed to add exemplar", "metric_name", metricName, "err", err)
-		}
+	if err := conv.write(app, memSeries, ts, o, "metric_name", metricName); err != nil {
+		conv.log.Error("failed to write native histogram with custom buckets", "metric_name", metricName, "err", err)
 	}
 }
 
@@ -784,16 +767,13 @@ func (conv *Converter) consumeExponentialHistogram(app storage.Appender, memReso
 			continue
 		}
 
-		conv.writeStartTimestampZeroHistogram(app, memSeries, dp, &promHistogram, nil)
-		if err := memSeries.WriteNativeHistogramTo(app, ts, &promHistogram, nil); err != nil {
-			conv.log.Error("failed to write native histogram", "metric_name", metricName, "err", err)
-			continue
+		o := writeOptions{
+			st:        conv.startTimestamp(dp),
+			h:         &promHistogram,
+			exemplars: conv.dataPointExemplars(memSeries, dp.Exemplars()),
 		}
-
-		for i := 0; i < dp.Exemplars().Len(); i++ {
-			if err := conv.writeExemplar(app, memSeries, dp.Exemplars().At(i)); err != nil {
-				conv.log.Error("failed to add exemplar", "metric_name", metricName, "err", err)
-			}
+		if err := conv.write(app, memSeries, ts, o, "metric_name", metricName); err != nil {
+			conv.log.Error("failed to write native histogram", "metric_name", metricName, "err", err)
 		}
 	}
 
@@ -855,8 +835,8 @@ func (conv *Converter) consumeSummary(app storage.Appender, memResource *memoryS
 			sumMetric := conv.getOrCreateSeries(memResource, memScope, metricName+"_sum", dp.Attributes())
 			sumMetricVal := dp.Sum()
 
-			conv.writeStartTimestampZeroSample(app, sumMetric, dp)
-			if err := writeSeries(app, sumMetric, dp, sumMetricVal); err != nil {
+			o := writeOptions{st: conv.startTimestamp(dp)}
+			if err := conv.writeSeries(app, sumMetric, dp, sumMetricVal, o, "metric_name", metricName); err != nil {
 				conv.log.Error("failed to write summary sum sample", "metric_name", metricName, "err", err)
 			}
 		}
@@ -866,8 +846,8 @@ func (conv *Converter) consumeSummary(app storage.Appender, memResource *memoryS
 			countMetric := conv.getOrCreateSeries(memResource, memScope, metricName+"_count", dp.Attributes())
 			countMetricVal := float64(dp.Count())
 
-			conv.writeStartTimestampZeroSample(app, countMetric, dp)
-			if err := writeSeries(app, countMetric, dp, countMetricVal); err != nil {
+			o := writeOptions{st: conv.startTimestamp(dp)}
+			if err := conv.writeSeries(app, countMetric, dp, countMetricVal, o, "metric_name", metricName); err != nil {
 				conv.log.Error("failed to write histogram count sample", "metric_name", metricName, "err", err)
 			}
 		}
@@ -884,7 +864,7 @@ func (conv *Converter) consumeSummary(app storage.Appender, memResource *memoryS
 			quantile := conv.getOrCreateSeries(memResource, memScope, metricName, dp.Attributes(), quantileLabel)
 			quantileVal := qp.Value()
 
-			if err := writeSeries(app, quantile, dp, quantileVal); err != nil {
+			if err := conv.writeSeries(app, quantile, dp, quantileVal, writeOptions{}); err != nil {
 				conv.log.Error("failed to write histogram quantile sample", "metric_name", metricName, "quantile", quantileLabel.Value, "err", err)
 			}
 		}
