@@ -3,7 +3,9 @@ package adapter
 
 import (
 	"errors"
+	"fmt"
 
+	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
@@ -37,7 +39,10 @@ type v1AsV2 struct {
 	discardOutOfOrder bool
 }
 
-var _ storage.AppenderV2 = (*v1AsV2)(nil)
+var (
+	_ storage.AppenderV2         = (*v1AsV2)(nil)
+	_ storage.ExemplarAppenderV2 = (*v1AsV2)(nil)
+)
 
 func (a *v1AsV2) Append(ref storage.SeriesRef, ls labels.Labels, st, t int64, v float64, h *histogram.Histogram, fh *histogram.FloatHistogram, opts storage.AppendV2Options) (storage.SeriesRef, error) {
 	if opts.RejectOutOfOrder != a.discardOutOfOrder {
@@ -48,8 +53,7 @@ func (a *v1AsV2) Append(ref storage.SeriesRef, ls labels.Labels, st, t int64, v 
 	isHistogram := h != nil || fh != nil
 
 	// The ref returned by the ST append is deliberately not passed on to the
-	// sample append. Some appenders don't translate refs for ST appends (for
-	// example, the prometheus.remote_write Interceptor has no ST hook), so the
+	// sample append. Some appenders don't translate refs for ST appends, so the
 	// returned ref may not be one they accept as input.
 	if st != 0 {
 		if isHistogram {
@@ -69,21 +73,43 @@ func (a *v1AsV2) Append(ref storage.SeriesRef, ls labels.Labels, st, t int64, v 
 		return ref, err
 	}
 
-	var partialErr *storage.AppendPartialError
-	for _, e := range opts.Exemplars {
-		if _, err := a.app.AppendExemplar(ref, ls, e); err != nil && !errors.Is(err, storage.ErrDuplicateExemplar) {
-			if partialErr == nil {
-				partialErr = &storage.AppendPartialError{}
-			}
-			partialErr.ExemplarErrors = append(partialErr.ExemplarErrors, err)
-		}
-	}
+	partialErr := a.appendExemplars(ref, ls, opts.Exemplars)
 
 	if !opts.Metadata.IsEmpty() {
 		_, _ = a.app.UpdateMetadata(ref, ls, opts.Metadata)
 	}
 
 	return ref, partialErr.ToError()
+}
+
+// AppendExemplars satisfies the storage.ExemplarAppenderV2 interface. It calls
+// AppendExemplar of the V1 appender for each exemplar. Failures other than
+// duplicates are returned as a *storage.AppendPartialError.
+func (a *v1AsV2) AppendExemplars(ref storage.SeriesRef, ls labels.Labels, exemplars []exemplar.Exemplar) (storage.SeriesRef, error) {
+	return ref, a.appendExemplars(ref, ls, exemplars).ToError()
+}
+
+func (a *v1AsV2) appendExemplars(ref storage.SeriesRef, ls labels.Labels, exemplars []exemplar.Exemplar) *storage.AppendPartialError {
+	var partialErr *storage.AppendPartialError
+	for i, e := range exemplars {
+		if _, err := a.app.AppendExemplar(ref, ls, e); err != nil && !errors.Is(err, storage.ErrDuplicateExemplar) {
+			if partialErr == nil {
+				partialErr = &storage.AppendPartialError{}
+			}
+			partialErr.ExemplarErrors = append(partialErr.ExemplarErrors, storage.ExemplarError{Index: i, Err: err})
+		}
+	}
+	return partialErr
+}
+
+// AppendExemplars forwards the exemplars to app. It returns an error if app
+// does not implement storage.ExemplarAppenderV2.
+func AppendExemplars(app storage.AppenderV2, ref storage.SeriesRef, ls labels.Labels, exemplars []exemplar.Exemplar) (storage.SeriesRef, error) {
+	ea, ok := app.(storage.ExemplarAppenderV2)
+	if !ok {
+		return ref, fmt.Errorf("appender %T does not support appending exemplars", app)
+	}
+	return ea.AppendExemplars(ref, ls, exemplars)
 }
 
 func (a *v1AsV2) Commit() error {

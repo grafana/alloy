@@ -15,3 +15,6 @@ The following arguments are supported:
 When set, `keepalive` takes precedence over the deprecated `idle_conn_timeout`, `max_idle_conns`, and
 `max_idle_conns_per_host` arguments, which are then ignored. Setting `keepalive` always enables
 keep-alives, so it can't be combined with `disable_keep_alives = true`.
+
+If you don't set `keepalive`, the component uses the deprecated `idle_conn_timeout`, `max_idle_conns`, and `max_idle_conns_per_host` arguments.
+In that case, `disable_keep_alives` controls whether keep-alives are on.

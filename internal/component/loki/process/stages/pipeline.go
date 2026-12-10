@@ -2,16 +2,21 @@ package stages
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/featuregate"
 )
+
+// stopFlushTimeout bounds how long stopping a pipeline can spend flushing state held by its stages.
+const stopFlushTimeout = 10 * time.Second
 
 // StageConfig defines a single stage in a processing pipeline.
 // We define these as pointers types so we can use reflection to check that
@@ -70,7 +75,7 @@ type starter interface {
 // stopper is implemented by stages that need to flush buffered entries or
 // release resources when the pipeline shuts down.
 type stopper interface {
-	stop()
+	stop(ctx context.Context)
 }
 
 // Pipeline passes log entries down to each stage for mutation and/or label extraction.
@@ -143,22 +148,36 @@ func (p *Pipeline) Start(in chan loki.Entry, out chan<- loki.Entry) {
 func (p *Pipeline) Stop() {
 	p.cancel()
 	p.wg.Wait()
-	p.inner.stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), stopFlushTimeout)
+	defer cancel()
+	p.inner.stop(ctx)
 }
 
-var _ loki.Consumer = (*PipelineConsumer)(nil)
+var _ loki.Consumer = (*PipelineV2)(nil)
 
-func NewPipelineConsumer(
+var (
+	// ErrPipelineStopped is returned by PipelineV2.Consume for calls made after
+	// Stop has been called. The batch has not been touched, so it can be retried
+	// as is.
+	ErrPipelineStopped = errors.New("pipeline stopped")
+
+	// ErrPipelineCancelled is returned by PipelineV2.Consume for calls that Stop
+	// cancelled. The batch may have been modified, so it must not be retried as is.
+	ErrPipelineCancelled = errors.New("pipeline cancelled")
+)
+
+func NewPipelineV2(
 	slogger *slog.Logger,
 	registerer prometheus.Registerer,
 	minStability featuregate.Stability,
 	cfgs []StageConfig,
 	consumer loki.Consumer,
-) (*PipelineConsumer, error) {
+) (*PipelineV2, error) {
 
 	var (
 		err error
-		pc  = &PipelineConsumer{consumer: consumer}
+		pc  = &PipelineV2{consumer: consumer}
 	)
 
 	pc.inner, err = newPipeline(slogger, registerer, minStability, cfgs, pc.collect)
@@ -166,20 +185,59 @@ func NewPipelineConsumer(
 		return nil, err
 	}
 
+	pc.stopCtx, pc.cancel = context.WithCancel(context.Background())
 	return pc, nil
 }
 
-type PipelineConsumer struct {
+// PipelineV2 is safe for concurrent use. Stop must be called at most once.
+type PipelineV2 struct {
 	inner    *pipeline
 	consumer loki.Consumer
+
+	stopCtx context.Context
+	cancel  context.CancelFunc
+
+	mut      sync.RWMutex
+	inflight sync.WaitGroup
 }
 
 // Consume implements loki.Consumer.
-func (p *PipelineConsumer) Consume(ctx context.Context, batch loki.Batch) error {
+func (p *PipelineV2) Consume(ctx context.Context, batch loki.Batch) error {
+	if !p.acquire() {
+		return ErrPipelineStopped
+	}
+	defer p.inflight.Done()
+
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(p.stopCtx, cancel)()
+
+	err := p.process(callCtx, batch)
+	if err == nil {
+		return nil
+	}
+
+	if p.stopCtx.Err() != nil {
+		return ErrPipelineCancelled
+	}
+	return err
+}
+
+// acquire registers an in-flight call unless Stop has been called. Add happens
+// under the read lock so it can never race with Stop's Wait.
+func (p *PipelineV2) acquire() bool {
+	p.mut.RLock()
+	defer p.mut.RUnlock()
+	if p.stopCtx.Err() != nil {
+		return false
+	}
+	p.inflight.Add(1)
+	return true
+}
+
+func (p *PipelineV2) process(ctx context.Context, batch loki.Batch) error {
 	entries := make([]Entry, 0, batch.EntryLen())
 	for _, stream := range batch.Streams() {
-		entries = slices.Grow(entries[:0], len(stream.Entries))
-
 		for _, e := range stream.Entries {
 			// Stages modify labels in place and the batch is only borrowed, so every
 			// entry needs its own labels.
@@ -187,30 +245,39 @@ func (p *PipelineConsumer) Consume(ctx context.Context, batch loki.Batch) error 
 			entry := loki.NewEntryWithCreatedUnixMicro(stream.Labels.Clone(), stream.Created(), e)
 			entries = append(entries, Entry{Extracted: make(map[string]any), Entry: entry})
 		}
-
-		if err := p.inner.process(ctx, entries); err != nil {
-			return err
-		}
 	}
-	return nil
+
+	// An empty batch has nothing for the stages to do.
+	if len(entries) == 0 {
+		return nil
+	}
+
+	// A failed batch is retried as a whole, so stages must see it as one call.
+	return p.inner.process(ctx, entries)
 }
 
-// Stop flushes any state the stages still hold, such as cri partial lines that
-// never received their full line. Callers must make sure no call to Consume is
-// in flight or can start after this point. A racing Consume can buffer an entry
-// after the flush has passed it, and nothing will forward it.
-func (p *PipelineConsumer) Stop() {
-	// TODO(kalleep): Release entries blocked inside a stage (e.g. stage.limit)
-	// on shutdown, like Pipeline.Stop does.
-	p.inner.stop()
-}
-
-func (p *PipelineConsumer) collect(ctx context.Context, entries []Entry) error {
+func (p *PipelineV2) collect(ctx context.Context, entries []Entry) error {
 	batch := loki.NewBatch()
 	for _, e := range entries {
 		batch.AddEntry(e.Labels, e.Created(), e.Entry.Entry)
 	}
 	return p.consumer.Consume(ctx, batch)
+}
+
+// Stop rejects new calls to Consume and cancels in-flight ones, including
+// their calls downstream, and waits for them to return. It then flushes any
+// state the stages still hold, such as cri partial lines that never received
+// their full line.
+func (p *PipelineV2) Stop() {
+	p.mut.Lock()
+	p.cancel()
+	p.mut.Unlock()
+
+	p.inflight.Wait()
+
+	ctx, cancel := context.WithTimeout(context.Background(), stopFlushTimeout)
+	defer cancel()
+	p.inner.stop(ctx)
 }
 
 var _ entryProcessor = (*pipeline)(nil)
@@ -230,7 +297,10 @@ func newPipeline(
 	next nextFn,
 ) (*pipeline, error) {
 
-	p := &pipeline{}
+	var (
+		p       = &pipeline{}
+		metrics = newStageMetrics(registerer)
+	)
 
 	// We build stages from the back so we can pass the correct next function
 	// to the constructor.
@@ -239,10 +309,11 @@ func newPipeline(
 			slogger:      slogger,
 			registerer:   registerer,
 			minStability: minStability,
+			metrics:      metrics,
 			next:         next,
 		})
 		if err != nil {
-			p.stop()
+			p.stop(context.Background())
 			return nil, fmt.Errorf("invalid stage config %w", err)
 		}
 
@@ -273,13 +344,13 @@ func (p *pipeline) process(ctx context.Context, entries []Entry) error {
 	return p.next(ctx, entries)
 }
 
-func (p *pipeline) stop() {
+func (p *pipeline) stop(ctx context.Context) {
 	// stages is stored in the reverse of its config order, so iterate
 	// backwards to stop in the original, upstream-first order.
 	for _, s := range slices.Backward(p.stages) {
 		c, ok := s.(stopper)
 		if ok {
-			c.stop()
+			c.stop(ctx)
 		}
 	}
 }

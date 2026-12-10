@@ -5,10 +5,10 @@ description: Grafana Alloy is a vendor-neutral distribution of the OTel Collecto
 weight: 350
 cascade:
   ALLOY_RELEASE: v1.22.0 # x-release-please-version
-  OTEL_VERSION: v0.161.0
+  OTEL_VERSION: v0.166.0
   PROM_WIN_EXP_VERSION: v0.32.1
   SNMP_VERSION: v0.29.0
-  BEYLA_VERSION: v3.40.0
+  BEYLA_VERSION: v3.46.0
   GO_VERSION: 1.26.7
   FULL_PRODUCT_NAME: Grafana Alloy
   PRODUCT_NAME: Alloy

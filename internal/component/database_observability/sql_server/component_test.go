@@ -246,7 +246,7 @@ func TestQueryTimeout(t *testing.T) {
 		var args Arguments
 		args.SetToDefault()
 
-		assert.Equal(t, 10*time.Second, args.QueryTimeout)
+		assert.Equal(t, 30*time.Second, args.QueryTimeout)
 	})
 
 	t.Run("configuration is parsed", func(t *testing.T) {

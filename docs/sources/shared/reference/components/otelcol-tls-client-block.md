@@ -43,7 +43,10 @@ Refer to the [Go TLS documentation][golang-tls] for a list of supported cipher s
 
 The `curve_preferences` argument determines the set of [elliptic curves][golang-curve] to prefer during a handshake in preference order.
 If not provided, a default list is used.
-The set of elliptic curves available are `X25519`, `P521`, `P256`, and `P384`.
+The set of elliptic curves available are `X25519`, `X25519MLKEM768`, `P521`, `P256`, and `P384`.
+`X25519MLKEM768` is a hybrid key exchange that resists attacks from quantum computers.
+[BoringCrypto builds][boringcrypto] don't support `X25519` or `X25519MLKEM768`.
 
 [golang-tls]: https://go.dev/src/crypto/tls/cipher_suites.go
 [golang-curve]: https://go.dev/src/crypto/tls/common.go#L138
+[boringcrypto]: ../../../../set-up/install/binary/#boringcrypto-binaries
