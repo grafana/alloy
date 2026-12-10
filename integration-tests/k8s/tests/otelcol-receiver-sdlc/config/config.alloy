@@ -1,5 +1,5 @@
 otelcol.exporter.file "rollouts" {
-	path           = "/tmp/sdlc.json"
+	path           = "/events/sdlc.json"
 	append         = true
 	flush_interval = "100ms"
 }

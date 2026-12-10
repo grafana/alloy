@@ -213,7 +213,7 @@ func readEvents() ([]rolloutEvent, error) {
 	}
 	events := []rolloutEvent{}
 	for _, pod := range strings.Fields(output) {
-		data, err := harness.RunCommandOutput("kubectl", "-n", testNamespace, "exec", pod, "-c", "alloy", "--", "sh", "-c", "if [ -f /tmp/sdlc.json ]; then cat /tmp/sdlc.json; fi")
+		data, err := harness.RunCommandOutput("kubectl", "-n", testNamespace, "exec", pod, "-c", "reader", "--", "sh", "-c", "if [ -f /events/sdlc.json ]; then cat /events/sdlc.json; fi")
 		if err != nil {
 			return nil, err
 		}
