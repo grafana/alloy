@@ -117,7 +117,7 @@ useful if just using the default DaemonSet isn't sufficient.
 | controller.extraLabels | object | `{}` | Extra labels to add to the controller. |
 | controller.hostNetwork | bool | `false` | Configures Pods to use the host network. When set to true, the ports that will be used must be specified. |
 | controller.hostPID | bool | `false` | Configures Pods to use the host PID namespace. |
-| controller.initContainers | list | `[]` |  |
+| controller.initContainers | list | `[]` | Additional init containers to run. ref: https://kubernetes.io/docs/concepts/workloads/pods/init-containers/ |
 | controller.minReadySeconds | int | `10` | How many additional seconds to wait before considering a pod ready. |
 | controller.nodeSelector | object | `{}` | nodeSelector to apply to Grafana Alloy pods. |
 | controller.parallelRollout | bool | `true` | Whether to deploy pods in parallel. Only used when controller.type is 'statefulset'. |
@@ -151,23 +151,23 @@ useful if just using the default DaemonSet isn't sufficient.
 | image.registry | string | `"docker.io"` | Grafana Alloy image registry (defaults to docker.io) |
 | image.repository | string | `"grafana/alloy"` | Grafana Alloy image repository. |
 | image.tag | string | `nil` | Grafana Alloy image tag. When empty, the Chart's appVersion is used. |
-| ingress.annotations | object | `{}` |  |
+| ingress.annotations | object | `{}` | Annotations to add to the Ingress. |
 | ingress.enabled | bool | `false` | Enables ingress for Alloy (Faro port) |
-| ingress.extraPaths | list | `[]` |  |
-| ingress.faroPort | int | `12347` |  |
-| ingress.hosts[0] | string | `"chart-example.local"` |  |
-| ingress.labels | object | `{}` |  |
-| ingress.path | string | `"/"` |  |
-| ingress.pathType | string | `"Prefix"` |  |
-| ingress.tls | list | `[]` |  |
+| ingress.extraPaths | list | `[]` | Extra paths to prepend to every host configuration. This is useful when working with annotation based services. |
+| ingress.faroPort | int | `12347` | Port on the Alloy Service that the Ingress routes to. |
+| ingress.hosts | list | `["chart-example.local"]` | Hostnames the Ingress serves. |
+| ingress.ingressClassName | string | `""` | Ingress class to use, for example `nginx`. Only used for Kubernetes >= 1.18. See https://kubernetes.io/blog/2020/04/02/improvements-to-the-ingress-api-in-kubernetes-1.18/#specifying-the-class-of-an-ingress |
+| ingress.labels | object | `{}` | Extra labels to add to the Ingress. |
+| ingress.path | string | `"/"` | Path to route to the Alloy Service. |
+| ingress.pathType | string | `"Prefix"` | Path type for the Ingress paths. Only used for Kubernetes >= 1.18. |
+| ingress.tls | list | `[]` | TLS configuration for the Ingress. |
 | nameOverride | string | `nil` | Overrides the chart's name. Used to change the infix in the resource names. |
 | namespaceOverride | string | `nil` | Overrides the chart's namespace. |
-| networkPolicy.egress[0] | object | `{}` |  |
-| networkPolicy.enabled | bool | `false` |  |
-| networkPolicy.flavor | string | `"kubernetes"` |  |
-| networkPolicy.ingress[0] | object | `{}` |  |
-| networkPolicy.policyTypes[0] | string | `"Ingress"` |  |
-| networkPolicy.policyTypes[1] | string | `"Egress"` |  |
+| networkPolicy.egress | list | `[{}]` | Egress rules of the NetworkPolicy. The default allows all traffic. |
+| networkPolicy.enabled | bool | `false` | Whether to create a NetworkPolicy for the Alloy pods. |
+| networkPolicy.flavor | string | `"kubernetes"` | NetworkPolicy flavor. Only `kubernetes` renders a NetworkPolicy. |
+| networkPolicy.ingress | list | `[{}]` | Ingress rules of the NetworkPolicy. The default allows all traffic. |
+| networkPolicy.policyTypes | list | `["Ingress","Egress"]` | Policy types the NetworkPolicy applies to. |
 | rbac.clusterRules | list | `[{"apiGroups":[""],"resources":["nodes"],"verbs":["get","list","watch"]},{"apiGroups":[""],"resources":["nodes/pods"],"verbs":["get","list","watch"]},{"apiGroups":[""],"resources":["nodes/metrics"],"verbs":["get","list","watch"]},{"nonResourceURLs":["/metrics"],"verbs":["get"]}]` | The rules to create for the ClusterRole objects. |
 | rbac.clusterRules[0] | object | `{"apiGroups":[""],"resources":["nodes"],"verbs":["get","list","watch"]}` | Rules required for the Nodes role in the `discovery.kubernetes` component. |
 | rbac.clusterRules[1] | object | `{"apiGroups":[""],"resources":["nodes/pods"],"verbs":["get","list","watch"]}` | Rules required for the `discovery.kubelet` component. |
@@ -185,7 +185,7 @@ useful if just using the default DaemonSet isn't sufficient.
 | rbac.rules[6] | object | `{"apiGroups":[""],"resources":["events"],"verbs":["get","list","watch"]}` | Rules required for the `loki.source.kubernetes_events` component. |
 | rbac.rules[7] | object | `{"apiGroups":[""],"resources":["configmaps","secrets"],"verbs":["get","list","watch"]}` | Rules required for the `remote.kubernetes.*` components. |
 | rbac.rules[8] | object | `{"apiGroups":["apps","extensions"],"resources":["replicasets"],"verbs":["get","list","watch"]}` | Rules required for the `otelcol.processor.k8sattributes` component. |
-| service.annotations | object | `{}` |  |
+| service.annotations | object | `{}` | Annotations to add to the Service. |
 | service.clusterIP | string | `""` | Cluster IP, can be set to None, empty "" or an IP address |
 | service.enabled | bool | `true` | Creates a Service for the controller's pods. |
 | service.externalTrafficPolicy | string | `"Cluster"` | Value for external traffic policy. 'Cluster' or 'Local' |
@@ -195,11 +195,11 @@ useful if just using the default DaemonSet isn't sufficient.
 | service.type | string | `"ClusterIP"` | Service type |
 | serviceAccount.additionalLabels | object | `{}` | Additional labels to add to the created service account. |
 | serviceAccount.annotations | object | `{}` | Annotations to add to the created service account. |
-| serviceAccount.automountServiceAccountToken | bool | `true` |  |
+| serviceAccount.automountServiceAccountToken | bool | `true` | Whether the Alloy pod should automatically mount the service account token. |
 | serviceAccount.create | bool | `true` | Whether to create a service account for the Grafana Alloy deployment. |
 | serviceAccount.name | string | `nil` | The name of the existing service account to use when serviceAccount.create is false. |
 | serviceMonitor.additionalLabels | object | `{}` | Additional labels for the service monitor. |
-| serviceMonitor.enabled | bool | `false` |  |
+| serviceMonitor.enabled | bool | `false` | Whether to create a ServiceMonitor for Alloy. |
 | serviceMonitor.interval | string | `""` | Scrape interval. If not set, the Prometheus default scrape interval is used. |
 | serviceMonitor.metricRelabelings | list | `[]` | MetricRelabelConfigs to apply to samples after scraping, but before ingestion. ref: https://github.com/prometheus-operator/prometheus-operator/blob/main/Documentation/api.md#relabelconfig |
 | serviceMonitor.relabelings | list | `[]` | RelabelConfigs to apply to samples before scraping ref: https://github.com/prometheus-operator/prometheus-operator/blob/main/Documentation/api.md#relabelconfig |
