@@ -163,6 +163,22 @@ func cases() []testCase {
 			want: []string{wantSample, wantExemplar1, wantExemplar2},
 		},
 		{
+			name: "exemplars without a sample",
+			v1: func(app storage.Appender) error {
+				for _, e := range exemplars {
+					if _, err := app.AppendExemplar(0, lbls, e); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+			v2: func(app storage.AppenderV2) error {
+				_, err := app.(storage.ExemplarAppenderV2).AppendExemplars(0, lbls, exemplars)
+				return err
+			},
+			want: []string{wantExemplar1, wantExemplar2},
+		},
+		{
 			name: "sample with metadata",
 			v1:   func(app storage.Appender) error { return appendV1(app, nil, meta) },
 			v2:   appendV2(storage.AppendV2Options{Metadata: meta}),

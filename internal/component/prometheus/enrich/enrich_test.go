@@ -12,6 +12,7 @@ import (
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/internal/util/testappender"
 	prom "github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
@@ -194,6 +195,7 @@ func TestEnricher(t *testing.T) {
 				// The samples, and their ST zeros, carry the enriched labels.
 				lbls := labels.FromMap(tt.inputLabels)
 				h := &histogram.Histogram{Count: 1, Sum: 1}
+				ex := exemplar.Exemplar{Labels: labels.FromStrings("trace_id", "abc"), Value: 1, Ts: 20}
 				appends := testappender.Appends{
 					V1: func(app storage.Appender) error {
 						// Like the scrape loop, pass the ST zero sample's ref to the sample.
@@ -208,19 +210,27 @@ func TestEnricher(t *testing.T) {
 						if err != nil {
 							return err
 						}
-						_, err = app.AppendHistogram(ref, lbls, 20, h, nil)
+						if _, err = app.AppendHistogram(ref, lbls, 20, h, nil); err != nil {
+							return err
+						}
+						// An exemplar appended without its sample.
+						_, err = app.AppendExemplar(0, lbls, ex)
 						return err
 					},
 					V2: func(app storage.AppenderV2) error {
 						if _, err := app.Append(0, lbls, 10, 20, 1, nil, nil, storage.AppendV2Options{}); err != nil {
 							return err
 						}
-						_, err := app.Append(0, lbls, 10, 20, 0, h, nil, storage.AppendV2Options{})
+						if _, err := app.Append(0, lbls, 10, 20, 0, h, nil, storage.AppendV2Options{}); err != nil {
+							return err
+						}
+						// An exemplar appended without its sample.
+						_, err := app.(storage.ExemplarAppenderV2).AppendExemplars(0, lbls, []exemplar.Exemplar{ex})
 						return err
 					},
 				}
 				require.NoError(t, appends.AppendAndCommit(t.Context(), version, entry))
-				require.Equal(t, 2, calls, "the samples didn't reach the next component")
+				require.Equal(t, 3, calls, "the samples and the exemplar didn't reach the next component")
 
 				want := labels.FromMap(tt.expectedLabels).String()
 				require.Contains(t, dest.CollectedSTZeroSamples(), want)
@@ -263,20 +273,21 @@ func appendSample(l labels.Labels) testappender.Appends {
 }
 
 // terminalInterceptor ends the pipeline, and calls onAppend with the labels of
-// every sample and histogram it gets through either appender version.
+// every sample, histogram and exemplar it gets. It only has V1 hooks, which V2
+// appends reach through the adapter.
 //
-// TODO: Remove the V1 hooks when the V1 appenders are removed.
+// TODO: Switch to V2 hooks when the V1 appenders are removed.
 func terminalInterceptor(onAppend func(labels.Labels)) *prometheus.Interceptor {
 	return prometheus.NewInterceptor(nil,
-		prometheus.WithAppendV2Hook(func(ref storage.SeriesRef, l labels.Labels, _, _ int64, _ float64, _ *histogram.Histogram, _ *histogram.FloatHistogram, _ storage.AppendV2Options, _ storage.AppenderV2) (storage.SeriesRef, error) {
-			onAppend(l)
-			return ref, nil
-		}),
 		prometheus.WithAppendHook(func(ref storage.SeriesRef, l labels.Labels, _ int64, _ float64, _ storage.Appender) (storage.SeriesRef, error) {
 			onAppend(l)
 			return ref, nil
 		}),
 		prometheus.WithHistogramHook(func(ref storage.SeriesRef, l labels.Labels, _ int64, _ *histogram.Histogram, _ *histogram.FloatHistogram, _ storage.Appender) (storage.SeriesRef, error) {
+			onAppend(l)
+			return ref, nil
+		}),
+		prometheus.WithExemplarHook(func(ref storage.SeriesRef, l labels.Labels, _ exemplar.Exemplar, _ storage.Appender) (storage.SeriesRef, error) {
 			onAppend(l)
 			return ref, nil
 		}),
