@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 
-	"github.com/prometheus-community/postgres_exporter/collector"
 	postgres_exporter "github.com/prometheus-community/postgres_exporter/exporter"
+	"github.com/prometheus/client_golang/prometheus"
 	config_util "github.com/prometheus/common/config"
 
 	"github.com/grafana/alloy/internal/static/integrations"
@@ -152,23 +153,22 @@ func (c *Config) getDataSourceNames() ([]string, error) {
 	return stringDsn, nil
 }
 
-// resolveEnabledCollectors applies Alloy's defaults and its settings toggle.
-// An explicit allowlist replaces the defaults. Always return a fresh slice so
-// independent components cannot change each other's selection.
-func resolveEnabledCollectors(enabled []string, disableSettings bool) []string {
-	if len(enabled) == 0 {
-		enabled = []string{
-			"database", "locks", "replication", "replication_slots", "roles", "settings",
-			"stat_activity", "stat_archiver", "stat_bgwriter", "stat_database",
-			"stat_progress_vacuum", "stat_replication", "stat_user_tables", "statio_user_tables", "wal",
+// NormalizeCollectorNames resolves deprecated collector names and removes duplicates.
+// It returns a fresh slice so callers do not modify the configured names.
+func NormalizeCollectorNames(logger *slog.Logger, names []string) []string {
+	result := make([]string, 0, len(names))
+	warned := false
+	for _, name := range names {
+		if name == "replication_slot" {
+			if !warned {
+				logger.Warn("collector replication_slot is deprecated; use replication_slots in enabled_collectors instead")
+				warned = true
+			}
+			name = "replication_slots"
 		}
-	}
-	result := make([]string, 0, len(enabled))
-	for _, name := range enabled {
-		if disableSettings && name == "settings" {
-			continue
+		if !slices.Contains(result, name) {
+			result = append(result, name)
 		}
-		result = append(result, name)
 	}
 	return result
 }
@@ -206,50 +206,18 @@ func New(logger *slog.Logger, cfg *Config) (integrations.Integration, error) {
 		return nil
 	}
 
-	names := resolveEnabledCollectors(cfg.EnabledCollectors, cfg.DisableSettingsMetrics)
-	if cfg.DisableDefaultMetrics || len(names) == 0 {
-		// Don't include the collector metrics if the default metrics are disabled.
-		return integrations.NewCollectorIntegration(
-			cfg.Name(),
-			integrations.WithLogger(logger),
-			integrations.WithCollectors(e),
-			integrations.WithRunner(run),
-		), nil
-	}
-
-	// Build per-instance collector options.
-	collectorOpts := []collector.Option{
-		collector.WithCollectionTimeout("10s"),
-	}
-	if cfg.StatStatementFlags != nil {
-		collectorOpts = append(collectorOpts, collector.WithStatStatementsConfig(collector.StatStatementsConfig{
-			IncludeQuery:     cfg.StatStatementFlags.IncludeQuery,
-			QueryLength:      cfg.StatStatementFlags.QueryLength,
-			Limit:            cfg.StatStatementFlags.Limit,
-			ExcludeDatabases: cfg.StatStatementFlags.ExcludeDatabases,
-			ExcludeUsers:     cfg.StatStatementFlags.ExcludeUsers,
-		}))
-	}
-
-	// On top of the exporter's metrics, the postgres exporter also has metrics exposed via collector package.
-	// However, these can only work for the first DSN provided. This matches the current implementation of the exporter.
-	// TODO: Once https://github.com/prometheus-community/postgres_exporter/issues/999 is addressed, update the exporter
-	// and change this.
-	c, err := collector.NewPostgresCollector(
-		logger,
-		cfg.ExcludeDatabases,
-		dsns[0],
-		names,
-		collectorOpts...,
-	)
+	c, err := NewCollector(logger, cfg, dsns)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create postgres_exporter collector: %w", err)
 	}
-
+	collectors := []prometheus.Collector{e}
+	if c != nil {
+		collectors = append(collectors, c)
+	}
 	return integrations.NewCollectorIntegration(
 		cfg.Name(),
 		integrations.WithLogger(logger),
-		integrations.WithCollectors(e, c),
+		integrations.WithCollectors(collectors...),
 		integrations.WithRunner(run),
 	), nil
 }

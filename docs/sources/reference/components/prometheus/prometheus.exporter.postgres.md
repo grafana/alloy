@@ -35,7 +35,7 @@ You can use the following arguments with `prometheus.exporter.postgres`:
 | ---------------------------- | -------------- | ----------------------------------------------------------------------------- | ------- | -------- |
 | `data_source_names`          | `list(secret)` | Specifies the PostgreSQL servers to connect to.                               |         | yes      |
 | `custom_queries_config_path` | `string`       | Path to YAML file containing custom queries to expose as metrics.             | `""`    | no       |
-| `disable_default_metrics`    | `bool`         | When `true`, only exposes metrics supplied from `custom_queries_config_path`. | `false` | no       |
+| `disable_default_metrics`    | `bool`         | Disables default metrics except settings, which have a separate toggle. | `false` | no       |
 | `disable_settings_metrics`   | `bool`         | Disables collection of metrics from `pg_settings`.                            | `false` | no       |
 | `enabled_collectors`         | `list(string)` | List of collectors to enable. Refer to the information below for more detail. | `[]`    | no       |
 
@@ -56,15 +56,17 @@ Refer to the [`postgres_exporter` repository][postgres-exporter-env] for a full 
 
 The `prometheus.exporter.postgres` component configures the embedded [`postgres_exporter`][postgres-exporter] to run with a collection timeout of 10 seconds.
 
-By default, the component enables the same set of metrics as the upstream [`postgres_exporter`][postgres-exporter].
+By default, the component preserves the metric groups enabled before the embedded exporter upgrade to v0.20.1.
 Set `custom_queries_config_path` to expose additional metrics from a configuration file.
 
-Set `disable_default_metrics` to `true` to expose only the metrics from `custom_queries_config_path`.
+Set `disable_default_metrics` to `true` to turn off all built-in collectors except `settings`.
 That makes `custom_queries_config_path` required, and you can't set `enabled_collectors`.
+Also set `disable_settings_metrics` to `true` to expose only custom query metrics.
 
-Set `enabled_collectors` to replace the default collector list with an explicit list.
-Set `disable_settings_metrics` to `true` to remove `settings` from either list.
-If this removes the only selected collector, no standalone collectors run.
+Set `enabled_collectors` to replace the default list of pre-existing standalone collectors with an explicit list.
+The `settings`, `stat_activity`, `stat_archiver`, `stat_replication`, and `replication_slots` collectors also run independently of that list to preserve the former legacy metric groups.
+Set `disable_settings_metrics` to `true` to disable `settings`, even when you list it explicitly.
+Custom queries in the `pg_stat_activity`, `pg_stat_archiver`, `pg_stat_replication`, or `pg_replication_slots` namespaces replace the corresponding migrated collector.
 The following collectors are available for selection:
 
 {{< column-list >}}
@@ -98,6 +100,13 @@ The following collectors are available for selection:
 
 {{< /column-list >}}
 
+The `replication_slot` collector name is a deprecated alias for `replication_slots`.
+If you use the alias in `enabled_collectors`, the component logs a warning asking you to use `replication_slots`.
+If you list both names, the collector runs once.
+The alias only preserves the configuration name; metrics and scrape diagnostic labels use the new names.
+The `replication_slots` collector exposes slot position, status, activity, and lag metrics.
+All metrics from this collector include the `server` label.
+
 The component enables the following collectors by default:
 
 {{< column-list >}}
@@ -121,36 +130,18 @@ The component enables the following collectors by default:
 {{< /column-list >}}
 
 {{< admonition type="note" >}}
-Due to a limitation of the upstream exporter, `enabled_collectors` applies only to the first data source when you configure multiple `data_source_names`.
+Pre-existing standalone collectors run only for the first configured data source.
+The migrated `settings`, `stat_activity`, `stat_archiver`, `stat_replication`, and `replication_slots` groups run for every configured data source and retain their credential-free `server` label.
+Autodiscovery filters affect discovered databases, but don't suppress these groups on configured data sources.
+Collectors outside these migrated groups, including `stat_statements`, retain their original labels.
+Scrape diagnostics from the migrated groups also include the `server` label.
+Scrape diagnostics from other collectors keep their original labels.
 {{< /admonition >}}
 
 The component sets the `instance` label on its exported targets to a simplified form of the data source name, `postgresql://<HOST>:<PORT>/<DATABASE>`, with any credentials removed.
 The component omits the port when the data source name specifies a host without a port.
 When the data source name omits the host, the component uses `localhost:5432`.
 When you configure more than one data source name, the component sets the `instance` label to the component ID.
-
-## Upgrading to postgres_exporter v0.20.1
-
-The embedded exporter follows the upstream v0.20.1 collector behavior.
-When upgrading from earlier versions, review these changes:
-
-- Change `replication_slot` to `replication_slots` in `enabled_collectors` and in filters on the `collector` label of scrape diagnostic metrics.
-- The `settings`, `stat_activity`, `stat_archiver`, and `stat_replication` metric groups move to standalone collectors. Replication-slot active and lag metrics move into `replication_slots`.
-  These groups are enabled by default, but an explicit `enabled_collectors` list must include them to keep collecting them.
-- These migrated metrics no longer include the legacy exporter's `server` label. Their existing database, table, and replication labels remain available.
-- `disable_default_metrics = true` suppresses all standalone collectors, including settings. Previously, settings were controlled independently by `disable_settings_metrics`.
-- The migrated groups now run only for the first configured data source. `autodiscovery` continues to affect the legacy and custom-query exporter, but doesn't expand standalone collection. Use separate components for separate servers.
-- Custom queries no longer replace the migrated default queries automatically. To avoid overlapping metrics, omit the corresponding standalone collector from `enabled_collectors` when a custom query supplies those metrics.
-
-Update dashboards, alerts, and recording rules for these upstream metric renames:
-
-| Previous metric | Metric in v0.20.1 |
-| --- | --- |
-| `pg_replication_slot_slot_current_wal_lsn` | `pg_replication_slots_slot_current_wal_lsn` |
-| `pg_replication_slot_slot_confirmed_flush_lsn` | `pg_replication_slots_slot_confirmed_flush_lsn` |
-| `pg_replication_slot_slot_is_active` | `pg_replication_slots_slot_is_active` |
-| `pg_replication_slot_safe_wal_size_bytes` | `pg_replication_slots_safe_wal_size_bytes` |
-| `pg_replication_slot_wal_status` | `pg_replication_slots_wal_status` |
 
 ## Blocks
 

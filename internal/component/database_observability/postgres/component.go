@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/grafana/ckit/shard"
-	"github.com/lib/pq"
+	pg_collector "github.com/prometheus-community/postgres_exporter/collector"
 	pg_exporter "github.com/prometheus-community/postgres_exporter/exporter"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
@@ -207,9 +207,17 @@ func (a *PrometheusExporterArguments) Validate() error {
 	return args.Validate()
 }
 
-// defaultEnabledCollectors selects optional standalone collectors. The embedded
-// exporter also preserves its former implicit groups independently of this list.
-var defaultEnabledCollectors = []string{"stat_statements"}
+// defaultEnabledCollectors is a replacement allowlist, not additive, so it lists all collectors enabled by default here.
+var defaultEnabledCollectors = []string{
+	"database",
+	"database_wraparound",
+	"postmaster",
+	"replication",
+	"stat_bgwriter",
+	"stat_checkpointer",
+	"stat_statements",
+	"wal",
+}
 
 // resolveExporterArgs injects defaultEnabledCollectors after decoding, since SetToDefault runs before the user's block is decoded onto it.
 func resolveExporterArgs(userBlock *PrometheusExporterArguments) exporter_postgres.Arguments {
@@ -830,6 +838,7 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 	if len(inst.cfg.targets) == 0 {
 		exporterArgs := resolveExporterArgs(c.args.PrometheusExporter)
 		exporterArgs = applyExporterExclusions(exporterArgs, c.args.ExcludeDatabases, c.args.IncludeDatabases, c.args.ExcludeUsers, c.args.IncludeUsers, currentUser)
+		collectorFilters := buildExporterCollectorFilters(c.args, exporterArgs)
 		dsn := string(inst.cfg.dsn)
 
 		e := pg_exporter.NewExporter(
@@ -847,7 +856,7 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 		}
 		inst.exporterCollectors = append(inst.exporterCollectors, e)
 
-		col, err := newEmbeddedExporterCollector(c.opts.Logger, exporterArgs, dsn)
+		col, err := newEmbeddedExporterCollector(c.opts.Logger, exporterArgs, dsn, collectorFilters.options()...)
 		if err != nil {
 			return fmt.Errorf("failed to create postgres collector: %w", err)
 		}

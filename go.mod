@@ -1168,8 +1168,8 @@ replace github.com/google/cadvisor => github.com/grafana/cadvisor v0.0.0-2026102
 replace github.com/google/cadvisor/lib => github.com/grafana/cadvisor/lib v0.0.0-20261027180521-39c571fbfcf6
 
 // Tracks exporter-package-v0.20.1 for per-instance collector configuration. (auto-synced from collector/builder-config.yaml)
-// https://github.com/grafana/postgres_exporter/pull/36; remove after the patches are released upstream. (auto-synced from collector/builder-config.yaml)
-replace github.com/prometheus-community/postgres_exporter => github.com/grafana/postgres_exporter v0.20.2-0.20261111192754-3ee30dcdcc1a
+// https://github.com/grafana/postgres_exporter/pull/41; remove after the patches are released upstream. (auto-synced from collector/builder-config.yaml)
+replace github.com/prometheus-community/postgres_exporter => github.com/grafana/postgres_exporter v0.20.2-0.20261210172308-db6e9f65f4e6
 
 // TODO - this tracks exporter-package-v0.19.0 branch of grafana fork; remove once all patches are merged upstream (auto-synced from collector/builder-config.yaml)
 replace github.com/prometheus/mysqld_exporter => github.com/grafana/mysqld_exporter v0.0.0-20260319134024-e0461af8db16
