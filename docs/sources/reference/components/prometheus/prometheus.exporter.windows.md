@@ -115,7 +115,7 @@ Each block only takes effect if you include its corresponding collector in `enab
 | [`scheduled_task`][scheduled_task-block]   | Configures the `scheduled_task` collector.                                | no       |
 | [`service`][service]                       | Configures the `service` collector.                                       | no       |
 | [`smb`][smb]                               | Deprecated. Add `"smb"` to [`enabled_collectors`][] instead.              | no       |
-| [`smb_client`][smb_client]                 | Deprecated. Add `"smb_client"` to [`enabled_collectors`][] instead.       | no       |
+| [`smb_client`][smb_client]                 | Deprecated. Add `"smbclient"` to [`enabled_collectors`][] instead.        | no       |
 | [`smtp`][smtp]                             | Configures the `smtp` collector.                                          | no       |
 | [`storage_spaces`][storage_spaces-block]   | Configures the `storage_spaces` collector.                                | no       |
 | [`tcp`][tcp]                               | Configures the `tcp` collector.                                           | no       |
@@ -496,7 +496,20 @@ The component includes tasks that match the regular expression specified by `inc
 The `include` and `exclude` expressions match task paths that use forward slashes, for example `/Microsoft/Windows/Chkdsk/SyspartRepair`.
 
 By default, `exclude` skips the tasks below `/Microsoft/`.
-To include every task, set `exclude` to `""`.
+The `exclude` expression also applies to tasks that match `include`.
+For example, `include = "/Microsoft/.+"` with the default `exclude` reports no tasks, and the collector still reports success.
+
+To include every task, as {{< param "PRODUCT_NAME" >}} did before v1.23.0, set `exclude` to `""`:
+
+```alloy
+prometheus.exporter.windows "default" {
+  enabled_collectors = ["scheduled_task"]
+
+  scheduled_task {
+    exclude = ""
+  }
+}
+```
 
 Reading the missed runs of a task costs the Task Scheduler service extra requests, so `missed_runs` is off by default.
 
@@ -532,7 +545,8 @@ This block and its `enabled_list` argument are deprecated.
 
 You can still include this block and its argument in your configuration files, but they have no effect.
 
-To collect SMB Client metrics, include `"smb_client"` in [`enabled_collectors`](#arguments).
+To collect SMB Client metrics, include `"smbclient"` in [`enabled_collectors`](#arguments).
+The collector name has no underscore, unlike the block name.
 
 ### `smtp`
 
@@ -749,7 +763,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 | [`scheduled_task`][scheduled_task]         | Scheduled Tasks metrics                                        |                    |
 | [`service`][service]                       | Service state metrics                                          | Yes                |
 | [`smb`][smb]                               | SMB Server shares                                              |                    |
-| [`smb_client`][smb_client]                 | SMB Client shares                                              |                    |
+| [`smbclient`][smbclient]                   | SMB Client shares                                              |                    |
 | [`smtp`][smtp]                             | IIS SMTP Server                                                |                    |
 | [`storage_spaces`][storage_spaces]         | Storage Spaces pools and virtual disks                         |                    |
 | [`system`][system]                         | System calls                                                   | Yes                |
@@ -801,7 +815,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 [scheduled_task]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.scheduled_task.md
 [service]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.service.md
 [smb]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.smb.md
-[smb_client]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.smbclient.md
+[smbclient]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.smbclient.md
 [smtp]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.smtp.md
 [system]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.system.md
 [tcp]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.tcp.md
