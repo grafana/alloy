@@ -37,8 +37,8 @@ func TestTableRegistryIsValid(t *testing.T) {
 		{database: "books_store", schema: "sales", tableName: "Order.Details"},
 		{database: "books_store", schema: "archive", tableName: "Orders"},
 	})
-	require.True(t, registry.HasDatabase("books_store"))
-	require.False(t, registry.HasDatabase("missing"))
+	require.True(t, registry.HasSchema("books_store", "dbo"))
+	require.False(t, registry.HasSchema("missing", "dbo"))
 
 	tests := []struct {
 		name       string
@@ -226,7 +226,7 @@ func TestTableRegistryIsValid(t *testing.T) {
 	require.Equal(t, "books", resolved)
 
 	registry.SetTablesForDatabase("empty_database", nil)
-	require.True(t, registry.HasDatabase("empty_database"))
+	require.True(t, registry.HasSchema("empty_database", ""))
 	resolved, valid := registry.IsValid("empty_database", "books")
 	require.False(t, valid)
 	require.Equal(t, "books", resolved)
@@ -1519,10 +1519,10 @@ func TestSchemaDetailsUndiscoveredDatabaseEvicted(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 
 	require.NotContains(t, c.lastEmittedAt, "gone_db")
-	require.False(t, c.tableRegistry.HasDatabase("gone_db"))
+	require.False(t, c.tableRegistry.HasSchema("gone_db", "dbo"))
 	_, valid := c.tableRegistry.IsValid("gone_db", "old_table")
 	require.False(t, valid)
-	require.True(t, c.tableRegistry.HasDatabase("some_db"))
+	require.True(t, c.tableRegistry.HasSchema("some_db", ""))
 }
 
 func TestSchemaDetailsConnectionLoss(t *testing.T) {
@@ -1580,7 +1580,7 @@ func TestSchemaDetailsConnectionLoss(t *testing.T) {
 			AddRow(nextDB, "dbo", "existing", "BASE TABLE"))
 	}
 	requireDroppedDBEvicted := func(t *testing.T, c *SchemaDetails) {
-		require.False(t, c.tableRegistry.HasDatabase(droppedDB))
+		require.False(t, c.tableRegistry.HasSchema(droppedDB, "dbo"))
 		require.NotContains(t, c.lastEmittedAt, droppedDB)
 	}
 	requireSeededState := func(t *testing.T, f fixture, dbName string) {
