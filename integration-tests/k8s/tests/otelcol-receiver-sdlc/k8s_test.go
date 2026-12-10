@@ -18,12 +18,31 @@ const alloyRelease = "alloy-test-sdlc"
 const workloadNamespace = "test-sdlc-rollouts"
 
 // rolloutEvent is one grafana.sdlc.change record. name is its
-// provider.resource.change.type; body is the change.diff map.
+// provider.resource.change.type; context and diff are the change.context and
+// change.diff maps.
 type rolloutEvent struct {
 	name, namespace, resourceType, resourceID, pod string
 	timestamp                                      uint64
-	body                                           map[string]any
+	context, diff                                  map[string]any
 	attrs                                          map[string]any
+}
+
+// snapshot is the before or after object in change.diff.
+func (e rolloutEvent) snapshot(side string) map[string]any {
+	snapshot, _ := e.diff[side].(map[string]any)
+	return snapshot
+}
+
+// image is the first container image of the before or after pod template.
+func (e rolloutEvent) image(side string) any {
+	spec, _ := e.snapshot(side)["spec"].(map[string]any)
+	template, _ := spec["template"].(map[string]any)
+	podSpec, _ := template["spec"].(map[string]any)
+	containers, _ := podSpec["containers"].([]any)
+	if len(containers) == 0 {
+		return nil
+	}
+	return containers[0].(map[string]any)["image"]
 }
 
 func TestK8sWorkloads(t *testing.T) {
@@ -48,13 +67,13 @@ func TestK8sWorkloads(t *testing.T) {
 		return e.namespace == workloadNamespace && e.name == "rollout_started" && e.resourceID == workloadNamespace+"/web"
 	})
 	waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_succeeded" && e.body["rollout_id"] == first.body["rollout_id"]
+		return e.name == "rollout_succeeded" && e.context["rollout_id"] == first.context["rollout_id"]
 	})
 	images := waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_images_resolved" && e.body["rollout_id"] == first.body["rollout_id"]
+		return e.name == "rollout_images_resolved" && e.context["rollout_id"] == first.context["rollout_id"]
 	})
-	require.Equal(t, true, images.body["complete"])
-	containers := images.body["resolved_containers"].([]any)
+	require.Equal(t, true, images.context["complete"])
+	containers := images.context["resolved_containers"].([]any)
 	require.NotEmpty(t, containers[0].(map[string]any)["runtime_image_ids"])
 	require.Equal(t, "UNSET", images.attrs["grafana.sdlc.status"])
 	require.Equal(t, "1", images.attrs["grafana.sdlc.schema.version"])
@@ -62,26 +81,27 @@ func TestK8sWorkloads(t *testing.T) {
 	require.NoError(t, harness.RunCommand("kubectl", "-n", workloadNamespace, "rollout", "status", "deployment/web", "--timeout=90s"))
 	require.NoError(t, harness.RunCommand("kubectl", "-n", workloadNamespace, "set", "image", "deployment/web", "app=unavailable.invalid/app:test"))
 	broken := waitEvent(t, func(e rolloutEvent) bool {
-		return e.namespace == workloadNamespace && e.name == "rollout_started" && e.body["rollout_id"] != first.body["rollout_id"]
+		return e.namespace == workloadNamespace && e.name == "rollout_started" && e.context["rollout_id"] != first.context["rollout_id"]
 	})
 	require.Equal(t, "intent", broken.attrs["grafana.sdlc.type"])
-	require.Contains(t, broken.body["changes"], "containers.app.image")
+	require.Equal(t, "nginx:1.27-alpine", broken.image("before"))
+	require.Equal(t, "unavailable.invalid/app:test", broken.image("after"))
 	waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_stalled" && e.body["rollout_id"] == broken.body["rollout_id"]
+		return e.name == "rollout_stalled" && e.context["rollout_id"] == broken.context["rollout_id"]
 	})
 	require.NoError(t, harness.RunCommand("kubectl", "-n", workloadNamespace, "rollout", "undo", "deployment/web"))
 	superseded := waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_superseded" && e.body["rollout_id"] == broken.body["rollout_id"]
+		return e.name == "rollout_superseded" && e.context["rollout_id"] == broken.context["rollout_id"]
 	})
 	waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_succeeded" && e.body["rollout_id"] == superseded.body["superseded_by"]
+		return e.name == "rollout_succeeded" && e.context["rollout_id"] == superseded.context["superseded_by"]
 	})
 	partial := waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_images_resolved" && e.body["rollout_id"] == broken.body["rollout_id"]
+		return e.name == "rollout_images_resolved" && e.context["rollout_id"] == broken.context["rollout_id"]
 	})
-	require.Equal(t, false, partial.body["complete"])
+	require.Equal(t, false, partial.context["complete"])
 	waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_images_resolved" && e.body["rollout_id"] == superseded.body["superseded_by"]
+		return e.name == "rollout_images_resolved" && e.context["rollout_id"] == superseded.context["superseded_by"]
 	})
 	events, err := readEvents()
 	require.NoError(t, err)
@@ -117,9 +137,17 @@ func TestK8sWorkloads(t *testing.T) {
 	require.NoError(t, harness.RunCommand("kubectl", "-n", workloadNamespace, "patch", "secret/creds", "--type=merge", "-p", `{"stringData":{"password":"rotated-`+secretValue+`"}}`))
 	updated := waitEvent(t, config("configmap", "settings", "updated"))
 	require.Equal(t, "effect", updated.attrs["grafana.sdlc.type"])
-	require.Equal(t, map[string]any{"changes": map[string]any{"data.LOG_LEVEL": map[string]any{"operation": "modified"}}}, updated.body)
+	// ConfigMap values are redacted by default; placeholders differ when values do.
+	beforeData, _ := updated.snapshot("before")["data"].(map[string]any)
+	afterData, _ := updated.snapshot("after")["data"].(map[string]any)
+	require.Contains(t, afterData, "LOG_LEVEL")
+	require.NotEqual(t, "debug", afterData["LOG_LEVEL"])
+	require.NotEqual(t, beforeData["LOG_LEVEL"], afterData["LOG_LEVEL"])
 	rotated := waitEvent(t, config("secret", "creds", "updated"))
-	require.Equal(t, map[string]any{"changes": map[string]any{"data": map[string]any{"operation": "modified"}}}, rotated.body)
+	// Secret snapshots never carry data.
+	require.NotNil(t, rotated.snapshot("before"))
+	require.NotContains(t, rotated.snapshot("before"), "data")
+	require.NotContains(t, rotated.snapshot("after"), "data")
 	events, err = readEvents()
 	require.NoError(t, err)
 	for _, e := range events {
@@ -136,42 +164,44 @@ func TestK8sWorkloads(t *testing.T) {
 	}
 	created := waitEvent(t, workload("statefulset", "db", "rollout_started"))
 	waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_succeeded" && e.body["rollout_id"] == created.body["rollout_id"]
+		return e.name == "rollout_succeeded" && e.context["rollout_id"] == created.context["rollout_id"]
 	})
 	require.NoError(t, harness.RunCommand("kubectl", "-n", workloadNamespace, "set", "image", "statefulset/db", "app=nginx:1.28-alpine"))
 	updatedSet := waitEvent(t, func(e rolloutEvent) bool {
-		return e.resourceType == "statefulset" && e.name == "rollout_started" && e.body["rollout_id"] != created.body["rollout_id"]
+		return e.resourceType == "statefulset" && e.name == "rollout_started" && e.context["rollout_id"] != created.context["rollout_id"]
 	})
-	require.Equal(t, "RollingUpdate", updatedSet.body["update_strategy"])
-	require.Contains(t, updatedSet.body["changes"], "containers.app.image")
+	require.Equal(t, "RollingUpdate", updatedSet.context["update_strategy"])
+	require.Equal(t, "nginx:1.27-alpine", updatedSet.image("before"))
+	require.Equal(t, "nginx:1.28-alpine", updatedSet.image("after"))
 	require.Equal(t, created.attrs["grafana.sdlc.change.version.after"], updatedSet.attrs["grafana.sdlc.change.version.before"])
 	waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_succeeded" && e.body["rollout_id"] == updatedSet.body["rollout_id"]
+		return e.name == "rollout_succeeded" && e.context["rollout_id"] == updatedSet.context["rollout_id"]
 	})
 	setImages := waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_images_resolved" && e.body["rollout_id"] == updatedSet.body["rollout_id"]
+		return e.name == "rollout_images_resolved" && e.context["rollout_id"] == updatedSet.context["rollout_id"]
 	})
-	require.Equal(t, true, setImages.body["complete"])
+	require.Equal(t, true, setImages.context["complete"])
 
 	apply(t, daemonSet("agent"))
 	createdDaemons := waitEvent(t, workload("daemonset", "agent", "rollout_started"))
 	waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_succeeded" && e.body["rollout_id"] == createdDaemons.body["rollout_id"]
+		return e.name == "rollout_succeeded" && e.context["rollout_id"] == createdDaemons.context["rollout_id"]
 	})
 	require.NoError(t, harness.RunCommand("kubectl", "-n", workloadNamespace, "set", "image", "daemonset/agent", "app=nginx:1.28-alpine"))
 	updatedDaemons := waitEvent(t, func(e rolloutEvent) bool {
-		return e.resourceType == "daemonset" && e.name == "rollout_started" && e.body["rollout_id"] != createdDaemons.body["rollout_id"]
+		return e.resourceType == "daemonset" && e.name == "rollout_started" && e.context["rollout_id"] != createdDaemons.context["rollout_id"]
 	})
-	require.Equal(t, "RollingUpdate", updatedDaemons.body["update_strategy"])
-	require.Contains(t, updatedDaemons.body["changes"], "containers.app.image")
+	require.Equal(t, "RollingUpdate", updatedDaemons.context["update_strategy"])
+	require.Equal(t, "nginx:1.27-alpine", updatedDaemons.image("before"))
+	require.Equal(t, "nginx:1.28-alpine", updatedDaemons.image("after"))
 	require.Equal(t, createdDaemons.attrs["grafana.sdlc.change.version.after"], updatedDaemons.attrs["grafana.sdlc.change.version.before"])
 	waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_succeeded" && e.body["rollout_id"] == updatedDaemons.body["rollout_id"]
+		return e.name == "rollout_succeeded" && e.context["rollout_id"] == updatedDaemons.context["rollout_id"]
 	})
 	daemonImages := waitEvent(t, func(e rolloutEvent) bool {
-		return e.name == "rollout_images_resolved" && e.body["rollout_id"] == updatedDaemons.body["rollout_id"]
+		return e.name == "rollout_images_resolved" && e.context["rollout_id"] == updatedDaemons.context["rollout_id"]
 	})
-	require.Equal(t, true, daemonImages.body["complete"])
+	require.Equal(t, true, daemonImages.context["complete"])
 }
 func daemonSet(name string) map[string]any {
 	return map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": map[string]any{"name": name, "namespace": workloadNamespace}, "spec": map[string]any{"selector": map[string]any{"matchLabels": map[string]string{"app": name}}, "template": map[string]any{"metadata": map[string]any{"labels": map[string]string{"app": name}}, "spec": map[string]any{"terminationGracePeriodSeconds": 1, "containers": []any{map[string]any{"name": "app", "image": "nginx:1.27-alpine"}}}}}}
@@ -241,8 +271,9 @@ func readEvents() ([]rolloutEvent, error) {
 						}
 						attrs := r.Attributes().AsRaw()
 						attrs["grafana.sdlc.provider.type"] = resource["grafana.sdlc.provider.type"]
-						body, _ := attrs["grafana.sdlc.change.diff"].(map[string]any)
-						events = append(events, rolloutEvent{name: changeType, namespace: namespace, resourceType: resourceType, resourceID: resourceID, pod: pod, timestamp: uint64(r.Timestamp()), body: body, attrs: attrs})
+						changeContext, _ := attrs["grafana.sdlc.change.context"].(map[string]any)
+						diff, _ := attrs["grafana.sdlc.change.diff"].(map[string]any)
+						events = append(events, rolloutEvent{name: changeType, namespace: namespace, resourceType: resourceType, resourceID: resourceID, pod: pod, timestamp: uint64(r.Timestamp()), context: changeContext, diff: diff, attrs: attrs})
 					}
 				}
 			}
