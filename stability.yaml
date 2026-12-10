@@ -219,6 +219,12 @@ components:
       Alloy in v1.17.0 (2026-06-11). Reason awaiting human review for further
       details.
     expires: 2027-05-03
+  - name: otelcol.receiver.sdlc
+    stability: experimental
+    reason: |-
+      New experimental component. Its configuration and event schema are not
+      yet stable.
+    expires: 2027-06-10
   - name: otelcol.receiver.splunkhec
     stability: public-preview
     reason: |-
