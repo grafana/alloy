@@ -1,0 +1,53 @@
+SQL Server showplan XML generated from a cursor declaration shaped like:
+
+```
+DECLARE open_orders CURSOR FAST_FORWARD FOR
+SELECT CustomerID
+FROM Orders
+```
+
+Same shape as stmt_cursor, except the tempdb worktable index is not named
+CWT_PrimaryKey (as if a future SQL Server release renamed it). Nothing in the
+fetch plan is then recognised as reading the worktable, so the populate plan,
+which does the base-table work, is used on its own and nothing is labelled as
+the cursor worktable.
+
+-- stmt_cursor_no_worktable_read.xml --
+<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan">
+  <BatchSequence>
+    <Batch>
+      <Statements>
+        <StmtCursor StatementText="DECLARE open_orders CURSOR FAST_FORWARD FOR SELECT CustomerID FROM Orders" StatementId="1" StatementCompId="1" StatementType="DECLARE CURSOR">
+          <CursorPlan CursorName="open_orders" CursorActualType="FastForward" CursorRequestedType="FastForward" CursorConcurrency="Read Only" ForwardOnly="true">
+            <Operation OperationType="PopulateQuery">
+              <QueryPlan>
+                <RelOp PhysicalOp="Clustered Index Insert" LogicalOp="Insert" EstimateRows="40" EstimatedTotalSubtreeCost="0.03">
+                  <OutputList />
+                  <Update>
+                    <Object Database="[tempdb]" Index="[CWT_RenamedKey]" Storage="RowStore" />
+                    <RelOp PhysicalOp="Clustered Index Scan" LogicalOp="Clustered Index Scan" EstimateRows="40" EstimatedTotalSubtreeCost="0.02">
+                      <OutputList />
+                      <IndexScan Ordered="0">
+                        <Object Database="[Shop]" Schema="[dbo]" Table="[Orders]" Index="[PK_Orders]" IndexKind="Clustered" Storage="RowStore" />
+                      </IndexScan>
+                    </RelOp>
+                  </Update>
+                </RelOp>
+              </QueryPlan>
+            </Operation>
+            <Operation OperationType="FetchQuery">
+              <QueryPlan>
+                <RelOp PhysicalOp="Clustered Index Seek" LogicalOp="Clustered Index Seek" EstimateRows="1" EstimatedTotalSubtreeCost="0.003">
+                  <OutputList />
+                  <IndexScan Ordered="1" ScanDirection="FORWARD">
+                    <Object Database="[tempdb]" Index="[CWT_RenamedKey]" Storage="RowStore" />
+                  </IndexScan>
+                </RelOp>
+              </QueryPlan>
+            </Operation>
+          </CursorPlan>
+        </StmtCursor>
+      </Statements>
+    </Batch>
+  </BatchSequence>
+</ShowPlanXML>

@@ -949,7 +949,7 @@ func TestSchemaDetails(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Eventually(t, func() bool {
-			return strings.Contains(logBuffer.String(), `msg="no tables detected from information_schema.tables"`)
+			return strings.Contains(logBuffer.String(), `msg="no tables detected from INFORMATION_SCHEMA.TABLES"`)
 		}, 5*time.Second, 100*time.Millisecond)
 
 		collector.Stop()
@@ -1190,7 +1190,7 @@ func TestSchemaDetailsIncludeDatabasesAndSchemas(t *testing.T) {
 	mock.ExpectQuery(fmt.Sprintf(selectDatabasesTemplate, buildDatabaseFilterClause(nil, []string{"included_db"}, "name"))).
 		WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"name", "quoted_name"}).AddRow("included_db", "[included_db]"))
 	expectUseDatabase(mock, "included_db")
-	mock.ExpectQuery(fmt.Sprintf(selectTablesTemplate, buildSchemaFilterClause(nil, []string{"included_schema"}, "table_schema"))).
+	mock.ExpectQuery(fmt.Sprintf(selectTablesTemplate, buildSchemaFilterClause(nil, []string{"included_schema"}, "TABLE_SCHEMA"))).
 		WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{
 		"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE",
 	}))

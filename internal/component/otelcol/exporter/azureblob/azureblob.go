@@ -16,6 +16,7 @@ import (
 	"github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter"
 	otelcomponent "go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configcompression"
+	"go.opentelemetry.io/collector/config/configopaque"
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
 	"go.opentelemetry.io/collector/pipeline"
 )
@@ -145,8 +146,8 @@ func (a Authentication) Convert() azureblobexporter.Authentication {
 		Type:               azureblobexporter.AuthType(a.Type),
 		TenantID:           a.TenantID,
 		ClientID:           a.ClientID,
-		ClientSecret:       string(a.ClientSecret),
-		ConnectionString:   string(a.ConnectionString),
+		ClientSecret:       configopaque.String(a.ClientSecret),
+		ConnectionString:   configopaque.String(a.ConnectionString),
 		FederatedTokenFile: a.FederatedTokenFile,
 	}
 }

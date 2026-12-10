@@ -9,9 +9,30 @@ There are the following images:
 
 (Where `X.Y.Z` is replaced with some semantic version, like 0.1.0).
 
+## C cross-compilation
+
+Cgo dependencies are compiled with [Zig](https://ziglang.org/) (`zig cc`). The
+image sets `CC=zigcc` and `CXX=zigc++`. These wrappers (see [`zigcc`](./zigcc))
+pick the Zig target from `GOOS`/`GOARCH` and add the flags each target needs:
+
+| `GOOS/GOARCH` | Zig target | Notes |
+|---|---|---|
+| `linux/amd64`, `linux/arm64`, `linux/s390x` | `<arch>-linux-gnu.2.17` | glibc 2.17 baseline |
+| `linux/ppc64le` | `powerpc64le-linux-gnu.2.19` | Zig's lowest glibc for ppc64le, `-mabi=ibmlongdouble` |
+| `windows/amd64` | `x86_64-windows-gnu` | Statically linked, uses the Universal C Runtime (UCRT) |
+| `freebsd/amd64` | `x86_64-freebsd` | FreeBSD 14+, links against the FreeBSD base sysroot in `/opt/freebsd-sysroot` |
+
+On Linux, `zigcc` adds `/usr/include` with `-idirafter`, so it is searched after
+Zig's own glibc headers. That's how the libsystemd headers (used by
+`loki.source.journal`) are found. To use a different Zig target, set
+`ZIGCC_TARGET`. To use a different glibc baseline, set `ZIGCC_GLIBC`.
+
+The Zig version, the FreeBSD release and their checksums are pinned in the
+[`Dockerfile`](./Dockerfile). Bump them together.
+
 The build images aren't used to build macOS binaries. macOS binaries are built
-natively on a Mac with `make alloy-darwin`, and `USE_CONTAINER=1`
-rejects `GOOS=darwin`.
+natively on a Mac with `make alloy-darwin`. `USE_CONTAINER=1`
+rejects `GOOS=darwin`, and `zigcc` fails for darwin targets.
 
 ## Pushing new images
 
