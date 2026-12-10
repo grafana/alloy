@@ -59,33 +59,3 @@ func Upsert(ctx context.Context, client *github.Client, owner, repo string, prNu
 
 	return nil
 }
-
-// UpdateExisting updates the pull request comment that contains marker. It
-// does nothing, and reports false, if there is no such comment.
-func UpdateExisting(ctx context.Context, client *github.Client, owner, repo string, prNumber int, marker, body string) (bool, error) {
-	opts := &github.IssueListCommentsOptions{
-		ListOptions: github.ListOptions{PerPage: 100},
-	}
-	for {
-		comments, resp, err := client.Issues.ListComments(ctx, owner, repo, prNumber, opts)
-		if err != nil {
-			return false, fmt.Errorf("failed to list comments: %w", err)
-		}
-		for _, comment := range comments {
-			if !strings.Contains(comment.GetBody(), marker) {
-				continue
-			}
-			if comment.GetBody() == body {
-				return true, nil
-			}
-			if _, _, err := client.Issues.EditComment(ctx, owner, repo, comment.GetID(), &github.IssueComment{Body: &body}); err != nil {
-				return false, fmt.Errorf("failed to update comment: %w", err)
-			}
-			return true, nil
-		}
-		if resp.NextPage == 0 {
-			return false, nil
-		}
-		opts.Page = resp.NextPage
-	}
-}
