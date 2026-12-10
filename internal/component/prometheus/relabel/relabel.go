@@ -19,6 +19,7 @@ import (
 	"github.com/grafana/alloy/internal/component"
 	alloy_relabel "github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/component/prometheus"
+	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/labelstore"
 	"github.com/grafana/alloy/internal/service/livedebugging"
@@ -190,6 +191,56 @@ func New(o component.Options, args Arguments) (*Component, error) {
 	c.receiver = prometheus.NewInterceptor(
 		c.fanout,
 		prometheus.WithComponentID(c.opts.ID),
+		prometheus.WithAppendV2Hook(func(ref storage.SeriesRef, l labels.Labels, st, t int64, v float64, h *histogram.Histogram, fh *histogram.FloatHistogram, opts storage.AppendV2Options, next storage.AppenderV2) (storage.SeriesRef, error) {
+			if c.exited.Load() {
+				return 0, fmt.Errorf("%s has exited", o.ID)
+			}
+
+			// Like the V1 histogram hook, histograms never pass a value for staleness handling.
+			if h != nil || fh != nil {
+				v = 0
+			}
+			newLbl := c.relabel(v, l)
+			// The V1 hooks relabelled the start timestamp zero sample, each exemplar and the metadata
+			// separately, even for dropped series. The labels are the same for all of them, so we only
+			// relabel once, but still count them like before to keep the metrics and the live
+			// debugging counts comparable.
+			c.countExtraRelabels(l, newLbl, len(opts.Exemplars), !opts.Metadata.IsEmpty(), st != 0)
+			if newLbl.IsEmpty() {
+				return 0, nil
+			}
+			// Like the V1 hooks, only float samples count as written.
+			// TODO: Count histograms as written too. They count as processed, so kept
+			// histograms look dropped. The V1 histogram hook has the same issue. Fix it
+			// in a separate PR so that it gets a changelog entry.
+			if h == nil && fh == nil {
+				c.metricsOutgoing.Inc()
+			}
+
+			// Since SeriesRefs are tied to the labels, we send zero to indicate the seriesRef should be recalculated downstream.
+			return next.Append(0, newLbl, st, t, v, h, fh, opts)
+		}),
+		prometheus.WithAppendExemplarsV2Hook(func(ref storage.SeriesRef, l labels.Labels, exemplars []exemplar.Exemplar, next storage.AppenderV2) (storage.SeriesRef, error) {
+			if c.exited.Load() {
+				return 0, fmt.Errorf("%s has exited", o.ID)
+			}
+
+			// The V1 exemplar hook makes no relabel calls for an empty batch either.
+			if len(exemplars) == 0 {
+				return 0, nil
+			}
+
+			newLbl := c.relabel(0, l)
+			// The V1 exemplar hook relabels once for each exemplar. The labels are the same for
+			// all of them, so we only relabel once, but still count them like before.
+			c.countExtraRelabels(l, newLbl, len(exemplars)-1, false, false)
+			if newLbl.IsEmpty() {
+				return 0, nil
+			}
+
+			// Since SeriesRefs are tied to the labels, we send zero to indicate the seriesRef should be recalculated downstream.
+			return adapter.AppendExemplars(next, 0, newLbl, exemplars)
+		}),
 		prometheus.WithAppendHook(func(ref storage.SeriesRef, l labels.Labels, t int64, v float64, next storage.Appender) (storage.SeriesRef, error) {
 			if c.exited.Load() {
 				return 0, fmt.Errorf("%s has exited", o.ID)
@@ -320,6 +371,37 @@ func (c *Component) Update(args component.Arguments) error {
 	return nil
 }
 
+// countExtraRelabels counts the start timestamp zero sample, the exemplars and
+// the metadata of a sample as if each had been relabelled on its own, like the
+// V1 hooks did. That is the processed and cache hit metrics, and the live
+// debugging data, which gets one entry that counts all of them.
+//
+// The sample's own relabel call has populated the cache, so those are cache
+// hits. That is not true for a stale sample, which deletes its cache entry, so
+// the first V1 call after it would have been a cache miss. The metrics are only
+// the same as V1 for samples that aren't stale.
+func (c *Component) countExtraRelabels(lbls, relabelled labels.Labels, exemplars int, hasMetadata, hasSTZeroSample bool) {
+	extra := exemplars
+	if hasMetadata {
+		extra++
+	}
+	if hasSTZeroSample {
+		extra++
+	}
+	if extra == 0 {
+		return
+	}
+	c.metricsProcessed.Add(float64(extra))
+	c.cacheHits.Add(float64(extra))
+
+	// Like relabel, dropped metrics count as 0.
+	var count uint64
+	if relabelled.Len() != 0 {
+		count = uint64(extra)
+	}
+	c.publishDebug(count, lbls, relabelled)
+}
+
 func (c *Component) relabel(val float64, lbls labels.Labels) labels.Labels {
 	c.mut.RLock()
 	defer c.mut.RUnlock()
@@ -359,6 +441,14 @@ func (c *Component) relabel(val float64, lbls labels.Labels) labels.Labels {
 	if relabelled.Len() == 0 {
 		count = 0 // if no labels are left, the count is not incremented because the metric will be filtered out
 	}
+	c.publishDebug(count, lbls, relabelled)
+
+	return relabelled
+}
+
+// publishDebug publishes a relabelling to live debugging. count is the number
+// of metrics it stands for.
+func (c *Component) publishDebug(count uint64, lbls, relabelled labels.Labels) {
 	componentID := livedebugging.ComponentID(c.opts.ID)
 	if c.debugDataPublisher.IsActive(componentID) {
 		c.debugDataPublisher.PublishIfActive(livedebugging.NewData(
@@ -370,8 +460,6 @@ func (c *Component) relabel(val float64, lbls labels.Labels) labels.Labels {
 			},
 		))
 	}
-
-	return relabelled
 }
 
 func (c *Component) getFromCache(lbls labels.Labels) (labels.Labels, bool) {

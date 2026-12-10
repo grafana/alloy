@@ -281,27 +281,44 @@ func TestMetrics(t *testing.T) {
 		},
 	}
 
-	type counters struct{ processed, outgoing, cacheHits, cacheMisses float64 }
+	// noExemplars appends an empty batch of exemplars, which relabels nothing.
+	noExemplars := testappender.Appends{
+		V1: func(storage.Appender) error { return nil },
+		V2: func(app storage.AppenderV2) error {
+			_, err := app.(storage.ExemplarAppenderV2).AppendExemplars(0, lbls, nil)
+			return err
+		},
+	}
+
+	// debugCount is the sum of the counts of the live debugging data, which
+	// is the number of metrics the graph shows for the component.
+	type counters struct {
+		processed, outgoing, cacheHits, cacheMisses float64
+		debugCount                                  uint64
+	}
 	for _, tc := range []struct {
 		name    string
 		action  string
 		appends testappender.Appends
 		want    counters
 	}{
-		{name: "kept", action: "replace", appends: appendSample(0), want: counters{processed: 4, outgoing: 1, cacheHits: 3, cacheMisses: 1}},
+		{name: "kept", action: "replace", appends: appendSample(0), want: counters{processed: 4, outgoing: 1, cacheHits: 3, cacheMisses: 1, debugCount: 4}},
 		{name: "dropped", action: "drop", appends: appendSample(0), want: counters{processed: 4, cacheHits: 3, cacheMisses: 1}},
-		{name: "kept with ST", action: "replace", appends: appendSample(5), want: counters{processed: 5, outgoing: 1, cacheHits: 4, cacheMisses: 1}},
+		{name: "kept with ST", action: "replace", appends: appendSample(5), want: counters{processed: 5, outgoing: 1, cacheHits: 4, cacheMisses: 1, debugCount: 5}},
 		{name: "dropped with ST", action: "drop", appends: appendSample(5), want: counters{processed: 5, cacheHits: 4, cacheMisses: 1}},
 		// Exemplars don't count as written.
-		{name: "kept exemplars without a sample", action: "replace", appends: exemplarsOnly, want: counters{processed: 2, cacheHits: 1, cacheMisses: 1}},
+		{name: "kept exemplars without a sample", action: "replace", appends: exemplarsOnly, want: counters{processed: 2, cacheHits: 1, cacheMisses: 1, debugCount: 2}},
 		{name: "dropped exemplars without a sample", action: "drop", appends: exemplarsOnly, want: counters{processed: 2, cacheHits: 1, cacheMisses: 1}},
+		{name: "no exemplars", action: "replace", appends: noExemplars, want: counters{}},
 		// Histograms don't count as written, see the TODO in the V2 hook.
-		{name: "kept histogram", action: "replace", appends: appendHistogram(lbls, &histogram.Histogram{}, nil), want: counters{processed: 1, cacheMisses: 1}},
-		{name: "kept float histogram", action: "replace", appends: appendHistogram(lbls, nil, &histogram.FloatHistogram{}), want: counters{processed: 1, cacheMisses: 1}},
+		{name: "kept histogram", action: "replace", appends: appendHistogram(lbls, &histogram.Histogram{}, nil), want: counters{processed: 1, cacheMisses: 1, debugCount: 1}},
+		{name: "kept float histogram", action: "replace", appends: appendHistogram(lbls, nil, &histogram.FloatHistogram{}), want: counters{processed: 1, cacheMisses: 1, debugCount: 1}},
 	} {
 		for _, version := range testappender.Versions {
 			t.Run(tc.name+"/"+version, func(t *testing.T) {
 				c := newRelabelWithAction(t, tc.action)
+				publisher := &debugDataPublisherSpy{active: true}
+				c.debugDataPublisher = publisher
 				require.NoError(t, tc.appends.AppendAndCommit(t.Context(), version, c.receiver))
 
 				require.Equal(t, tc.want, counters{
@@ -309,6 +326,7 @@ func TestMetrics(t *testing.T) {
 					outgoing:    testutilCounter(t, c.metricsOutgoing),
 					cacheHits:   testutilCounter(t, c.cacheHits),
 					cacheMisses: testutilCounter(t, c.cacheMisses),
+					debugCount:  publisher.totalCount,
 				})
 			})
 		}
@@ -469,6 +487,7 @@ type debugDataPublisherSpy struct {
 	active        bool
 	isActiveCalls int
 	publishCalls  int
+	totalCount    uint64
 
 	isActiveComponentID livedebugging.ComponentID
 	publishedData       livedebugging.Data
@@ -482,6 +501,7 @@ func (p *debugDataPublisherSpy) IsActive(componentID livedebugging.ComponentID) 
 
 func (p *debugDataPublisherSpy) PublishIfActive(data livedebugging.Data) {
 	p.publishCalls++
+	p.totalCount += data.Count
 	p.publishedData = data
 }
 
