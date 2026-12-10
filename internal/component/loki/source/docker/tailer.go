@@ -85,9 +85,19 @@ func newTailer(
 
 func (t *tailer) Run(ctx, stop context.Context) {
 	defer func() {
-		// stop is only canceled on shutdown or reset. Otherwise the target or
-		// container is gone and its position is no longer needed.
-		if stop.Err() == nil {
+		// stop is only canceled on shutdown or reset, where the cursor must be
+		// kept so tailing resumes from the same position. Otherwise the target
+		// is gone; keep its cursor too unless the container was removed, so a
+		// stopped and restarted container does not re-read its whole history.
+		if stop.Err() != nil {
+			return
+		}
+		// The source ctx is already canceled here, so inspect with a context
+		// that still completes.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, err := t.client.ContainerInspect(ctx, t.containerID, client.ContainerInspectOptions{})
+		if cerrdefs.IsNotFound(err) {
 			t.positions.Remove(positions.CursorKey(t.containerID), t.labelsStr)
 		}
 	}()

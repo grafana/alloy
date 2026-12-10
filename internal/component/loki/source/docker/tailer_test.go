@@ -144,6 +144,86 @@ func TestTailerStopsWhenContainerNotFound(t *testing.T) {
 	}
 }
 
+func TestTailerKeepsCursorWhenContainerStops(t *testing.T) {
+	base := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+	server := dockertest.NewServer(t)
+	server.AddContainer("flog")
+	server.Log("flog", base, "line 1")
+
+	entryHandler := loki.NewCollectingHandler()
+	tailer := newTestTailer(t, server.URL, entryHandler.Receiver())
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		tailer.Run(ctx, t.Context())
+		close(done)
+	}()
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.Equal(c, []string{"line 1"}, entryLines(entryHandler.Received()))
+	}, 5*time.Second, 10*time.Millisecond)
+
+	key, labels := positions.CursorKey(tailer.containerID), tailer.labelsStr
+	require.Eventually(t, func() bool {
+		return tailer.positions.GetString(key, labels) != ""
+	}, time.Second, 10*time.Millisecond)
+
+	// The container stops and its target disappears from discovery, so the
+	// scheduler cancels ctx. The container still exists, so its cursor must be
+	// kept and a later restart resumes from it instead of re-reading
+	// everything.
+	server.Stop("flog", base.Add(time.Second))
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tailer did not stop after its context was canceled")
+	}
+
+	require.NotEmpty(t, tailer.positions.GetString(key, labels), "cursor must be kept for a stopped container")
+}
+
+func TestTailerRemovesCursorWhenContainerRemoved(t *testing.T) {
+	base := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+	server := dockertest.NewServer(t)
+	server.AddContainer("flog")
+	server.Log("flog", base, "line 1")
+
+	entryHandler := loki.NewCollectingHandler()
+	tailer := newTestTailer(t, server.URL, entryHandler.Receiver())
+
+	done := make(chan struct{})
+	go func() {
+		tailer.Run(t.Context(), t.Context())
+		close(done)
+	}()
+
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.Equal(c, []string{"line 1"}, entryLines(entryHandler.Received()))
+	}, 5*time.Second, 10*time.Millisecond)
+
+	key, labels := positions.CursorKey(tailer.containerID), tailer.labelsStr
+	require.Eventually(t, func() bool {
+		return tailer.positions.GetString(key, labels) != ""
+	}, time.Second, 10*time.Millisecond)
+
+	server.Remove("flog")
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tailer did not stop after container was removed")
+	}
+
+	require.Empty(t, tailer.positions.GetString(key, labels), "cursor must be dropped for a removed container")
+}
+
 var _ io.ReadCloser = (*stringReader)(nil)
 
 func newStringReader(s string) *stringReader {
