@@ -36,7 +36,10 @@ func TestUnmarshalAlloy(t *testing.T) {
 		}
 		walk_param "public" {
 			retries = 2
-		}		
+		}
+		walk_param "unset" {
+			max_repetitions = 10
+		}
 `
 	var args Arguments
 	err := syntax.Unmarshal([]byte(alloyCfg), &args)
@@ -59,12 +62,14 @@ func TestUnmarshalAlloy(t *testing.T) {
 	require.Contains(t, "private", args.Targets[1].WalkParams)
 	require.Empty(t, args.Targets[1].Auth)
 
-	require.Equal(t, 2, len(args.WalkParams))
+	require.Equal(t, 3, len(args.WalkParams))
 
 	require.Contains(t, "private", args.WalkParams[0].Name)
-	require.Equal(t, 1, args.WalkParams[0].Retries)
+	require.Equal(t, new(1), args.WalkParams[0].Retries)
 	require.Contains(t, "public", args.WalkParams[1].Name)
-	require.Equal(t, 2, args.WalkParams[1].Retries)
+	require.Equal(t, new(2), args.WalkParams[1].Retries)
+	require.Contains(t, "unset", args.WalkParams[2].Name)
+	require.Nil(t, args.WalkParams[2].Retries)
 }
 
 func TestUnmarshalAlloyTargets(t *testing.T) {
@@ -114,16 +119,16 @@ func TestUnmarshalAlloyTargets(t *testing.T) {
 	require.Equal(t, 2, len(args.WalkParams))
 
 	require.Contains(t, "private", args.WalkParams[0].Name)
-	require.Equal(t, 1, args.WalkParams[0].Retries)
+	require.Equal(t, new(1), args.WalkParams[0].Retries)
 	require.Contains(t, "public", args.WalkParams[1].Name)
-	require.Equal(t, 2, args.WalkParams[1].Retries)
+	require.Equal(t, new(2), args.WalkParams[1].Retries)
 }
 
 func TestConvertConfig(t *testing.T) {
 	args := Arguments{
 		ConfigFile: "modules.yml",
 		Targets:    TargetBlock{{Name: "network_switch_1", Target: "192.168.1.2", Module: "if_mib"}},
-		WalkParams: WalkParams{{Name: "public", Retries: 2}},
+		WalkParams: WalkParams{{Name: "public", Retries: new(2)}},
 	}
 
 	res := args.Convert()
@@ -137,7 +142,7 @@ func TestConfigLabels(t *testing.T) {
 	args := Arguments{
 		ConfigFile: "modules.yml",
 		Targets:    TargetBlock{{Name: "network_switch_1", Target: "192.168.1.2", Module: "if_mib", Labels: lbls}},
-		WalkParams: WalkParams{{Name: "public", Retries: 2}},
+		WalkParams: WalkParams{{Name: "public", Retries: new(2)}},
 	}
 
 	res := args.Convert()
@@ -151,7 +156,7 @@ func TestConvertConfigWithInlineConfig(t *testing.T) {
 	args := Arguments{
 		ConfigStruct: config.Config{Modules: map[string]*config.Module{"if_mib": {Walk: []string{"1.3.6.1.2.1.2"}}}},
 		Targets:      TargetBlock{{Name: "network_switch_1", Target: "192.168.1.2", Module: "if_mib"}},
-		WalkParams:   WalkParams{{Name: "public", Retries: 2}},
+		WalkParams:   WalkParams{{Name: "public", Retries: new(2)}},
 	}
 
 	res := args.Convert()
@@ -322,21 +327,24 @@ func TestValidateTargetsMutualExclusivity(t *testing.T) {
 }
 
 func TestConvertWalkParams(t *testing.T) {
-	retries := 3
 	walkParams := WalkParams{{
 		Name:                    "public",
 		MaxRepetitions:          uint32(10),
-		Retries:                 retries,
+		Retries:                 new(3),
 		Timeout:                 time.Duration(5),
 		UseUnconnectedUDPSocket: true,
+	}, {
+		Name: "unset",
 	}}
 
 	res := walkParams.Convert()
-	require.Equal(t, 1, len(res))
+	require.Equal(t, 2, len(res))
 	require.Equal(t, uint32(10), res["public"].MaxRepetitions)
-	require.Equal(t, &retries, res["public"].Retries)
+	require.Equal(t, new(3), res["public"].Retries)
 	require.Equal(t, time.Duration(5), res["public"].Timeout)
 	require.Equal(t, true, res["public"].UseUnconnectedUDPSocket)
+	// Unset retries stays nil so the module's own retries apply.
+	require.Nil(t, res["unset"].Retries)
 }
 
 func TestBuildSNMPTargets(t *testing.T) {
@@ -344,7 +352,7 @@ func TestBuildSNMPTargets(t *testing.T) {
 		ConfigFile: "modules.yml",
 		Targets: TargetBlock{{Name: "network_switch_1", Target: "192.168.1.2", Module: "if_mib",
 			WalkParams: "public", Auth: "public_v2"}},
-		WalkParams: WalkParams{{Name: "public", Retries: 2}},
+		WalkParams: WalkParams{{Name: "public", Retries: new(2)}},
 	}
 	baseTarget := discovery.NewTargetFromMap(map[string]string{
 		model.SchemeLabel:                   "http",
