@@ -265,6 +265,22 @@ func TestMetrics(t *testing.T) {
 		}
 	}
 
+	// exemplarsOnly appends the exemplars without a sample, in one call for V2.
+	exemplarsOnly := testappender.Appends{
+		V1: func(app storage.Appender) error {
+			for _, e := range exemplars {
+				if _, err := app.AppendExemplar(0, lbls, e); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		V2: func(app storage.AppenderV2) error {
+			_, err := app.(storage.ExemplarAppenderV2).AppendExemplars(0, lbls, exemplars)
+			return err
+		},
+	}
+
 	type counters struct{ processed, outgoing, cacheHits, cacheMisses float64 }
 	for _, tc := range []struct {
 		name    string
@@ -276,6 +292,9 @@ func TestMetrics(t *testing.T) {
 		{name: "dropped", action: "drop", appends: appendSample(0), want: counters{processed: 4, cacheHits: 3, cacheMisses: 1}},
 		{name: "kept with ST", action: "replace", appends: appendSample(5), want: counters{processed: 5, outgoing: 1, cacheHits: 4, cacheMisses: 1}},
 		{name: "dropped with ST", action: "drop", appends: appendSample(5), want: counters{processed: 5, cacheHits: 4, cacheMisses: 1}},
+		// Exemplars don't count as written.
+		{name: "kept exemplars without a sample", action: "replace", appends: exemplarsOnly, want: counters{processed: 2, cacheHits: 1, cacheMisses: 1}},
+		{name: "dropped exemplars without a sample", action: "drop", appends: exemplarsOnly, want: counters{processed: 2, cacheHits: 1, cacheMisses: 1}},
 		// Histograms don't count as written, see the TODO in the V2 hook.
 		{name: "kept histogram", action: "replace", appends: appendHistogram(lbls, &histogram.Histogram{}, nil), want: counters{processed: 1, cacheMisses: 1}},
 		{name: "kept float histogram", action: "replace", appends: appendHistogram(lbls, nil, &histogram.FloatHistogram{}), want: counters{processed: 1, cacheMisses: 1}},
