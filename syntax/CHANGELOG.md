@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.4](https://github.com/grafana/alloy/compare/syntax/v0.1.3...syntax/v0.1.4) (2026-12-10)
+
+
+### Bug Fixes 🐛
+
+* Bump go version to v1.27.5 ([#7929](https://github.com/grafana/alloy/issues/7929)) ([6f4efb5](https://github.com/grafana/alloy/commit/6f4efb5032f33bd70a25f83d713fecf02a6dd627))
+* **stdlib:** Fix array.combine_maps passthrough dropping or duplicating items ([#7624](https://github.com/grafana/alloy/issues/7624)) ([6b76a2b](https://github.com/grafana/alloy/commit/6b76a2ba926e4de540b938c044e3ba964849e070))
+* **syntax:** Parse number literals with leading 0s as decimals instead of octal ([#7814](https://github.com/grafana/alloy/issues/7814)) ([79dba87](https://github.com/grafana/alloy/commit/79dba87dab12750dbec376b63253b7dfd262de14))
+
 ## [0.1.3](https://github.com/grafana/alloy/compare/syntax/v0.1.2...syntax/v0.1.3) (2026-11-12)
 
 
