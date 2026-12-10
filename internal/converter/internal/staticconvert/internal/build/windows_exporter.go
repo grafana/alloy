@@ -1,6 +1,7 @@
 package build
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,11 +9,12 @@ import (
 
 	"github.com/grafana/alloy/internal/component/discovery"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/windows"
+	"github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/static/integrations/windows_exporter"
 )
 
 func (b *ConfigBuilder) appendWindowsExporter(config *windows_exporter.Config, instanceKey *string) discovery.Exports {
-	args := toWindowsExporter(config)
+	args := toWindowsExporter(config, b.diags)
 	return b.appendExporterBlock(args, config.Name(), instanceKey, "windows")
 }
 
@@ -34,7 +36,9 @@ func getDefaultTextFileConfig() windows_exporter.TextFileConfig {
 	}
 }
 
-func toWindowsExporter(config *windows_exporter.Config) *windows.Arguments {
+func toWindowsExporter(config *windows_exporter.Config, diags *diag.Diagnostics) *windows.Arguments {
+	reportRemovedFilters(config, diags)
+
 	// In order to support the rename of text_file block to textfile,
 	// we need to leave them both as nil in the Arguments default, but that breaks
 	// the behavior of the syntax token builder encodeFields function checking for default values
@@ -57,18 +61,12 @@ func toWindowsExporter(config *windows_exporter.Config) *windows.Arguments {
 			FilePatterns: config.Filetime.FilePatterns,
 		},
 		IIS: windows.IISConfig{
-			AppBlackList:  config.IIS.AppBlackList,
-			AppWhiteList:  config.IIS.AppWhiteList,
-			SiteBlackList: config.IIS.SiteBlackList,
-			SiteWhiteList: config.IIS.SiteWhiteList,
-			AppExclude:    config.IIS.AppExclude,
-			AppInclude:    config.IIS.AppInclude,
-			SiteExclude:   config.IIS.SiteExclude,
-			SiteInclude:   config.IIS.SiteInclude,
+			AppExclude:  config.IIS.AppExclude,
+			AppInclude:  config.IIS.AppInclude,
+			SiteExclude: config.IIS.SiteExclude,
+			SiteInclude: config.IIS.SiteInclude,
 		},
 		LogicalDisk: windows.LogicalDiskConfig{
-			BlackList:   config.LogicalDisk.BlackList,
-			WhiteList:   config.LogicalDisk.WhiteList,
 			Include:     config.LogicalDisk.Include,
 			Exclude:     config.LogicalDisk.Exclude,
 			EnabledList: split(config.LogicalDisk.EnabledList),
@@ -78,12 +76,6 @@ func toWindowsExporter(config *windows_exporter.Config) *windows.Arguments {
 		},
 		MSCluster: windows.MSClusterConfig{
 			EnabledList: split(config.MSCluster.EnabledList),
-		},
-		Network: windows.NetworkConfig{
-			BlackList: config.Network.BlackList,
-			WhiteList: config.Network.WhiteList,
-			Exclude:   config.Network.Exclude,
-			Include:   config.Network.Include,
 		},
 		NetFramework: windows.NetFrameworkConfig{
 			EnabledList: split(config.NetFramework.EnabledList),
@@ -100,8 +92,6 @@ func toWindowsExporter(config *windows_exporter.Config) *windows.Arguments {
 			Include: config.Printer.Include,
 		},
 		Process: windows.ProcessConfig{
-			BlackList:              config.Process.BlackList,
-			WhiteList:              config.Process.WhiteList,
 			Exclude:                config.Process.Exclude,
 			Include:                config.Process.Include,
 			EnableIISWorkerProcess: config.Process.EnableIISWorkerProcess,
@@ -122,10 +112,8 @@ func toWindowsExporter(config *windows_exporter.Config) *windows.Arguments {
 			EnabledList: split(config.SMBClient.EnabledList),
 		},
 		SMTP: windows.SMTPConfig{
-			BlackList: config.SMTP.BlackList,
-			WhiteList: config.SMTP.WhiteList,
-			Exclude:   config.SMTP.Exclude,
-			Include:   config.SMTP.Include,
+			Exclude: config.SMTP.Exclude,
+			Include: config.SMTP.Include,
 		},
 		TextFile: textfile,
 		TCP: windows.TCPConfig{
@@ -141,10 +129,50 @@ func toWindowsExporter(config *windows_exporter.Config) *windows.Arguments {
 			Online:         config.Update.Online,
 			ScrapeInterval: config.Update.ScrapeInterval,
 		},
-		Net: windows.NetConfig{
-			Include:     config.Net.Include,
-			Exclude:     config.Net.Exclude,
-			EnabledList: split(config.Net.EnabledList),
-		},
+		Net: toNetConfig(config),
+	}
+}
+
+// toNetConfig converts the net block. Alloy has no network block, so the
+// include and exclude of a static network block go to the net block.
+func toNetConfig(config *windows_exporter.Config) windows.NetConfig {
+	net := windows.NetConfig{
+		Include:     config.Net.Include,
+		Exclude:     config.Net.Exclude,
+		EnabledList: split(config.Net.EnabledList),
+	}
+	if config.Network.Include != "" {
+		net.Include = config.Network.Include
+	}
+	if config.Network.Exclude != "" {
+		net.Exclude = config.Network.Exclude
+	}
+	return net
+}
+
+// reportRemovedFilters reports the blacklist and whitelist fields. Alloy does
+// not support them, so the converter drops them.
+func reportRemovedFilters(config *windows_exporter.Config, diags *diag.Diagnostics) {
+	removed := []struct {
+		field, value, replacement string
+	}{
+		{"iis.app_blacklist", config.IIS.AppBlackList, "iis.app_exclude"},
+		{"iis.app_whitelist", config.IIS.AppWhiteList, "iis.app_include"},
+		{"iis.site_blacklist", config.IIS.SiteBlackList, "iis.site_exclude"},
+		{"iis.site_whitelist", config.IIS.SiteWhiteList, "iis.site_include"},
+		{"logical_disk.blacklist", config.LogicalDisk.BlackList, "logical_disk.exclude"},
+		{"logical_disk.whitelist", config.LogicalDisk.WhiteList, "logical_disk.include"},
+		{"network.blacklist", config.Network.BlackList, "net.exclude"},
+		{"network.whitelist", config.Network.WhiteList, "net.include"},
+		{"process.blacklist", config.Process.BlackList, "process.exclude"},
+		{"process.whitelist", config.Process.WhiteList, "process.include"},
+		{"smtp.blacklist", config.SMTP.BlackList, "smtp.exclude"},
+		{"smtp.whitelist", config.SMTP.WhiteList, "smtp.include"},
+	}
+	for _, r := range removed {
+		if r.value == "" {
+			continue
+		}
+		diags.Add(diag.SeverityLevelWarn, fmt.Sprintf("The windows_exporter %s field is not supported and was not converted. Use %s instead.", r.field, r.replacement))
 	}
 }

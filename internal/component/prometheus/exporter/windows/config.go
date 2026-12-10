@@ -36,7 +36,6 @@ type Arguments struct {
 	LogicalDisk        LogicalDiskConfig        `alloy:"logical_disk,block,optional"`
 	MSMQ               *MSMQConfig              `alloy:"msmq,block,optional"`
 	MSSQL              MSSQLConfig              `alloy:"mssql,block,optional"`
-	Network            NetworkConfig            `alloy:"network,block,optional"`
 	PhysicalDisk       PhysicalDiskConfig       `alloy:"physical_disk,block,optional"`
 	Printer            PrinterConfig            `alloy:"printer,block,optional"`
 	Process            ProcessConfig            `alloy:"process,block,optional"`
@@ -73,7 +72,6 @@ func (a *Arguments) Convert(logger *slog.Logger) *windows_integration.Config {
 		IIS:                a.IIS.Convert(),
 		LogicalDisk:        a.LogicalDisk.Convert(),
 		MSSQL:              a.MSSQL.Convert(),
-		Network:            a.Network.Convert(),
 		Process:            a.Process.Convert(),
 		PhysicalDisk:       a.PhysicalDisk.Convert(),
 		Printer:            a.Printer.Convert(),
@@ -174,27 +172,19 @@ func (t ExchangeConfig) Convert() windows_integration.ExchangeConfig {
 
 // IISConfig handles settings for the windows_exporter IIS collector
 type IISConfig struct {
-	AppBlackList  string `alloy:"app_blacklist,attr,optional"`
-	AppWhiteList  string `alloy:"app_whitelist,attr,optional"`
-	SiteBlackList string `alloy:"site_blacklist,attr,optional"`
-	SiteWhiteList string `alloy:"site_whitelist,attr,optional"`
-	AppExclude    string `alloy:"app_exclude,attr,optional"`
-	AppInclude    string `alloy:"app_include,attr,optional"`
-	SiteExclude   string `alloy:"site_exclude,attr,optional"`
-	SiteInclude   string `alloy:"site_include,attr,optional"`
+	AppExclude  string `alloy:"app_exclude,attr,optional"`
+	AppInclude  string `alloy:"app_include,attr,optional"`
+	SiteExclude string `alloy:"site_exclude,attr,optional"`
+	SiteInclude string `alloy:"site_include,attr,optional"`
 }
 
 // Convert converts the component's IISConfig to the integration's IISConfig.
 func (t IISConfig) Convert() windows_integration.IISConfig {
 	return windows_integration.IISConfig{
-		AppBlackList:  wrapRegex(t.AppBlackList),
-		AppWhiteList:  wrapRegex(t.AppWhiteList),
-		SiteBlackList: wrapRegex(t.SiteBlackList),
-		SiteWhiteList: wrapRegex(t.SiteWhiteList),
-		AppExclude:    wrapRegex(t.AppExclude),
-		AppInclude:    wrapRegex(t.AppInclude),
-		SiteExclude:   wrapRegex(t.SiteExclude),
-		SiteInclude:   wrapRegex(t.SiteInclude),
+		AppExclude:  wrapRegex(t.AppExclude),
+		AppInclude:  wrapRegex(t.AppInclude),
+		SiteExclude: wrapRegex(t.SiteExclude),
+		SiteInclude: wrapRegex(t.SiteInclude),
 	}
 }
 
@@ -220,19 +210,15 @@ func (t TextFileConfig) Convert() windows_integration.TextFileConfig {
 
 // SMTPConfig handles settings for the windows_exporter SMTP collector
 type SMTPConfig struct {
-	BlackList string `alloy:"blacklist,attr,optional"`
-	WhiteList string `alloy:"whitelist,attr,optional"`
-	Exclude   string `alloy:"exclude,attr,optional"`
-	Include   string `alloy:"include,attr,optional"`
+	Exclude string `alloy:"exclude,attr,optional"`
+	Include string `alloy:"include,attr,optional"`
 }
 
 // Convert converts the component's SMTPConfig to the integration's SMTPConfig.
 func (t SMTPConfig) Convert() windows_integration.SMTPConfig {
 	return windows_integration.SMTPConfig{
-		BlackList: wrapRegex(t.BlackList),
-		WhiteList: wrapRegex(t.WhiteList),
-		Exclude:   wrapRegex(t.Exclude),
-		Include:   wrapRegex(t.Include),
+		Exclude: wrapRegex(t.Exclude),
+		Include: wrapRegex(t.Include),
 	}
 }
 
@@ -255,8 +241,6 @@ func (t ServiceConfig) Convert() windows_integration.ServiceConfig {
 
 // ProcessConfig handles settings for the windows_exporter process collector
 type ProcessConfig struct {
-	BlackList              string `alloy:"blacklist,attr,optional"`
-	WhiteList              string `alloy:"whitelist,attr,optional"`
 	Exclude                string `alloy:"exclude,attr,optional"`
 	Include                string `alloy:"include,attr,optional"`
 	EnableIISWorkerProcess bool   `alloy:"enable_iis_worker_process,attr,optional"`
@@ -266,8 +250,6 @@ type ProcessConfig struct {
 // Convert converts the component's ProcessConfig to the integration's ProcessConfig.
 func (t ProcessConfig) Convert() windows_integration.ProcessConfig {
 	return windows_integration.ProcessConfig{
-		BlackList:              wrapRegex(t.BlackList),
-		WhiteList:              wrapRegex(t.WhiteList),
 		Exclude:                wrapRegex(t.Exclude),
 		Include:                wrapRegex(t.Include),
 		EnableIISWorkerProcess: t.EnableIISWorkerProcess,
@@ -286,24 +268,6 @@ func (t ScheduledTaskConfig) Convert() windows_integration.ScheduledTaskConfig {
 	return windows_integration.ScheduledTaskConfig{
 		Exclude: wrapRegex(t.Exclude),
 		Include: wrapRegex(t.Include),
-	}
-}
-
-// NetworkConfig handles settings for the windows_exporter network collector
-type NetworkConfig struct {
-	BlackList string `alloy:"blacklist,attr,optional"`
-	WhiteList string `alloy:"whitelist,attr,optional"`
-	Exclude   string `alloy:"exclude,attr,optional"`
-	Include   string `alloy:"include,attr,optional"`
-}
-
-// Convert converts the component's NetworkConfig to the integration's NetworkConfig.
-func (t NetworkConfig) Convert() windows_integration.NetworkConfig {
-	return windows_integration.NetworkConfig{
-		BlackList: wrapRegex(t.BlackList),
-		WhiteList: wrapRegex(t.WhiteList),
-		Exclude:   wrapRegex(t.Exclude),
-		Include:   wrapRegex(t.Include),
 	}
 }
 
@@ -342,8 +306,6 @@ type MSMQConfig struct {
 // LogicalDiskConfig handles settings for the windows_exporter logical disk collector
 type LogicalDiskConfig struct {
 	EnabledList []string `alloy:"enabled_list,attr,optional"`
-	BlackList   string   `alloy:"blacklist,attr,optional"`
-	WhiteList   string   `alloy:"whitelist,attr,optional"`
 	Include     string   `alloy:"include,attr,optional"`
 	Exclude     string   `alloy:"exclude,attr,optional"`
 }
@@ -352,8 +314,6 @@ type LogicalDiskConfig struct {
 func (t LogicalDiskConfig) Convert() windows_integration.LogicalDiskConfig {
 	return windows_integration.LogicalDiskConfig{
 		EnabledList: strings.Join(t.EnabledList, ","),
-		BlackList:   wrapRegex(t.BlackList),
-		WhiteList:   wrapRegex(t.WhiteList),
 		Include:     wrapRegex(t.Include),
 		Exclude:     wrapRegex(t.Exclude),
 	}

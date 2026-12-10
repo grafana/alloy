@@ -61,13 +61,13 @@ func (c *Config) ToWindowsExporterConfig() (collector.Config, error) {
 		cfg.NetFramework.CollectorsEnabled = append(strings.Split(c.NetFramework.EnabledList, ","), enabledCollectors["netframework"]...)
 	}
 
-	cfg.IIS.SiteInclude, err = regexp.Compile(coalesceString(c.IIS.SiteInclude, c.IIS.SiteWhiteList))
+	cfg.IIS.SiteInclude, err = regexp.Compile(c.IIS.SiteInclude)
 	errs = append(errs, err)
-	cfg.IIS.SiteExclude, err = regexp.Compile(coalesceString(c.IIS.SiteExclude, c.IIS.SiteBlackList))
+	cfg.IIS.SiteExclude, err = regexp.Compile(c.IIS.SiteExclude)
 	errs = append(errs, err)
-	cfg.IIS.AppInclude, err = regexp.Compile(coalesceString(c.IIS.AppInclude, c.IIS.AppWhiteList))
+	cfg.IIS.AppInclude, err = regexp.Compile(c.IIS.AppInclude)
 	errs = append(errs, err)
-	cfg.IIS.AppExclude, err = regexp.Compile(coalesceString(c.IIS.AppExclude, c.IIS.AppBlackList))
+	cfg.IIS.AppExclude, err = regexp.Compile(c.IIS.AppExclude)
 	errs = append(errs, err)
 
 	cfg.Service.ServiceExclude, err = regexp.Compile(c.Service.Exclude)
@@ -75,9 +75,9 @@ func (c *Config) ToWindowsExporterConfig() (collector.Config, error) {
 	cfg.Service.ServiceInclude, err = regexp.Compile(c.Service.Include)
 	errs = append(errs, err)
 
-	cfg.SMTP.ServerInclude, err = regexp.Compile(coalesceString(c.SMTP.Include, c.SMTP.WhiteList))
+	cfg.SMTP.ServerInclude, err = regexp.Compile(c.SMTP.Include)
 	errs = append(errs, err)
-	cfg.SMTP.ServerExclude, err = regexp.Compile(coalesceString(c.SMTP.Exclude, c.SMTP.BlackList))
+	cfg.SMTP.ServerExclude, err = regexp.Compile(c.SMTP.Exclude)
 	errs = append(errs, err)
 
 	if c.TextFile.TextFileDirectory != "" {
@@ -94,23 +94,18 @@ func (c *Config) ToWindowsExporterConfig() (collector.Config, error) {
 	cfg.Printer.PrinterExclude, err = regexp.Compile(c.Printer.Exclude)
 	errs = append(errs, err)
 
-	cfg.Process.ProcessExclude, err = regexp.Compile(coalesceString(c.Process.Exclude, c.Process.BlackList))
+	cfg.Process.ProcessExclude, err = regexp.Compile(c.Process.Exclude)
 	errs = append(errs, err)
-	cfg.Process.ProcessInclude, err = regexp.Compile(coalesceString(c.Process.Include, c.Process.WhiteList))
+	cfg.Process.ProcessInclude, err = regexp.Compile(c.Process.Include)
 	errs = append(errs, err)
 	cfg.Process.EnableWorkerProcess = c.Process.EnableIISWorkerProcess
 	cfg.Process.CounterVersion = c.Process.CounterVersion
 
-	cfg.Net.NicExclude, err = regexp.Compile(coalesceString(c.Network.Exclude, c.Network.BlackList))
-	errs = append(errs, err)
-	cfg.Net.NicInclude, err = regexp.Compile(coalesceString(c.Network.Include, c.Network.WhiteList))
-	errs = append(errs, err)
-
 	cfg.Mssql.CollectorsEnabled = strings.Split(c.MSSQL.EnabledClasses, ",")
 
-	cfg.LogicalDisk.VolumeInclude, err = regexp.Compile(coalesceString(c.LogicalDisk.Include, c.LogicalDisk.WhiteList))
+	cfg.LogicalDisk.VolumeInclude, err = regexp.Compile(c.LogicalDisk.Include)
 	errs = append(errs, err)
-	cfg.LogicalDisk.VolumeExclude, err = regexp.Compile(coalesceString(c.LogicalDisk.Exclude, c.LogicalDisk.BlackList))
+	cfg.LogicalDisk.VolumeExclude, err = regexp.Compile(c.LogicalDisk.Exclude)
 	errs = append(errs, err)
 
 	cfg.LogicalDisk.CollectorsEnabled = strings.Split(c.LogicalDisk.EnabledList, ",")
@@ -151,15 +146,6 @@ func (c *Config) ToWindowsExporterConfig() (collector.Config, error) {
 	return cfg, errors.Join(errs...)
 }
 
-func coalesceString(v ...string) string {
-	for _, s := range v {
-		if s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
 // DefaultConfig holds the default settings for the windows_exporter integration.
 var DefaultConfig = Config{
 	EnabledCollectors: "cpu,logical_disk,net,os,service,system",
@@ -170,19 +156,13 @@ var DefaultConfig = Config{
 		EnabledList: strings.Join(collector.ConfigDefaults.Exchange.CollectorsEnabled, ","),
 	},
 	IIS: IISConfig{
-		AppBlackList:  collector.ConfigDefaults.IIS.AppExclude.String(),
-		AppWhiteList:  collector.ConfigDefaults.IIS.AppInclude.String(),
-		SiteBlackList: collector.ConfigDefaults.IIS.SiteExclude.String(),
-		SiteWhiteList: collector.ConfigDefaults.IIS.SiteInclude.String(),
-		AppInclude:    collector.ConfigDefaults.IIS.AppInclude.String(),
-		AppExclude:    collector.ConfigDefaults.IIS.AppExclude.String(),
-		SiteInclude:   collector.ConfigDefaults.IIS.SiteInclude.String(),
-		SiteExclude:   collector.ConfigDefaults.IIS.SiteExclude.String(),
+		AppInclude:  collector.ConfigDefaults.IIS.AppInclude.String(),
+		AppExclude:  collector.ConfigDefaults.IIS.AppExclude.String(),
+		SiteInclude: collector.ConfigDefaults.IIS.SiteInclude.String(),
+		SiteExclude: collector.ConfigDefaults.IIS.SiteExclude.String(),
 	},
 	LogicalDisk: LogicalDiskConfig{
 		EnabledList: strings.Join(collector.ConfigDefaults.LogicalDisk.CollectorsEnabled, ","),
-		BlackList:   collector.ConfigDefaults.LogicalDisk.VolumeExclude.String(),
-		WhiteList:   collector.ConfigDefaults.LogicalDisk.VolumeInclude.String(),
 		Include:     collector.ConfigDefaults.LogicalDisk.VolumeInclude.String(),
 		Exclude:     collector.ConfigDefaults.LogicalDisk.VolumeExclude.String(),
 	},
@@ -191,12 +171,6 @@ var DefaultConfig = Config{
 	},
 	MSCluster: MSClusterConfig{
 		EnabledList: strings.Join(collector.ConfigDefaults.MSCluster.CollectorsEnabled, ","),
-	},
-	Network: NetworkConfig{
-		BlackList: collector.ConfigDefaults.Net.NicExclude.String(),
-		WhiteList: collector.ConfigDefaults.Net.NicInclude.String(),
-		Include:   collector.ConfigDefaults.Net.NicInclude.String(),
-		Exclude:   collector.ConfigDefaults.Net.NicExclude.String(),
 	},
 	NetFramework: NetFrameworkConfig{
 		EnabledList: strings.Join(collector.ConfigDefaults.NetFramework.CollectorsEnabled, ","),
@@ -210,8 +184,6 @@ var DefaultConfig = Config{
 		Exclude: collector.ConfigDefaults.Printer.PrinterExclude.String(),
 	},
 	Process: ProcessConfig{
-		BlackList:              collector.ConfigDefaults.Process.ProcessExclude.String(),
-		WhiteList:              collector.ConfigDefaults.Process.ProcessInclude.String(),
 		Include:                collector.ConfigDefaults.Process.ProcessInclude.String(),
 		Exclude:                collector.ConfigDefaults.Process.ProcessExclude.String(),
 		EnableIISWorkerProcess: collector.ConfigDefaults.Process.EnableWorkerProcess,
@@ -226,10 +198,8 @@ var DefaultConfig = Config{
 		Exclude: collector.ConfigDefaults.Service.ServiceExclude.String(),
 	},
 	SMTP: SMTPConfig{
-		BlackList: collector.ConfigDefaults.SMTP.ServerExclude.String(),
-		WhiteList: collector.ConfigDefaults.SMTP.ServerInclude.String(),
-		Include:   collector.ConfigDefaults.SMTP.ServerInclude.String(),
-		Exclude:   collector.ConfigDefaults.SMTP.ServerExclude.String(),
+		Include: collector.ConfigDefaults.SMTP.ServerInclude.String(),
+		Exclude: collector.ConfigDefaults.SMTP.ServerExclude.String(),
 	},
 	SMB: SMBConfig{
 		EnabledList: "",

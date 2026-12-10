@@ -29,8 +29,10 @@ If a collector is available in the upstream [`windows_exporter`][windows_exporte
 {{< /admonition >}}
 
 {{< admonition type="note" >}}
-The `blacklist` and `whitelist` configuration arguments are deprecated but remain available for backwards compatibility.
-Use the `include` and `exclude` arguments instead.
+{{< param "PRODUCT_NAME" >}} v1.23.0 removes the `blacklist` and `whitelist` arguments and the `network` block.
+These settings had no effect in earlier versions.
+Configurations that still use them fail to load.
+Refer to [Migrate from removed filter arguments](#migrate-from-removed-filter-arguments).
 {{< /admonition >}}
 
 [windows_exporter]: https://github.com/prometheus-community/windows_exporter/tree/{{< param "PROM_WIN_EXP_VERSION" >}}
@@ -81,7 +83,6 @@ Each block only takes effect if you include its corresponding collector in `enab
 | [`mssql`][mssql]                           | Configures the `mssql` collector.                                         | no       |
 | [`netframework`][netframework]             | Configures the `netframework` collector.                                  | no       |
 | [`net`][net]                               | Configures the `net` collector.                                           | no       |
-| [`network`][network]                       | Configures the `network` collector.                                       | no       |
 | [`performancecounter`][performancecounter] | Configures the `performancecounter` collector.                            | no       |
 | [`physical_disk`][physical_disk]           | Configures the `physical_disk` collector.                                 | no       |
 | [`printer`][printer]                       | Configures the `printer` collector.                                       | no       |
@@ -107,7 +108,6 @@ Each block only takes effect if you include its corresponding collector in `enab
 [mssql]: #mssql
 [net]: #net
 [netframework]: #netframework
-[network]: #network
 [performancecounter]: #performancecounter
 [physical_disk]: #physical_disk
 [printer]: #printer
@@ -222,17 +222,6 @@ The collectors specified by `enabled_list` can include the following:
 
 - `metrics`
 - `nic_info`
-
-The component includes network interface names that match the regular expression specified by `include` and don't match the regular expression specified by `exclude`.
-
-The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
-
-### `network`
-
-| Name      | Type     | Description                                          | Default  | Required |
-| --------- | -------- | ---------------------------------------------------- | -------- | -------- |
-| `exclude` | `string` | Regular expression of network interfaces to exclude. | `"^$"`   | no       |
-| `include` | `string` | Regular expression of network interfaces to include. | `"^.+$"` | no       |
 
 The component includes network interface names that match the regular expression specified by `include` and don't match the regular expression specified by `exclude`.
 
@@ -524,6 +513,61 @@ The wrapping may change the behaviour of your regular expression.
 For example, the `e.*` regular expression would normally match both the "service" and "email" strings.
 However, `^(?:e.*)$` would only match "email".
 {{< /admonition >}}
+
+## Migrate from removed filter arguments
+
+{{< param "PRODUCT_NAME" >}} v1.23.0 removes the following arguments and blocks.
+Earlier versions accepted them, but they had no effect.
+A configuration that uses them fails to load.
+
+| Removed                              | Replacement                |
+| ------------------------------------ | -------------------------- |
+| `iis` > `app_blacklist`              | `iis` > `app_exclude`      |
+| `iis` > `app_whitelist`              | `iis` > `app_include`      |
+| `iis` > `site_blacklist`             | `iis` > `site_exclude`     |
+| `iis` > `site_whitelist`             | `iis` > `site_include`     |
+| `logical_disk` > `blacklist`         | `logical_disk` > `exclude` |
+| `logical_disk` > `whitelist`         | `logical_disk` > `include` |
+| `process` > `blacklist`              | `process` > `exclude`      |
+| `process` > `whitelist`              | `process` > `include`      |
+| `smtp` > `blacklist`                 | `smtp` > `exclude`         |
+| `smtp` > `whitelist`                 | `smtp` > `include`         |
+| `network` block                      | `net` block                |
+| `network` > `include` or `whitelist` | `net` > `include`          |
+| `network` > `exclude` or `blacklist` | `net` > `exclude`          |
+
+To keep the metrics that you collect now, delete the removed arguments and blocks.
+
+To apply the filter that you intended, move the value to the replacement.
+The replacement filters metrics, so the component can report fewer series than before.
+
+For example, replace this configuration:
+
+```alloy
+prometheus.exporter.windows "default" {
+  process {
+    whitelist = "alloy.*"
+  }
+
+  network {
+    exclude = "isatap.*"
+  }
+}
+```
+
+With this configuration:
+
+```alloy
+prometheus.exporter.windows "default" {
+  process {
+    include = "alloy.*"
+  }
+
+  net {
+    exclude = "isatap.*"
+  }
+}
+```
 
 ## Collectors list
 

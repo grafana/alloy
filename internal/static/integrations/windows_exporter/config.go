@@ -19,16 +19,17 @@ func init() {
 type Config struct {
 	EnabledCollectors string `yaml:"enabled_collectors"`
 
-	Dfsr               DfsrConfig               `yaml:"dfsr,omitempty"`
-	Exchange           ExchangeConfig           `yaml:"exchange,omitempty"`
-	MSCluster          MSClusterConfig          `yaml:"mscluster,omitempty"`
-	NetFramework       NetFrameworkConfig       `yaml:"netframework,omitempty"`
-	IIS                IISConfig                `yaml:"iis,omitempty"`
-	TextFile           TextFileConfig           `yaml:"text_file,omitempty"`
-	SMTP               SMTPConfig               `yaml:"smtp,omitempty"`
-	Service            ServiceConfig            `yaml:"service,omitempty"`
-	PhysicalDisk       PhysicalDiskConfig       `yaml:"physical_disk,omitempty"`
-	Process            ProcessConfig            `yaml:"process,omitempty"`
+	Dfsr         DfsrConfig         `yaml:"dfsr,omitempty"`
+	Exchange     ExchangeConfig     `yaml:"exchange,omitempty"`
+	MSCluster    MSClusterConfig    `yaml:"mscluster,omitempty"`
+	NetFramework NetFrameworkConfig `yaml:"netframework,omitempty"`
+	IIS          IISConfig          `yaml:"iis,omitempty"`
+	TextFile     TextFileConfig     `yaml:"text_file,omitempty"`
+	SMTP         SMTPConfig         `yaml:"smtp,omitempty"`
+	Service      ServiceConfig      `yaml:"service,omitempty"`
+	PhysicalDisk PhysicalDiskConfig `yaml:"physical_disk,omitempty"`
+	Process      ProcessConfig      `yaml:"process,omitempty"`
+	// Only the static converter reads Network. It maps the block to Net.
 	Network            NetworkConfig            `yaml:"network,omitempty"`
 	MSSQL              MSSQLConfig              `yaml:"mssql,omitempty"`
 	LogicalDisk        LogicalDiskConfig        `yaml:"logical_disk,omitempty"`
@@ -107,6 +108,7 @@ type PerformanceCounterConfig struct {
 
 // IISConfig handles settings for the windows_exporter IIS collector
 type IISConfig struct {
+	// Only the static converter reads the blacklist and whitelist fields. They have no effect.
 	SiteWhiteList string `yaml:"site_whitelist,omitempty"`
 	SiteBlackList string `yaml:"site_blacklist,omitempty"`
 	AppWhiteList  string `yaml:"app_whitelist,omitempty"`
@@ -124,6 +126,7 @@ type TextFileConfig struct {
 
 // SMTPConfig handles settings for the windows_exporter SMTP collector
 type SMTPConfig struct {
+	// Only the static converter reads the blacklist and whitelist fields. They have no effect.
 	BlackList string `yaml:"blacklist,omitempty"`
 	WhiteList string `yaml:"whitelist,omitempty"`
 	Include   string `yaml:"include,omitempty"`
@@ -138,6 +141,7 @@ type ServiceConfig struct {
 
 // ProcessConfig handles settings for the windows_exporter process collector
 type ProcessConfig struct {
+	// Only the static converter reads the blacklist and whitelist fields. They have no effect.
 	BlackList              string `yaml:"blacklist,omitempty"`
 	WhiteList              string `yaml:"whitelist,omitempty"`
 	Include                string `yaml:"include,omitempty"`
@@ -146,7 +150,7 @@ type ProcessConfig struct {
 	CounterVersion         uint8  `yaml:"counter_version,omitempty"` // 0 for autoselect, 1 for v1, 2 for v2
 }
 
-// NetworkConfig handles settings for the windows_exporter network collector
+// NetworkConfig holds the network block of a static mode config.
 type NetworkConfig struct {
 	BlackList string `yaml:"blacklist,omitempty"`
 	WhiteList string `yaml:"whitelist,omitempty"`
@@ -162,10 +166,11 @@ type MSSQLConfig struct {
 // LogicalDiskConfig handles settings for the windows_exporter logical disk collector
 type LogicalDiskConfig struct {
 	EnabledList string `yaml:"enabled_list,omitempty"`
-	BlackList   string `yaml:"blacklist,omitempty"`
-	WhiteList   string `yaml:"whitelist,omitempty"`
-	Include     string `yaml:"include,omitempty"`
-	Exclude     string `yaml:"exclude,omitempty"`
+	// Only the static converter reads the blacklist and whitelist fields. They have no effect.
+	BlackList string `yaml:"blacklist,omitempty"`
+	WhiteList string `yaml:"whitelist,omitempty"`
+	Include   string `yaml:"include,omitempty"`
+	Exclude   string `yaml:"exclude,omitempty"`
 }
 
 // ScheduledTaskConfig handles settings for the windows_exporter scheduled_task collector

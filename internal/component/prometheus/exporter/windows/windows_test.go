@@ -60,7 +60,7 @@ var (
 			enabled_list = ["example"]
 		}
 		
-		network {
+		net {
 			include = ".+"
 			exclude = ""
 		}
@@ -124,8 +124,8 @@ func TestAlloyUnmarshal(t *testing.T) {
 	require.Equal(t, []string{"example"}, args.SMBClient.EnabledList)
 	require.Equal(t, "", args.Process.Exclude)
 	require.Equal(t, ".+", args.Process.Include)
-	require.Equal(t, "", args.Network.Exclude)
-	require.Equal(t, ".+", args.Network.Include)
+	require.Equal(t, "", args.Net.Exclude)
+	require.Equal(t, ".+", args.Net.Include)
 	require.Equal(t, []string{"accessmethods"}, args.MSSQL.EnabledClasses)
 	require.Equal(t, "", args.LogicalDisk.Exclude)
 	require.Equal(t, ".+", args.LogicalDisk.Include)
@@ -163,12 +163,34 @@ func TestConvert(t *testing.T) {
 	require.Equal(t, "^(?:.+)$", conf.Printer.Include)
 	require.Equal(t, "example", conf.SMB.EnabledList)
 	require.Equal(t, "example", conf.SMBClient.EnabledList)
-	require.Equal(t, "^(?:)$", conf.Network.Exclude)
-	require.Equal(t, "^(?:.+)$", conf.Network.Include)
+	require.Equal(t, "^(?:)$", conf.Net.Exclude)
+	require.Equal(t, "^(?:.+)$", conf.Net.Include)
 	require.Equal(t, "accessmethods", conf.MSSQL.EnabledClasses)
 	require.Equal(t, "^(?:)$", conf.LogicalDisk.Exclude)
 	require.Equal(t, "^(?:.+)$", conf.LogicalDisk.Include)
 	require.Equal(t, "example", conf.TCP.EnabledList)
 	require.Equal(t, []string{"example"}, conf.Filetime.FilePatterns)
 	require.Equal(t, "example", conf.Time.EnabledList)
+}
+
+func TestAlloyUnmarshal_RejectsRemovedFilters(t *testing.T) {
+	tests := []string{
+		`iis { app_blacklist = "x" }`,
+		`iis { app_whitelist = "x" }`,
+		`iis { site_blacklist = "x" }`,
+		`iis { site_whitelist = "x" }`,
+		`logical_disk { blacklist = "x" }`,
+		`logical_disk { whitelist = "x" }`,
+		`process { blacklist = "x" }`,
+		`process { whitelist = "x" }`,
+		`smtp { blacklist = "x" }`,
+		`smtp { whitelist = "x" }`,
+		`network { include = "x" }`,
+	}
+	for _, cfg := range tests {
+		t.Run(cfg, func(t *testing.T) {
+			var args Arguments
+			require.Error(t, syntax.Unmarshal([]byte(cfg), &args))
+		})
+	}
 }

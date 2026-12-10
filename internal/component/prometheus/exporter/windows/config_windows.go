@@ -19,30 +19,18 @@ func (a *Arguments) SetToDefault() {
 			EnabledList: slices.Clone(col.ConfigDefaults.Exchange.CollectorsEnabled),
 		},
 		IIS: IISConfig{
-			AppBlackList:  col.ConfigDefaults.IIS.AppExclude.String(),
-			AppWhiteList:  col.ConfigDefaults.IIS.AppInclude.String(),
-			SiteBlackList: col.ConfigDefaults.IIS.SiteExclude.String(),
-			SiteWhiteList: col.ConfigDefaults.IIS.SiteInclude.String(),
-			AppInclude:    col.ConfigDefaults.IIS.AppInclude.String(),
-			AppExclude:    col.ConfigDefaults.IIS.AppExclude.String(),
-			SiteInclude:   col.ConfigDefaults.IIS.SiteInclude.String(),
-			SiteExclude:   col.ConfigDefaults.IIS.SiteExclude.String(),
+			AppInclude:  col.ConfigDefaults.IIS.AppInclude.String(),
+			AppExclude:  col.ConfigDefaults.IIS.AppExclude.String(),
+			SiteInclude: col.ConfigDefaults.IIS.SiteInclude.String(),
+			SiteExclude: col.ConfigDefaults.IIS.SiteExclude.String(),
 		},
 		LogicalDisk: LogicalDiskConfig{
-			BlackList:   col.ConfigDefaults.LogicalDisk.VolumeExclude.String(),
-			WhiteList:   col.ConfigDefaults.LogicalDisk.VolumeInclude.String(),
 			Include:     col.ConfigDefaults.LogicalDisk.VolumeInclude.String(),
 			Exclude:     col.ConfigDefaults.LogicalDisk.VolumeExclude.String(),
 			EnabledList: slices.Clone(col.ConfigDefaults.LogicalDisk.CollectorsEnabled),
 		},
 		MSSQL: MSSQLConfig{
 			EnabledClasses: slices.Clone(col.ConfigDefaults.Mssql.CollectorsEnabled),
-		},
-		Network: NetworkConfig{
-			BlackList: col.ConfigDefaults.Net.NicExclude.String(),
-			WhiteList: col.ConfigDefaults.Net.NicInclude.String(),
-			Include:   col.ConfigDefaults.Net.NicInclude.String(),
-			Exclude:   col.ConfigDefaults.Net.NicExclude.String(),
 		},
 		PhysicalDisk: PhysicalDiskConfig{
 			Exclude: col.ConfigDefaults.PhysicalDisk.DiskExclude.String(),
@@ -53,8 +41,6 @@ func (a *Arguments) SetToDefault() {
 			Exclude: col.ConfigDefaults.Printer.PrinterExclude.String(),
 		},
 		Process: ProcessConfig{
-			BlackList:              col.ConfigDefaults.Process.ProcessExclude.String(),
-			WhiteList:              col.ConfigDefaults.Process.ProcessInclude.String(),
 			Include:                col.ConfigDefaults.Process.ProcessInclude.String(),
 			Exclude:                col.ConfigDefaults.Process.ProcessExclude.String(),
 			EnableIISWorkerProcess: col.ConfigDefaults.Process.EnableWorkerProcess,
@@ -75,10 +61,8 @@ func (a *Arguments) SetToDefault() {
 			EnabledList: []string{},
 		},
 		SMTP: SMTPConfig{
-			BlackList: col.ConfigDefaults.SMTP.ServerExclude.String(),
-			WhiteList: col.ConfigDefaults.SMTP.ServerInclude.String(),
-			Include:   col.ConfigDefaults.SMTP.ServerInclude.String(),
-			Exclude:   col.ConfigDefaults.SMTP.ServerExclude.String(),
+			Include: col.ConfigDefaults.SMTP.ServerInclude.String(),
+			Exclude: col.ConfigDefaults.SMTP.ServerExclude.String(),
 		},
 		// Keep the defaults in the deprecated field & block for backward compatibility.
 		// TextFileDeprecated & TextFile are both pointer types to allow for identification
