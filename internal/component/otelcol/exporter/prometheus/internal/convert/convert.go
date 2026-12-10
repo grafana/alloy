@@ -54,7 +54,7 @@ type Converter struct {
 	seriesCache   sync.Map // Cache of active series.
 	metadataCache sync.Map // Cache of active metadata entries.
 
-	next storage.Appendable // Location to write converted metrics.
+	next storage.AppendableV2 // Location to write converted metrics.
 }
 
 // Options configure a Converter.
@@ -94,8 +94,8 @@ type Options struct {
 var _ consumer.Metrics = (*Converter)(nil)
 
 // New returns a new Converter. Converted metrics are passed to the provided
-// storage.Appendable implementation.
-func New(l *slog.Logger, next storage.Appendable, opts Options) *Converter {
+// storage.AppendableV2 implementation.
+func New(l *slog.Logger, next storage.AppendableV2, opts Options) *Converter {
 	if l == nil {
 		l = logging.NewSlogNop()
 	}
@@ -125,7 +125,7 @@ func (conv *Converter) Capabilities() consumer.Capabilities {
 
 // ConsumeMetrics converts the provided OpenTelemetry Collector-formatted
 // metrics into Prometheus-compatible metrics. Each call to ConsumeMetrics
-// requests a storage.Appender and will commit generated metrics to it at the
+// requests a storage.AppenderV2 and will commit generated metrics to it at the
 // end of the call.
 //
 // Metrics are tracked in memory over time. Call [*Converter.GC] to clean up
@@ -140,7 +140,7 @@ func (conv *Converter) ConsumeMetrics(ctx context.Context, md pmetric.Metrics) e
 	// tracked as an "active series." See memorySeries for information on what is
 	// cached.
 
-	app := conv.next.Appender(ctx)
+	app := conv.next.AppenderV2(ctx)
 
 	for rcount := 0; rcount < md.ResourceMetrics().Len(); rcount++ {
 		rm := md.ResourceMetrics().At(rcount)
@@ -150,7 +150,7 @@ func (conv *Converter) ConsumeMetrics(ctx context.Context, md pmetric.Metrics) e
 	return app.Commit()
 }
 
-func (conv *Converter) consumeResourceMetrics(app storage.Appender, rm pmetric.ResourceMetrics) {
+func (conv *Converter) consumeResourceMetrics(app storage.AppenderV2, rm pmetric.ResourceMetrics) {
 	resourceMD := conv.createOrUpdateMetadata("target_info", metadata.Metadata{
 		Type: model.MetricTypeGauge,
 		Help: "Target metadata",
@@ -160,15 +160,8 @@ func (conv *Converter) consumeResourceMetrics(app storage.Appender, rm pmetric.R
 
 	opts := conv.getOpts()
 	if opts.IncludeTargetInfo {
-		// Write series data first, so the series exists before we write metadata.
-		if err := memResource.WriteTo(app, time.Now(), writeOptions{}); err != nil {
+		if err := memResource.WriteTo(app, time.Now(), writeOptions{md: conv.metadataToWrite(resourceMD)}); err != nil {
 			conv.log.Error("failed to write target_info metric", "err", err)
-		}
-		// Write metadata after series data, so the series exists in the appender.
-		if opts.HonorMetadata {
-			if err := resourceMD.WriteTo(app, time.Now()); err != nil {
-				conv.log.Warn("failed to write target_info metadata", "err", err)
-			}
 		}
 	}
 
@@ -253,7 +246,7 @@ func (conv *Converter) getOrCreateResource(res pcommon.Resource) *memorySeries {
 	return entry
 }
 
-func (conv *Converter) consumeScopeMetrics(app storage.Appender, memResource *memorySeries, sm pmetric.ScopeMetrics, resAttrs pcommon.Map) {
+func (conv *Converter) consumeScopeMetrics(app storage.AppenderV2, memResource *memorySeries, sm pmetric.ScopeMetrics, resAttrs pcommon.Map) {
 	scopeMD := conv.createOrUpdateMetadata("otel_scope_info", metadata.Metadata{
 		Type: model.MetricTypeGauge,
 	})
@@ -261,15 +254,8 @@ func (conv *Converter) consumeScopeMetrics(app storage.Appender, memResource *me
 
 	opts := conv.getOpts()
 	if opts.IncludeScopeInfo {
-		// Write series data first, so the series exists before we write metadata.
-		if err := memScope.WriteTo(app, time.Now(), writeOptions{}); err != nil {
+		if err := memScope.WriteTo(app, time.Now(), writeOptions{md: conv.metadataToWrite(scopeMD)}); err != nil {
 			conv.log.Error("failed to write otel_scope_info metric", "err", err)
-		}
-		// Write metadata after series data, so the series exists in the appender.
-		if opts.HonorMetadata {
-			if err := scopeMD.WriteTo(app, time.Now()); err != nil {
-				conv.log.Warn("failed to write otel_scope_info metadata", "err", err)
-			}
 		}
 	}
 
@@ -313,7 +299,7 @@ func (conv *Converter) getOrCreateScope(res *memorySeries, scope pcommon.Instrum
 	return entry
 }
 
-func (conv *Converter) consumeMetric(app storage.Appender, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
+func (conv *Converter) consumeMetric(app storage.AppenderV2, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
 	switch m.Type() {
 	case pmetric.MetricTypeGauge:
 		conv.consumeGauge(app, memResource, memScope, m, resAttrs)
@@ -335,7 +321,7 @@ func joinAttributeMaps(from, to pcommon.Map) {
 	})
 }
 
-func (conv *Converter) consumeGauge(app storage.Appender, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
+func (conv *Converter) consumeGauge(app storage.AppenderV2, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
 	metricName := prometheus.BuildCompliantName(m, "", conv.opts.AddMetricSuffixes)
 
 	metricMD := conv.createOrUpdateMetadata(metricName, metadata.Metadata{
@@ -344,7 +330,6 @@ func (conv *Converter) consumeGauge(app storage.Appender, memResource *memorySer
 		Help: m.Description(),
 	})
 
-	// Write series data first, so the series exists before we write metadata.
 	for dpcount := 0; dpcount < m.Gauge().DataPoints().Len(); dpcount++ {
 		dp := m.Gauge().DataPoints().At(dpcount)
 
@@ -353,15 +338,8 @@ func (conv *Converter) consumeGauge(app storage.Appender, memResource *memorySer
 		}
 
 		memSeries := conv.getOrCreateSeries(memResource, memScope, metricName, dp.Attributes())
-		if err := conv.writeSeries(app, memSeries, dp, getNumberDataPointValue(dp), writeOptions{}); err != nil {
+		if err := writeSeries(app, memSeries, dp, getNumberDataPointValue(dp), writeOptions{md: conv.metadataToWrite(metricMD)}); err != nil {
 			conv.log.Error("failed to write metric sample", "metric_name", metricName, "err", err)
-		}
-	}
-
-	// Write metadata after series data, so the series exists in the appender.
-	if conv.getOpts().HonorMetadata {
-		if err := metricMD.WriteTo(app, time.Now()); err != nil {
-			conv.log.Warn("failed to write metric family metadata", "metric_name", metricName, "err", err)
 		}
 	}
 }
@@ -372,10 +350,21 @@ type otelcolDataPoint interface {
 	Flags() pmetric.DataPointFlags
 }
 
-// startTimestamp returns the start timestamp of dp to write with its sample, or
+// metadataToWrite returns md if metadata is enabled, otherwise nil.
+func (conv *Converter) metadataToWrite(md *memoryMetadata) *memoryMetadata {
+	if !conv.getOpts().HonorMetadata {
+		return nil
+	}
+	return md
+}
+
+// startTimestamp returns the start timestamp of dp to pass to the appender, or
 // 0 if start timestamp ingestion is disabled or dp has none. The appender
-// injects a synthetic zero sample at the start timestamp ahead of the real
-// sample, marking the point at which the cumulative series started or reset.
+// injects a zero sample at the start timestamp ahead of the real sample, which
+// marks the point at which the cumulative series started or reset. It rejects
+// start timestamps that are not strictly older than the sample or that would be
+// out of order. Both are expected, since the latter is the steady-state case for
+// long-lived counters, so the appender ignores them.
 func (conv *Converter) startTimestamp(dp otelcolDataPoint) int64 {
 	if !conv.getOpts().EnableStartTimestampZeroIngestion || dp.StartTimestamp() == 0 {
 		return 0
@@ -383,35 +372,26 @@ func (conv *Converter) startTimestamp(dp otelcolDataPoint) int64 {
 	return timestamp.FromTime(dp.StartTimestamp().AsTime())
 }
 
-// write writes the sample of series and what goes with it. logArgs are added to
-// the logs of the errors of the start timestamp and of the exemplars.
-func (conv *Converter) write(app storage.Appender, series *memorySeries, ts time.Time, o writeOptions, logArgs ...any) error {
-	o.log = conv.log
-	o.logArgs = logArgs
-	return series.WriteTo(app, ts, o)
-}
-
-// writeSeries writes a float sample of dp. o carries the start timestamp and
-// exemplars that go with the sample.
-func (conv *Converter) writeSeries(app storage.Appender, series *memorySeries, dp otelcolDataPoint, val float64, o writeOptions, logArgs ...any) error {
+// writeSeries appends a float sample of dp to app. o carries the start
+// timestamp, exemplars and metadata that go with the sample.
+func writeSeries(app storage.AppenderV2, series *memorySeries, dp otelcolDataPoint, val float64, o writeOptions) error {
 	ts := dp.Timestamp().AsTime()
 	if ts.Before(series.Timestamp()) {
-		// Out-of-order; skip the sample.
+		// Out-of-order; skip the sample, and its start timestamp and exemplars.
 		//
 		// TODO: Let the appender decide instead of dropping the sample here.
 		// Backends such as Prometheus and Mimir can accept out-of-order samples
 		// when configured to, and the WAL of prometheus.remote_write does.
-		o.skipSample = true
-	} else {
-		series.SetTimestamp(ts)
-
-		if dp.Flags().NoRecordedValue() {
-			val = math.Float64frombits(value.StaleNaN)
-		}
-		series.SetValue(val)
+		return nil
 	}
+	series.SetTimestamp(ts)
 
-	return conv.write(app, series, ts, o, logArgs...)
+	if dp.Flags().NoRecordedValue() {
+		val = math.Float64frombits(value.StaleNaN)
+	}
+	series.SetValue(val)
+
+	return series.WriteTo(app, ts, o)
 }
 
 // appendExemplar converts otelExemplar and appends it to dst, unless it is
@@ -485,7 +465,7 @@ func getNumberDataPointValue(dp pmetric.NumberDataPoint) float64 {
 	return 0
 }
 
-func (conv *Converter) consumeSum(app storage.Appender, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
+func (conv *Converter) consumeSum(app storage.AppenderV2, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
 	metricName := prometheus.BuildCompliantName(m, "", conv.opts.AddMetricSuffixes)
 
 	// Excerpt from the spec:
@@ -521,7 +501,6 @@ func (conv *Converter) consumeSum(app storage.Appender, memResource *memorySerie
 		Help: m.Description(),
 	})
 
-	// Write series data first, so the series exists before we write metadata.
 	for dpcount := 0; dpcount < m.Sum().DataPoints().Len(); dpcount++ {
 		dp := m.Sum().DataPoints().At(dpcount)
 
@@ -533,27 +512,20 @@ func (conv *Converter) consumeSum(app storage.Appender, memResource *memorySerie
 
 		// Only counters carry counter-reset semantics and exemplars. Non-monotonic
 		// sums become gauges, for which a start timestamp is meaningless.
-		var o writeOptions
+		o := writeOptions{md: conv.metadataToWrite(metricMD)}
 		if convType == model.MetricTypeCounter {
 			o.st = conv.startTimestamp(dp)
 			o.exemplars = conv.dataPointExemplars(memSeries, dp.Exemplars())
 		}
 
 		val := getNumberDataPointValue(dp)
-		if err := conv.writeSeries(app, memSeries, dp, val, o, "metric_name", metricName); err != nil {
+		if err := writeSeries(app, memSeries, dp, val, o); err != nil {
 			conv.log.Error("failed to write metric sample", "metric_name", metricName, "err", err)
-		}
-	}
-
-	// Write metadata after series data, so the series exists in the appender.
-	if conv.getOpts().HonorMetadata {
-		if err := metricMD.WriteTo(app, time.Now()); err != nil {
-			conv.log.Warn("failed to write metric family metadata", "metric_name", metricName, "err", err)
 		}
 	}
 }
 
-func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
+func (conv *Converter) consumeHistogram(app storage.AppenderV2, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
 	metricName := prometheus.BuildCompliantName(m, "", conv.opts.AddMetricSuffixes)
 
 	if m.Histogram().AggregationTemporality() != pmetric.AggregationTemporalityCumulative {
@@ -571,7 +543,6 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 
 	convertToNHCB := conv.getOpts().ConvertClassicHistogramsToNHCB
 
-	// Write series data first, so the series exists before we write metadata.
 	for dpcount := 0; dpcount < m.Histogram().DataPoints().Len(); dpcount++ {
 		dp := m.Histogram().DataPoints().At(dpcount)
 
@@ -580,7 +551,7 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 		}
 
 		if convertToNHCB {
-			conv.writeClassicHistogramAsNHCB(app, memResource, memScope, metricName, dp)
+			conv.writeClassicHistogramAsNHCB(app, memResource, memScope, metricName, metricMD, dp)
 			continue
 		}
 
@@ -589,8 +560,8 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 			sumMetric := conv.getOrCreateSeries(memResource, memScope, metricName+"_sum", dp.Attributes())
 			sumMetricVal := dp.Sum()
 
-			o := writeOptions{st: conv.startTimestamp(dp)}
-			if err := conv.writeSeries(app, sumMetric, dp, sumMetricVal, o, "metric_name", metricName); err != nil {
+			o := writeOptions{st: conv.startTimestamp(dp), md: conv.metadataToWrite(metricMD)}
+			if err := writeSeries(app, sumMetric, dp, sumMetricVal, o); err != nil {
 				conv.log.Error("failed to write histogram sum sample", "metric_name", metricName, "err", err)
 			}
 		}
@@ -600,8 +571,8 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 			countMetric := conv.getOrCreateSeries(memResource, memScope, metricName+"_count", dp.Attributes())
 			countMetricVal := float64(dp.Count())
 
-			o := writeOptions{st: conv.startTimestamp(dp)}
-			if err := conv.writeSeries(app, countMetric, dp, countMetricVal, o, "metric_name", metricName); err != nil {
+			o := writeOptions{st: conv.startTimestamp(dp), md: conv.metadataToWrite(metricMD)}
+			if err := writeSeries(app, countMetric, dp, countMetricVal, o); err != nil {
 				conv.log.Error("failed to write histogram count sample", "metric_name", metricName, "err", err)
 			}
 		}
@@ -662,8 +633,8 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 				bucketExemplars = conv.appendExemplar(bucketExemplars, bucket, exemplars[exemplarInd])
 			}
 
-			o := writeOptions{st: conv.startTimestamp(dp), exemplars: bucketExemplars}
-			if err := conv.writeSeries(app, bucket, dp, bucketVal, o, "metric_name", metricName, "bucket", bucketLabel.Value); err != nil {
+			o := writeOptions{st: conv.startTimestamp(dp), exemplars: bucketExemplars, md: conv.metadataToWrite(metricMD)}
+			if err := writeSeries(app, bucket, dp, bucketVal, o); err != nil {
 				conv.log.Error("failed to write histogram bucket sample", "metric_name", metricName, "bucket", bucketLabel.Value, "err", err)
 			}
 		}
@@ -685,17 +656,10 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 				infExemplars = conv.appendExemplar(infExemplars, infBucket, exemplars[exemplarInd])
 			}
 
-			o := writeOptions{st: conv.startTimestamp(dp), exemplars: infExemplars}
-			if err := conv.writeSeries(app, infBucket, dp, infBucketVal, o, "metric_name", metricName, "bucket", bucketLabel.Value); err != nil {
+			o := writeOptions{st: conv.startTimestamp(dp), exemplars: infExemplars, md: conv.metadataToWrite(metricMD)}
+			if err := writeSeries(app, infBucket, dp, infBucketVal, o); err != nil {
 				conv.log.Error("failed to write histogram bucket sample", "metric_name", metricName, "bucket", bucketLabel.Value, "err", err)
 			}
-		}
-	}
-
-	// Write metadata after series data, so the series exists in the appender.
-	if conv.getOpts().HonorMetadata {
-		if err := metricMD.WriteTo(app, time.Now()); err != nil {
-			conv.log.Warn("failed to write metric family metadata", "metric_name", metricName, "err", err)
 		}
 	}
 }
@@ -703,7 +667,7 @@ func (conv *Converter) consumeHistogram(app storage.Appender, memResource *memor
 // writeClassicHistogramAsNHCB writes a single classic histogram data point as
 // a Prometheus Native Histogram with Custom Buckets, instead of the N+2
 // classic _bucket/_sum/_count series.
-func (conv *Converter) writeClassicHistogramAsNHCB(app storage.Appender, memResource *memorySeries, memScope *memorySeries, metricName string, dp pmetric.HistogramDataPoint) {
+func (conv *Converter) writeClassicHistogramAsNHCB(app storage.AppenderV2, memResource *memorySeries, memScope *memorySeries, metricName string, metricMD *memoryMetadata, dp pmetric.HistogramDataPoint) {
 	memSeries := conv.getOrCreateSeries(memResource, memScope, metricName, dp.Attributes())
 
 	ts := dp.Timestamp().AsTime()
@@ -723,13 +687,14 @@ func (conv *Converter) writeClassicHistogramAsNHCB(app storage.Appender, memReso
 		st:        conv.startTimestamp(dp),
 		h:         &h,
 		exemplars: conv.dataPointExemplars(memSeries, dp.Exemplars()),
+		md:        conv.metadataToWrite(metricMD),
 	}
-	if err := conv.write(app, memSeries, ts, o, "metric_name", metricName); err != nil {
+	if err := memSeries.WriteTo(app, ts, o); err != nil {
 		conv.log.Error("failed to write native histogram with custom buckets", "metric_name", metricName, "err", err)
 	}
 }
 
-func (conv *Converter) consumeExponentialHistogram(app storage.Appender, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
+func (conv *Converter) consumeExponentialHistogram(app storage.AppenderV2, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
 	metricName := prometheus.BuildCompliantName(m, "", conv.opts.AddMetricSuffixes)
 
 	if m.ExponentialHistogram().AggregationTemporality() != pmetric.AggregationTemporalityCumulative {
@@ -743,7 +708,6 @@ func (conv *Converter) consumeExponentialHistogram(app storage.Appender, memReso
 		Help: m.Description(),
 	})
 
-	// Write series data first, so the series exists before we write metadata.
 	for dpcount := 0; dpcount < m.ExponentialHistogram().DataPoints().Len(); dpcount++ {
 		dp := m.ExponentialHistogram().DataPoints().At(dpcount)
 
@@ -771,16 +735,10 @@ func (conv *Converter) consumeExponentialHistogram(app storage.Appender, memReso
 			st:        conv.startTimestamp(dp),
 			h:         &promHistogram,
 			exemplars: conv.dataPointExemplars(memSeries, dp.Exemplars()),
+			md:        conv.metadataToWrite(metricMD),
 		}
-		if err := conv.write(app, memSeries, ts, o, "metric_name", metricName); err != nil {
+		if err := memSeries.WriteTo(app, ts, o); err != nil {
 			conv.log.Error("failed to write native histogram", "metric_name", metricName, "err", err)
-		}
-	}
-
-	// Write metadata after series data, so the series exists in the appender.
-	if conv.getOpts().HonorMetadata {
-		if err := metricMD.WriteTo(app, time.Now()); err != nil {
-			conv.log.Warn("failed to write metric family metadata", "metric_name", metricName, "err", err)
 		}
 	}
 }
@@ -813,7 +771,7 @@ func (conv *Converter) convertExemplar(otelExemplar pmetric.Exemplar, ts time.Ti
 	}
 }
 
-func (conv *Converter) consumeSummary(app storage.Appender, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
+func (conv *Converter) consumeSummary(app storage.AppenderV2, memResource *memorySeries, memScope *memorySeries, m pmetric.Metric, resAttrs pcommon.Map) {
 	metricName := prometheus.BuildCompliantName(m, "", conv.opts.AddMetricSuffixes)
 
 	metricMD := conv.createOrUpdateMetadata(metricName, metadata.Metadata{
@@ -822,7 +780,6 @@ func (conv *Converter) consumeSummary(app storage.Appender, memResource *memoryS
 		Help: m.Description(),
 	})
 
-	// Write series data first, so the series exists before we write metadata.
 	for dpcount := 0; dpcount < m.Summary().DataPoints().Len(); dpcount++ {
 		dp := m.Summary().DataPoints().At(dpcount)
 
@@ -835,8 +792,8 @@ func (conv *Converter) consumeSummary(app storage.Appender, memResource *memoryS
 			sumMetric := conv.getOrCreateSeries(memResource, memScope, metricName+"_sum", dp.Attributes())
 			sumMetricVal := dp.Sum()
 
-			o := writeOptions{st: conv.startTimestamp(dp)}
-			if err := conv.writeSeries(app, sumMetric, dp, sumMetricVal, o, "metric_name", metricName); err != nil {
+			o := writeOptions{st: conv.startTimestamp(dp), md: conv.metadataToWrite(metricMD)}
+			if err := writeSeries(app, sumMetric, dp, sumMetricVal, o); err != nil {
 				conv.log.Error("failed to write summary sum sample", "metric_name", metricName, "err", err)
 			}
 		}
@@ -846,8 +803,8 @@ func (conv *Converter) consumeSummary(app storage.Appender, memResource *memoryS
 			countMetric := conv.getOrCreateSeries(memResource, memScope, metricName+"_count", dp.Attributes())
 			countMetricVal := float64(dp.Count())
 
-			o := writeOptions{st: conv.startTimestamp(dp)}
-			if err := conv.writeSeries(app, countMetric, dp, countMetricVal, o, "metric_name", metricName); err != nil {
+			o := writeOptions{st: conv.startTimestamp(dp), md: conv.metadataToWrite(metricMD)}
+			if err := writeSeries(app, countMetric, dp, countMetricVal, o); err != nil {
 				conv.log.Error("failed to write histogram count sample", "metric_name", metricName, "err", err)
 			}
 		}
@@ -864,16 +821,9 @@ func (conv *Converter) consumeSummary(app storage.Appender, memResource *memoryS
 			quantile := conv.getOrCreateSeries(memResource, memScope, metricName, dp.Attributes(), quantileLabel)
 			quantileVal := qp.Value()
 
-			if err := conv.writeSeries(app, quantile, dp, quantileVal, writeOptions{}); err != nil {
+			if err := writeSeries(app, quantile, dp, quantileVal, writeOptions{md: conv.metadataToWrite(metricMD)}); err != nil {
 				conv.log.Error("failed to write histogram quantile sample", "metric_name", metricName, "quantile", quantileLabel.Value, "err", err)
 			}
-		}
-	}
-
-	// Write metadata after series data, so the series exists in the appender.
-	if conv.getOpts().HonorMetadata {
-		if err := metricMD.WriteTo(app, time.Now()); err != nil {
-			conv.log.Warn("failed to write metric family metadata", "metric_name", metricName, "err", err)
 		}
 	}
 }
@@ -912,18 +862,6 @@ func (conv *Converter) GC(staleTime time.Duration) {
 		if now.Sub(series.lastSeen) > staleTime {
 			conv.seriesCache.Delete(key)
 		}
-		return true
-	})
-}
-
-// FlushMetadata empties out the metadata cache, forcing metadata to get
-// rewritten.
-func (conv *Converter) FlushMetadata() {
-	// TODO(rfratto): this is fairly inefficient since it'll require rebuilding
-	// all of the metadata for every active series. However, it's the easiest
-	// thing to do for now.
-	conv.metadataCache.Range(func(key, _ any) bool {
-		conv.metadataCache.Delete(key)
 		return true
 	})
 }

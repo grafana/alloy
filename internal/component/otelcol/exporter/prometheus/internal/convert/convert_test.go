@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/grafana/alloy/internal/component/otelcol/exporter/prometheus/internal/convert"
+	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/internal/util/testappender"
 	dto "github.com/prometheus/client_model/go"
@@ -1666,21 +1667,26 @@ func float64SliceJSON(s []float64) string {
 	return "[" + strings.Join(parts, ",") + "]"
 }
 
-// appenderAppendable always returns the same Appender.
+// appenderAppendable always returns the same V1 Appender, adapted to V2. The
+// adapter turns each V2 Append into the V1 calls of the same sample, so the
+// tests check the outcome of the V2 calls the converter makes.
 type appenderAppendable struct {
 	Inner storage.Appender
 }
 
-var _ storage.Appendable = appenderAppendable{}
+var _ storage.AppendableV2 = appenderAppendable{}
 
-func (aa appenderAppendable) Appender(context.Context) storage.Appender {
-	return aa.Inner
+func (aa appenderAppendable) AppenderV2(context.Context) storage.AppenderV2 {
+	return adapter.AppenderV1AsV2(aa.Inner)
 }
 
-// TestMetadataWrittenAfterSeries verifies that metadata is written after series
-// data, so that appenders like the WAL (which require series to exist before
-// metadata can be updated) work correctly.
-func TestMetadataWrittenAfterSeries(t *testing.T) {
+// TestMetadataWrittenWithSeries verifies that metadata is written with the
+// series it describes, with every sample. Appenders like the WAL only accept
+// metadata for a series that exists, with the exact same labels.
+//
+// A classic histogram has no series named after its family, so the metadata goes
+// with each of its _sum, _count and _bucket series.
+func TestMetadataWrittenWithSeries(t *testing.T) {
 	input := `{
 		"resource_metrics": [{
 			"scope_metrics": [{
@@ -1709,30 +1715,30 @@ func TestMetadataWrittenAfterSeries(t *testing.T) {
 
 	// strictMetadataAppender requires series to exist before metadata can be updated,
 	// mimicking the behavior of the WAL appender.
-	app := &strictMetadataAppender{
-		metricFamilies: make(map[string]bool),
-	}
+	app := &strictMetadataAppender{series: make(map[string]bool)}
 
 	l := util.TestAlloyLogger(t)
 
 	// With HonorMetadata enabled, there should be NO metadata errors because
-	// the series is now created before metadata is written.
+	// the metadata is written with the series it describes.
 	conv := convert.New(l.Slog(), appenderAppendable{Inner: app}, convert.Options{
 		HonorMetadata: true,
 	})
 	err = conv.ConsumeMetrics(t.Context(), payload)
 	require.NoError(t, err)
 
-	// Verify that NO metadata errors occurred (the fix ensures series exists before metadata)
-	require.Equal(t, 0, app.metadataErrorCount, "expected no metadata errors when series is created before metadata")
+	require.Equal(t, 0, app.metadataErrorCount, "expected no metadata errors")
 
-	// Verify that metadata was actually written
-	require.True(t, app.metadataWriteCount > 0, "expected metadata to be written when HonorMetadata is true")
+	// The series are _sum, _count and one _bucket for each of the 3 bounds and +Inf.
+	require.Equal(t, 6, app.metadataWriteCount, "expected metadata to be written once per series")
+
+	// AppenderV2 wants the metadata with every sample, so a second batch writes it again.
+	err = conv.ConsumeMetrics(t.Context(), payload)
+	require.NoError(t, err)
+	require.Equal(t, 12, app.metadataWriteCount, "expected metadata to be written with every sample")
 
 	// Reset the appender
-	app = &strictMetadataAppender{
-		metricFamilies: make(map[string]bool),
-	}
+	app = &strictMetadataAppender{series: make(map[string]bool)}
 
 	// With HonorMetadata disabled, no metadata should be written at all
 	conv = convert.New(l.Slog(), appenderAppendable{Inner: app}, convert.Options{
@@ -1746,19 +1752,15 @@ func TestMetadataWrittenAfterSeries(t *testing.T) {
 }
 
 // strictMetadataAppender is a test appender that mimics the WAL behavior:
-// UpdateMetadata fails if the series doesn't exist.
-// It tracks metric family names (base names without suffixes) to allow metadata
-// to be matched against series with _sum, _count, _bucket suffixes.
+// UpdateMetadata fails if there is no series with exactly the same labels.
 type strictMetadataAppender struct {
-	metricFamilies     map[string]bool // metric family names (base names)
+	series             map[string]bool // labels of the appended series
 	metadataErrorCount int
 	metadataWriteCount int
 }
 
 func (a *strictMetadataAppender) Append(ref storage.SeriesRef, l labels.Labels, t int64, v float64) (storage.SeriesRef, error) {
-	// Extract the metric family name (base name without suffixes)
-	name := l.Get("__name__")
-	a.metricFamilies[getMetricFamilyName(name)] = true
+	a.series[l.String()] = true
 	return 0, nil
 }
 
@@ -1767,9 +1769,8 @@ func (a *strictMetadataAppender) AppendExemplar(ref storage.SeriesRef, l labels.
 }
 
 func (a *strictMetadataAppender) UpdateMetadata(ref storage.SeriesRef, l labels.Labels, m metadata.Metadata) (storage.SeriesRef, error) {
-	// Mimic WAL behavior: fail if no series with this metric family exists
-	name := l.Get("__name__")
-	if !a.metricFamilies[name] {
+	// Mimic WAL behavior: fail if the series does not exist.
+	if !a.series[l.String()] {
 		a.metadataErrorCount++
 		return 0, fmt.Errorf("unknown series when trying to add metadata with SeriesRef: %d and labels: %s", ref, l)
 	}
@@ -1778,21 +1779,8 @@ func (a *strictMetadataAppender) UpdateMetadata(ref storage.SeriesRef, l labels.
 }
 
 func (a *strictMetadataAppender) AppendHistogram(ref storage.SeriesRef, l labels.Labels, t int64, h *histogram.Histogram, fh *histogram.FloatHistogram) (storage.SeriesRef, error) {
-	// Extract the metric family name (base name without suffixes)
-	name := l.Get("__name__")
-	a.metricFamilies[getMetricFamilyName(name)] = true
+	a.series[l.String()] = true
 	return 0, nil
-}
-
-// getMetricFamilyName returns the base metric name without histogram/summary suffixes.
-func getMetricFamilyName(name string) string {
-	// Remove histogram suffixes
-	for _, suffix := range []string{"_bucket", "_sum", "_count", "_total"} {
-		if strings.HasSuffix(name, suffix) {
-			return strings.TrimSuffix(name, suffix)
-		}
-	}
-	return name
 }
 
 func (a *strictMetadataAppender) Commit() error {
@@ -1979,7 +1967,7 @@ func TestConverterStartTimestampZeroIngestionDedup(t *testing.T) {
 // TestConverterOutOfOrderSample checks what is written for an out-of-order data
 // point: one with an earlier timestamp than a data point of the same series that
 // was already written. For example, a late batch arrives after a newer one. Its
-// sample is skipped, but its start timestamp and exemplar are still written.
+// sample is skipped, and so are its start timestamp and exemplar.
 func TestConverterOutOfOrderSample(t *testing.T) {
 	// Two data points of the same counter. The second one (100s) is older than the
 	// first one (200s).
@@ -2017,10 +2005,9 @@ func TestConverterOutOfOrderSample(t *testing.T) {
 	for _, s := range app.samples {
 		calls = append(calls, fmt.Sprintf("%s t=%d", s.method, s.t))
 	}
+	// The second data point is out of order: nothing of it is written.
 	require.Equal(t, []string{
 		"append_st_zero t=200000", "append t=200000", "append_exemplar t=200000",
-		// The second data point is out of order.
-		"append_st_zero t=100000", "append_exemplar t=300000",
 	}, calls)
 }
 
