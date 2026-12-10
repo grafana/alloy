@@ -112,7 +112,7 @@ func (t TargetBlock) Convert() []snmp_exporter.SNMPTarget {
 type WalkParam struct {
 	Name                    string        `alloy:",label"`
 	MaxRepetitions          uint32        `alloy:"max_repetitions,attr,optional"`
-	Retries                 int           `alloy:"retries,attr,optional"`
+	Retries                 *int          `alloy:"retries,attr,optional"`
 	Timeout                 time.Duration `alloy:"timeout,attr,optional"`
 	UseUnconnectedUDPSocket bool          `alloy:"use_unconnected_udp_socket,attr,optional"`
 }
@@ -125,7 +125,7 @@ func (w WalkParams) Convert() map[string]snmp_config.WalkParams {
 	for _, walkParam := range w {
 		walkParams[walkParam.Name] = snmp_config.WalkParams{
 			MaxRepetitions:          walkParam.MaxRepetitions,
-			Retries:                 &walkParam.Retries,
+			Retries:                 walkParam.Retries,
 			Timeout:                 walkParam.Timeout,
 			UseUnconnectedUDPSocket: walkParam.UseUnconnectedUDPSocket,
 		}
