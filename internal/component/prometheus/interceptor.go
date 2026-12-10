@@ -26,6 +26,9 @@ type Interceptor struct {
 
 	// onAppendV2 is the only hook used by AppenderV2.
 	onAppendV2 func(ref storage.SeriesRef, l labels.Labels, st, t int64, v float64, h *histogram.Histogram, fh *histogram.FloatHistogram, opts storage.AppendV2Options, next storage.AppenderV2) (storage.SeriesRef, error)
+	// onAppendExemplarsV2 is the hook for the standalone AppendExemplars of
+	// ExemplarAppenderV2, which writes exemplars without a sample.
+	onAppendExemplarsV2 func(ref storage.SeriesRef, l labels.Labels, exemplars []exemplar.Exemplar, next storage.AppenderV2) (storage.SeriesRef, error)
 
 	// next is the next appendable to pass in the chain.
 	next storage.AppendableV2
@@ -107,6 +110,19 @@ func WithHistogramSTZeroSampleHook(f func(ref storage.SeriesRef, l labels.Labels
 func WithAppendV2Hook(f func(ref storage.SeriesRef, l labels.Labels, st, t int64, v float64, h *histogram.Histogram, fh *histogram.FloatHistogram, opts storage.AppendV2Options, next storage.AppenderV2) (storage.SeriesRef, error)) InterceptorOption {
 	return func(i *Interceptor) {
 		i.onAppendV2 = f
+	}
+}
+
+// WithAppendExemplarsV2Hook returns an InterceptorOption which hooks into calls
+// to AppendExemplars of ExemplarAppenderV2, which appends exemplars without a
+// sample. Exemplars appended together with a sample go through the hook of
+// WithAppendV2Hook instead. It is only used by AppenderV2. Set it together with
+// WithAppendV2Hook: an Interceptor with V1 hooks and no V2 hook sends V2
+// appends to those V1 hooks through the adapter, and skips this hook. next is
+// nil if the Interceptor has no next appendable.
+func WithAppendExemplarsV2Hook(f func(ref storage.SeriesRef, l labels.Labels, exemplars []exemplar.Exemplar, next storage.AppenderV2) (storage.SeriesRef, error)) InterceptorOption {
+	return func(i *Interceptor) {
+		i.onAppendExemplarsV2 = f
 	}
 }
 
@@ -309,10 +325,14 @@ func (a *interceptappenderV2) Append(ref storage.SeriesRef, l labels.Labels, st,
 	return a.child.Append(ref, l, st, t, v, h, fh, opts)
 }
 
-// AppendExemplars satisfies the storage.ExemplarAppenderV2 interface. AppenderV2
-// has no exemplar hook, so the exemplars go straight to the child. Interceptors
-// with V1 hooks use the V1 adapter instead, which runs the V1 exemplar hook.
+// AppendExemplars satisfies the storage.ExemplarAppenderV2 interface. It runs
+// the hook of WithAppendExemplarsV2Hook, and without one the exemplars go
+// straight to the child. Interceptors with V1 hooks and no V2 hook use the V1
+// adapter instead, which runs the V1 exemplar hook.
 func (a *interceptappenderV2) AppendExemplars(ref storage.SeriesRef, l labels.Labels, exemplars []exemplar.Exemplar) (storage.SeriesRef, error) {
+	if a.interceptor.onAppendExemplarsV2 != nil {
+		return a.interceptor.onAppendExemplarsV2(ref, l, exemplars, a.child)
+	}
 	if a.child == nil {
 		return 0, nil
 	}
