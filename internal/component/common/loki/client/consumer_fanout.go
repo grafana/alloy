@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,7 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/common/loki/client/internal/marker"
+	"github.com/grafana/alloy/internal/component/common/loki/client/internal/savepoint"
 )
 
 func NewFanoutConsumer(logger *slog.Logger, reg prometheus.Registerer, cfgs ...Config) (*FanoutConsumer, error) {
@@ -35,7 +36,7 @@ func NewFanoutConsumer(logger *slog.Logger, reg prometheus.Registerer, cfgs ...C
 		}
 
 		endpointsCheck[name] = struct{}{}
-		endpoint, err := newEndpoint(metrics, cfg, logger, marker.NewNopTracker())
+		endpoint, err := newEndpoint(metrics, cfg, logger, savepoint.NewNopTracker())
 		if err != nil {
 			return nil, fmt.Errorf("failed to create endpoint %s: %w", name, err)
 		}
@@ -58,10 +59,9 @@ func (c *FanoutConsumer) Start() {
 	}
 }
 
-func (c *FanoutConsumer) ConsumeEntry(ctx context.Context, entry loki.Entry) error {
+func (c *FanoutConsumer) ConsumeV1(ctx context.Context, entry loki.Entry) error {
 	for _, e := range c.endpoints {
 		err := e.enqueue(ctx, entry, 0)
-
 		if err != nil {
 			// If we get errQueueIsFull we skipped the entry for this endpoints
 			// and should try next.
@@ -70,6 +70,29 @@ func (c *FanoutConsumer) ConsumeEntry(ctx context.Context, entry loki.Entry) err
 			}
 			// For any other error we assume it's not useful to send to the next endpoint
 			return err
+		}
+	}
+	return nil
+}
+
+func (c *FanoutConsumer) ConsumeV2(ctx context.Context, batch loki.Batch) error {
+	streams := batch.Streams()
+	for _, e := range c.endpoints {
+		for _, s := range streams {
+			// TODO(kalleep): Pass streams all the way down to the batch instead of
+			// enqueueing one entry at a time.
+			for _, entry := range s.Entries {
+				err := e.enqueue(ctx, loki.NewEntryWithCreatedUnixMicro(s.Labels, s.Created(), entry), 0)
+				if err != nil {
+					// If we get errQueueIsFull we skipped the entry for this endpoint
+					// and should move on to the next entry.
+					if errors.Is(err, errQueueIsFull) {
+						continue
+					}
+					// For any other error we assume it's not useful to send to the next endpoint
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -86,4 +109,16 @@ func (c *FanoutConsumer) Stop() {
 
 	// Wait for all endpoints to stop.
 	stopWG.Wait()
+}
+
+// getEndpointName computes the specific name for each endpoint config. The name is either the configured Name setting in Config,
+// or a hash of the config as whole, this allows us to detect repeated configs.
+func getEndpointName(cfg Config) string {
+	if cfg.Name != "" {
+		return cfg.Name
+	}
+
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%v", cfg)
+	return fmt.Sprintf("%x", h.Sum(nil))[:6]
 }

@@ -16,7 +16,7 @@ prometheus.scrape "mssql" {
   scrape_interval = "5s"
   scrape_timeout  = "3s"
   honor_labels    = true
-  // honor_metadata forwards TYPE/HELP; asserted in k8s_test via QueryMetadata.
+  // honor_metadata forwards TYPE/HELP; asserted in k8s_test via AssertMetadata.
   honor_metadata  = true
 }
 

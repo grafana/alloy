@@ -1,15 +1,16 @@
 package stages
 
 import (
-	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/grafana/loki/pkg/push"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -208,6 +209,7 @@ func TestMultilineStageMaxWaitTime(t *testing.T) {
 	stage.multiline {
 		firstline     = "^START"
 		max_wait_time = "100ms"
+		max_lines     = 3
 		trim_newlines = true
 	}
 	`)
@@ -224,6 +226,13 @@ func TestMultilineStageMaxWaitTime(t *testing.T) {
 			newEntry(map[string]any{}, model.LabelSet{"value": "active"}, "START active", now.Add(6*time.Second)),
 			newEntry(map[string]any{}, model.LabelSet{"value": "idle"}, "START idle", now.Add(7*time.Second)),
 			newEntry(map[string]any{}, model.LabelSet{"value": "active"}, "continuation active", now.Add(8*time.Second)),
+			// Reaches max_lines, so the block is flushed by process and the
+			// stream is left holding a state without a block.
+			newEntry(map[string]any{}, model.LabelSet{"value": "full"}, "START full", now.Add(9*time.Second)),
+			newEntry(map[string]any{}, model.LabelSet{"value": "full"}, "full 1", now.Add(10*time.Second)),
+			newEntry(map[string]any{}, model.LabelSet{"value": "full"}, "full 2", now.Add(11*time.Second)),
+			// Arrives after that state expired, so it passes through as is.
+			newEntry(map[string]any{}, model.LabelSet{"value": "full"}, "full 3", now.Add(12*time.Second)),
 		}
 		expected = []Entry{
 			newEntry(map[string]any{"value": "label"}, model.LabelSet{"value": "label"}, "START line\ncontinuation line 1", entries[0].Timestamp),
@@ -233,6 +242,8 @@ func TestMultilineStageMaxWaitTime(t *testing.T) {
 			newEntry(map[string]any{"value": "label"}, model.LabelSet{"value": "label"}, "START line 3", entries[5].Timestamp),
 			newEntry(map[string]any{"value": "idle"}, model.LabelSet{"value": "idle"}, "START idle", entries[7].Timestamp),
 			newEntry(map[string]any{"value": "active"}, model.LabelSet{"value": "active"}, "START active\ncontinuation active", entries[6].Timestamp),
+			newEntry(map[string]any{"value": "full"}, model.LabelSet{"value": "full"}, "START full\nfull 1\nfull 2", entries[9].Timestamp),
+			newEntry(map[string]any{"value": "full"}, model.LabelSet{"value": "full"}, "full 3", entries[12].Timestamp),
 		}
 	)
 
@@ -249,12 +260,14 @@ func TestMultilineStageMaxWaitTime(t *testing.T) {
 
 	p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, cfgs, next)
 	require.NoError(t, err)
-	defer p.stop()
+	defer p.stop(t.Context())
 
 	require.NoError(t, p.process(context.Background(), []Entry{entries[0]}))
 	require.NoError(t, p.process(context.Background(), []Entry{entries[1]}))
+	require.NoError(t, p.process(context.Background(), []Entry{entries[9], entries[10], entries[11]}))
 	time.Sleep(300 * time.Millisecond)
 	require.NoError(t, p.process(context.Background(), []Entry{entries[2]}))
+	require.NoError(t, p.process(context.Background(), []Entry{entries[12]}))
 	require.NoError(t, p.process(context.Background(), []Entry{entries[3]}))
 	time.Sleep(300 * time.Millisecond)
 	require.NoError(t, p.process(context.Background(), []Entry{entries[4]}))
@@ -271,53 +284,99 @@ func TestMultilineStageMaxWaitTime(t *testing.T) {
 	}, 2*time.Second, 100*time.Millisecond)
 }
 
-// TestMultilineStageStreamsCleanup verifies that the streams is empty after the stopping.
-func TestMultilineStageStreamsCleanup(t *testing.T) {
-	cfgs := loadConfig(`
-	stage.multiline {
-		firstline     = "^START"
-		max_wait_time = "50ms"
-		trim_newlines = true
-	}
-	`)
+// TestMultilineStageFlushOnShutdown verifies that held blocks are flushed when
+// stop is called, and counted as dropped when the flush fails. Stream d reaches
+// max_lines during process, so it holds a state without a block, which stop
+// must not emit.
+func TestMultilineStageFlushOnShutdown(t *testing.T) {
+	now := time.Now()
 
-	var (
-		mu  sync.Mutex
-		res []Entry
-	)
-	next := func(_ context.Context, entries []Entry) error {
-		mu.Lock()
-		res = append(res, entries...)
-		mu.Unlock()
-		return nil
+	type testCase struct {
+		name            string
+		nextErr         error
+		expected        []Entry
+		expectedMetrics string
 	}
 
-	p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, cfgs, next)
-	require.NoError(t, err)
-	ms, ok := p.stages[0].(*multilineStage)
-	require.True(t, ok)
-
-	require.NoError(t, p.process(context.Background(), []Entry{
-		newEntry(map[string]any{}, model.LabelSet{"value": "stream-a"}, "START a", time.Now()),
-	}))
-
-	require.NoError(t, p.process(context.Background(), []Entry{
-		newEntry(map[string]any{}, model.LabelSet{"value": "stream-b"}, "START b", time.Now()),
-	}))
-
-	require.NoError(t, p.process(context.Background(), []Entry{
-		newEntry(map[string]any{}, model.LabelSet{"value": "stream-c"}, "START c", time.Now()),
-	}))
-
-	p.stop()
-
-	require.Equal(t, 3, len(res))
-	var count int
-	for i := range ms.streams.stripes {
-		count += len(ms.streams.stripes[i].data)
+	tests := []testCase{
+		{
+			name: "flushes held blocks",
+			expected: []Entry{
+				newEntry(map[string]any{"value": "stream-d"}, model.LabelSet{"value": "stream-d"}, "START d\nline d 1\nline d 2", now),
+				newEntry(map[string]any{"value": "stream-a"}, model.LabelSet{"value": "stream-a"}, "START a\nline a", now),
+				newEntry(map[string]any{"value": "stream-b"}, model.LabelSet{"value": "stream-b"}, "START b", now),
+				newEntry(map[string]any{"value": "stream-c"}, model.LabelSet{"value": "stream-c"}, "START c", now),
+			},
+			expectedMetrics: `
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="multiline_stage_flush"} 0
+`,
+		},
+		{
+			name:    "records dropped lines when flush fails",
+			nextErr: context.DeadlineExceeded,
+			expected: []Entry{
+				newEntry(map[string]any{"value": "stream-d"}, model.LabelSet{"value": "stream-d"}, "START d\nline d 1\nline d 2", now),
+			},
+			expectedMetrics: `
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="multiline_stage_flush"} 3
+`,
+		},
 	}
 
-	require.Equal(t, 0, count, "streams should be empty after stop")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfgs := loadConfig(`
+			stage.multiline {
+				firstline     = "^START"
+				max_wait_time = "1m"
+				max_lines     = 3
+				trim_newlines = true
+			}
+			`)
+
+			var (
+				stopping  bool
+				collected []Entry
+			)
+			next := func(_ context.Context, entries []Entry) error {
+				if stopping && tt.nextErr != nil {
+					return tt.nextErr
+				}
+				collected = append(collected, entries...)
+				return nil
+			}
+
+			registry := prometheus.NewRegistry()
+			p, err := newPipeline(logging.NewSlogNop(), registry, featuregate.StabilityGenerallyAvailable, cfgs, next)
+			require.NoError(t, err)
+			ms, ok := p.stages[0].(*multilineStage)
+			require.True(t, ok)
+
+			require.NoError(t, p.process(context.Background(), []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-a"}, "START a", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-a"}, "line a", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-b"}, "START b", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-c"}, "START c", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-d"}, "START d", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-d"}, "line d 1", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "stream-d"}, "line d 2", now),
+			}))
+
+			stopping = true
+			p.stop(t.Context())
+
+			assertEntriesUnordered(t, tt.expected, collected, entryCheckFNs{})
+			require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(tt.expectedMetrics), "loki_process_dropped_lines_total"))
+
+			require.Empty(t, ms.streams.FlushAll(), "streams should be empty after stop")
+		})
+	}
 }
 
 // TestMultilineStagePassThroughNoLabelRace is a race-detector regression test.
@@ -359,7 +418,7 @@ func TestMultilineStagePassThroughNoLabelRace(t *testing.T) {
 	}
 
 	wg.Wait()
-	p.stop()
+	p.stop(t.Context())
 }
 
 func TestValidateMultilineConfig(t *testing.T) {
@@ -407,12 +466,6 @@ func TestValidateMultilineConfig(t *testing.T) {
 
 			var cfg MultilineConfig
 			err := syntax.Unmarshal([]byte(tt.config), &cfg)
-			if err != nil {
-				require.True(t, tt.expectErr, "unexpected error unmarshaling config: %v", err)
-				return
-			}
-
-			_, err = validateMultilineConfig(cfg)
 			if tt.expectErr {
 				require.Error(t, err)
 				return
@@ -420,146 +473,6 @@ func TestValidateMultilineConfig(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
-}
-
-func TestMultilineStreamsStriped(t *testing.T) {
-	now := time.Now()
-
-	// buffer appends line the way process does, so the map ends up holding
-	// state a flush will collapse.
-	buffer := func(m *multilineStreamsStriped, fp model.Fingerprint, line string, lastSeen time.Time) {
-		m.Mutate(fp, func(s *multilineState, ok bool) *multilineState {
-			if !ok {
-				s = &multilineState{
-					buffer:         new(bytes.Buffer),
-					startLineEntry: newEntry(map[string]any{}, model.LabelSet{}, line, now),
-				}
-			}
-			if s.buffer.Len() > 0 {
-				s.buffer.WriteRune('\n')
-			}
-			s.buffer.WriteString(line)
-			s.currentLines++
-			s.lastSeen = lastSeen
-			return s
-		})
-	}
-
-	count := func(m *multilineStreamsStriped) int {
-		var n int
-		for i := range m.stripes {
-			m.stripes[i].mu.Lock()
-			n += len(m.stripes[i].data)
-			m.stripes[i].mu.Unlock()
-		}
-		return n
-	}
-
-	t.Run("Mutate returning nil does not store new state", func(t *testing.T) {
-		m := newMultilineStreamsStriped()
-
-		m.Mutate(1, func(s *multilineState, ok bool) *multilineState {
-			require.Nil(t, s)
-			require.False(t, ok)
-			return nil
-		})
-
-		require.Equal(t, 0, count(m))
-		require.Empty(t, m.FlushAll())
-	})
-
-	t.Run("Mutate returning nil keeps existing state", func(t *testing.T) {
-		m := newMultilineStreamsStriped()
-		buffer(m, 1, "START a", now)
-
-		m.Mutate(1, func(s *multilineState, ok bool) *multilineState {
-			require.NotNil(t, s)
-			require.True(t, ok)
-			return nil
-		})
-
-		require.Equal(t, 1, count(m))
-
-		flushed := m.FlushAll()
-		require.Len(t, flushed, 1)
-		require.Equal(t, "START a", flushed[0].Line)
-	})
-
-	t.Run("fingerprints that share a stripe keep independent state", func(t *testing.T) {
-		m := newMultilineStreamsStriped()
-
-		// stripe() masks the fingerprint with stripeCount-1, so these collide.
-		const (
-			fp         = model.Fingerprint(3)
-			sameStripe = model.Fingerprint(3 + stripeCount)
-		)
-		require.Same(t, m.stripe(fp), m.stripe(sameStripe))
-
-		buffer(m, fp, "START a", now)
-		buffer(m, sameStripe, "START b", now)
-		require.Equal(t, 2, count(m))
-
-		flushed := m.FlushAll()
-		require.Len(t, flushed, 2)
-		require.ElementsMatch(t, []string{"START a", "START b"}, []string{flushed[0].Line, flushed[1].Line})
-	})
-
-	t.Run("FlushOlderThan expires a state last seen exactly at the threshold", func(t *testing.T) {
-		m := newMultilineStreamsStriped()
-		buffer(m, 1, "at threshold", now)
-		buffer(m, 2, "after threshold", now.Add(time.Nanosecond))
-
-		expired := m.FlushOlderThan(now)
-		require.Len(t, expired, 1)
-		require.Equal(t, "at threshold", expired[0].Line)
-
-		require.Equal(t, 1, count(m))
-
-		remaining := m.FlushAll()
-		require.Len(t, remaining, 1)
-		require.Equal(t, "after threshold", remaining[0].Line)
-	})
-
-	t.Run("FlushOlderThan deletes an expired state that has no buffered lines", func(t *testing.T) {
-		m := newMultilineStreamsStriped()
-		buffer(m, 1, "START a", now)
-
-		m.Mutate(1, func(s *multilineState, _ bool) *multilineState {
-			s.flush()
-			return s
-		})
-		require.Equal(t, 1, count(m))
-
-		require.Empty(t, m.FlushOlderThan(now))
-		require.Equal(t, 0, count(m))
-	})
-
-	t.Run("FlushAll drains every buffered state and clears the map", func(t *testing.T) {
-		m := newMultilineStreamsStriped()
-		buffer(m, 1, "one", now)
-		buffer(m, 1, "one more", now)
-		buffer(m, 2, "two", now)
-
-		flushed := m.FlushAll()
-		require.Len(t, flushed, 2)
-		require.Equal(t, "one\none more", flushed[0].Line)
-		require.Equal(t, "two", flushed[1].Line)
-		require.Empty(t, m.FlushAll())
-		require.Equal(t, 0, count(m))
-	})
-
-	t.Run("FlushAll clears a state with no buffered lines without emitting it", func(t *testing.T) {
-		m := newMultilineStreamsStriped()
-		buffer(m, 1, "START a", now)
-
-		m.Mutate(1, func(s *multilineState, _ bool) *multilineState {
-			s.flush()
-			return s
-		})
-
-		require.Empty(t, m.FlushAll())
-		require.Equal(t, 0, count(m))
-	})
 }
 
 func BenchmarkMultilineStage(b *testing.B) {

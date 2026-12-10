@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -24,40 +23,11 @@ const (
 	ExplainPlansCollector = "explain_plans"
 )
 
-// selectExplainPlansTemplate resolves each tracked query_hash to the most
-// recently active plan Query Store has already captured for it (no live
-// SET SHOWPLAN_XML ON compilation - the plan is read from the same Query
-// Store data query_metrics already joins). A query_hash can map to more than
-// one query_id/plan_id (recompiles, parameter sniffing), so ROW_NUMBER picks
-// exactly one plan per hash rather than enumerating every match. Recency is
-// ranked by the plan's own last_execution_time rather than the latest
-// runtime-stats interval end time, since that avoids joining through
-// runtime_stats/runtime_stats_interval entirely - see the plan_id-keyed fetch
-// below. plan_id DESC breaks ties (including NULL last_execution_time for a
-// plan that has never executed, which sorts last under DESC) deterministically.
-const selectExplainPlansTemplate = `
-	WITH ranked_plans AS (
-		SELECT
-			q.query_hash,
-			p.plan_id,
-			ROW_NUMBER() OVER (
-				PARTITION BY q.query_hash
-				ORDER BY p.last_execution_time DESC, p.plan_id DESC
-			) AS rn
-		FROM sys.query_store_query q
-		JOIN sys.query_store_plan p ON p.query_id = q.query_id
-		WHERE q.is_internal_query = 0
-			AND q.query_hash IN (%s)
-	)
-	SELECT rp.query_hash, p.query_plan
-	FROM ranked_plans rp
-	JOIN sys.query_store_plan p ON p.plan_id = rp.plan_id
-	WHERE rp.rn = 1`
-
 type ExplainPlansArguments struct {
-	DB              *sql.DB
-	CollectInterval time.Duration
-	QueryTimeout    time.Duration
+	DB                 *sql.DB
+	CollectInterval    time.Duration
+	QueryTimeout       time.Duration
+	ExcludeCurrentUser bool
 	// Tracker is query_metrics's tracked query_hash set. This is nil when
 	// query_metrics is disabled, in which case explain_plans has no bounded
 	// candidate set to work from and no-ops every cycle, mirroring
@@ -69,11 +39,12 @@ type ExplainPlansArguments struct {
 }
 
 type ExplainPlans struct {
-	dbConnection    *sql.DB
-	collectInterval time.Duration
-	queryTimeout    time.Duration
-	tracker         QueryTracker
-	entryHandler    loki.EntryHandler
+	dbConnection       *sql.DB
+	collectInterval    time.Duration
+	queryTimeout       time.Duration
+	excludeCurrentUser bool
+	tracker            QueryTracker
+	entryHandler       loki.EntryHandler
 
 	// lastEmittedAt/lastEmittedHash gate emission: a plan is only logged again
 	// once its structural hash changes, or once EmitInterval has elapsed since
@@ -95,16 +66,17 @@ type ExplainPlans struct {
 
 func NewExplainPlans(args ExplainPlansArguments) (*ExplainPlans, error) {
 	return &ExplainPlans{
-		dbConnection:    args.DB,
-		collectInterval: args.CollectInterval,
-		queryTimeout:    queryTimeoutOrDefault(args.QueryTimeout),
-		tracker:         args.Tracker,
-		entryHandler:    args.EntryHandler,
-		lastEmittedAt:   map[queryMetricsKey]time.Time{},
-		lastEmittedHash: map[queryMetricsKey]string{},
-		now:             time.Now,
-		logger:          args.Logger.With("collector", ExplainPlansCollector),
-		running:         atomic.NewBool(false),
+		dbConnection:       args.DB,
+		collectInterval:    args.CollectInterval,
+		queryTimeout:       queryTimeoutOrDefault(args.QueryTimeout),
+		excludeCurrentUser: args.ExcludeCurrentUser,
+		tracker:            args.Tracker,
+		entryHandler:       args.EntryHandler,
+		lastEmittedAt:      map[queryMetricsKey]time.Time{},
+		lastEmittedHash:    map[queryMetricsKey]string{},
+		now:                time.Now,
+		logger:             args.Logger.With("collector", ExplainPlansCollector),
+		running:            atomic.NewBool(false),
 	}, nil
 }
 
@@ -160,10 +132,11 @@ func (c *ExplainPlans) collect(ctx context.Context) error {
 		return nil
 	}
 
-	database, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
+	target, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
 	if !ok {
 		return nil
 	}
+	database := target.database
 
 	hashes := c.tracker.GetQueryHashes(database)
 	if len(hashes) == 0 {
@@ -172,7 +145,11 @@ func (c *ExplainPlans) collect(ctx context.Context) error {
 		return nil
 	}
 
-	query, args, err := buildExplainPlansStatement(hashes)
+	build := buildExplainPlansStatement
+	if target.mode == queryStoreModePlanCache {
+		build = buildPlanCacheExplainPlansStatement
+	}
+	query, args, err := build(hashes, c.excludeCurrentUser)
 	if err != nil {
 		return err
 	}
@@ -220,13 +197,17 @@ func (c *ExplainPlans) collect(ctx context.Context) error {
 	// Tracked hashes with no captured plan yet still get a gated skip
 	// emission, so the UI's "no explain plan available" reflects Query Store
 	// not having a plan yet rather than looking like a silent gap.
+	missingPlanReason := "no captured plan for this query in Query Store"
+	if target.mode == queryStoreModePlanCache {
+		missingPlanReason = "no cached plan for this query in the plan cache"
+	}
 	for _, hash := range hashes {
 		if _, ok := found[hash]; ok {
 			continue
 		}
 		key := queryMetricsKey{database: database, queryHash: hash}
 		seen[key] = struct{}{}
-		c.maybeEmitSkip(now, key, hash, database, "no captured plan for this query in Query Store")
+		c.maybeEmitSkip(now, key, hash, database, missingPlanReason)
 	}
 
 	c.pruneStale(seen)
@@ -236,8 +217,9 @@ func (c *ExplainPlans) collect(ctx context.Context) error {
 func (c *ExplainPlans) processPlan(now time.Time, key queryMetricsKey, queryHash, database string, planXML []byte) {
 	planNode, err := newExplainPlanOutputFromShowPlanXML(planXML)
 	if err != nil {
-		c.logger.Error("failed to parse showplan xml", "query_hash", queryHash, "err", err)
-		c.maybeEmitSkip(now, key, queryHash, database, fmt.Sprintf("failed to parse showplan xml: %s", err.Error()))
+		if c.maybeEmitSkip(now, key, queryHash, database, fmt.Sprintf("failed to parse showplan xml: %s", err.Error())) {
+			c.logger.Error("failed to parse showplan xml", "query_hash", queryHash, "err", err)
+		}
 		return
 	}
 
@@ -264,13 +246,14 @@ func (c *ExplainPlans) processPlan(now time.Time, key queryMetricsKey, queryHash
 	c.recordEmission(key, hash, now)
 }
 
-func (c *ExplainPlans) maybeEmitSkip(now time.Time, key queryMetricsKey, queryHash, database, reason string) {
+func (c *ExplainPlans) maybeEmitSkip(now time.Time, key queryMetricsKey, queryHash, database, reason string) bool {
 	skipHash := "skip:" + reason
 	if !c.shouldEmit(key, skipHash, now) {
-		return
+		return false
 	}
 	c.emit(database, queryHash, now, database_observability.ExplainProcessingResultSkipped, reason, nil)
 	c.recordEmission(key, skipHash, now)
+	return true
 }
 
 // shouldEmit gates emission on either the plan having changed since the last
@@ -380,20 +363,14 @@ func stripVolatileFields(node database_observability.ExplainPlanNode) database_o
 	return node
 }
 
-// buildExplainPlansStatement returns the hash-resolution statement plus its
-// named parameters, binding each 16-char hex hash back to its binary(8) form.
-func buildExplainPlansStatement(hashes []string) (string, []any, error) {
-	placeholders := make([]string, 0, len(hashes))
-	args := make([]any, 0, len(hashes))
-	for i, h := range hashes {
-		raw, err := hex.DecodeString(h)
-		if err != nil {
-			return "", nil, fmt.Errorf("failed to decode tracked query hash %q: %w", h, err)
-		}
-		name := fmt.Sprintf("h%d", i)
-		placeholders = append(placeholders, "@"+name)
-		args = append(args, sql.Named(name, raw))
-	}
+// buildExplainPlansStatement returns the Query Store hash-resolution statement
+// plus its named parameters, binding each 16-char hex hash back to its binary(8) form.
+func buildExplainPlansStatement(hashes []string, excludeCurrentUser bool) (string, []any, error) {
+	return buildTrackedHashesStatement(selectExplainPlansTemplate, hashes, excludeCurrentUser)
+}
 
-	return fmt.Sprintf(selectExplainPlansTemplate, strings.Join(placeholders, ", ")), args, nil
+// buildPlanCacheExplainPlansStatement returns the plan cache hash-resolution
+// statement plus its named parameters, for read-only replicas.
+func buildPlanCacheExplainPlansStatement(hashes []string, excludeCurrentUser bool) (string, []any, error) {
+	return buildTrackedHashesStatement(selectPlanCacheExplainPlansTemplate, hashes, excludeCurrentUser)
 }

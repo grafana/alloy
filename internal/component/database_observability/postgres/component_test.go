@@ -1,12 +1,15 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +19,7 @@ import (
 	"github.com/grafana/ckit/peer"
 	"github.com/grafana/ckit/shard"
 	"github.com/grafana/loki/pkg/push"
+	pg_collector "github.com/prometheus-community/postgres_exporter/collector"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
@@ -88,6 +92,12 @@ func newTestComponent(t *testing.T, openSQL func(string, string) (*sql.DB, error
 	return c
 }
 
+// testServerInfoRows returns a selectServerInfo result set
+func testServerInfoRows(systemID string) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"system_identifier", "inet_server_addr", "inet_server_port", "version"}).
+		AddRow(systemID, "127.0.0.1", "5432", "14.0")
+}
+
 func Test_defaultExclusions(t *testing.T) {
 	exampleDBO11yAlloyConfig := `
 		data_source_name = "postgres://db"
@@ -106,6 +116,8 @@ func Test_defaultExclusions(t *testing.T) {
 		"azure_sys",
 		"cloudsqladmin",
 		"rdsadmin",
+		"template0",
+		"template1",
 	}, args.ExcludeDatabases)
 
 	assert.Equal(t, []string{
@@ -431,6 +443,33 @@ func TestQuerySamples_ExcludeCurrentUser_ConfigParsing(t *testing.T) {
 	})
 }
 
+func TestQuerySamples_EnablePreClassifiedWaitEvents_ConfigParsing(t *testing.T) {
+	t.Run("enabled by default", func(t *testing.T) {
+		cfg := `
+		data_source_name = "postgres://db"
+		forward_to = []
+		targets = []
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		assert.True(t, args.QuerySampleArguments.EnablePreClassifiedWaitEvents)
+	})
+
+	t.Run("explicitly false", func(t *testing.T) {
+		cfg := `
+		data_source_name = "postgres://db"
+		forward_to = []
+		targets = []
+		query_samples {
+			enable_pre_classified_wait_events = false
+		}
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		assert.False(t, args.QuerySampleArguments.EnablePreClassifiedWaitEvents)
+	})
+}
+
 func TestPostgres_ExcludeCurrentUser_Runtime(t *testing.T) {
 	t.Run("when true, queries current_user and merges it into effective exclude list", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true), sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
@@ -439,8 +478,7 @@ func TestPostgres_ExcludeCurrentUser_Runtime(t *testing.T) {
 
 		mock.ExpectPing()
 		mock.ExpectQuery(selectServerInfo).
-			WillReturnRows(sqlmock.NewRows([]string{"system_identifier", "inet_server_addr", "inet_server_port", "version"}).
-				AddRow("1234567890", "127.0.0.1", "5432", "14.0"))
+			WillReturnRows(testServerInfoRows("1234567890"))
 		mock.ExpectQuery(`SELECT current_user`).
 			WillReturnRows(sqlmock.NewRows([]string{"current_user"}).AddRow("alloy_monitor"))
 
@@ -459,8 +497,7 @@ func TestPostgres_ExcludeCurrentUser_Runtime(t *testing.T) {
 
 		mock.ExpectPing()
 		mock.ExpectQuery(selectServerInfo).
-			WillReturnRows(sqlmock.NewRows([]string{"system_identifier", "inet_server_addr", "inet_server_port", "version"}).
-				AddRow("1234567890", "127.0.0.1", "5432", "14.0"))
+			WillReturnRows(testServerInfoRows("1234567890"))
 
 		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) { return db, nil })
 		c.args.ExcludeCurrentUser = false
@@ -476,8 +513,7 @@ func TestPostgres_ExcludeCurrentUser_Runtime(t *testing.T) {
 
 		mock.ExpectPing()
 		mock.ExpectQuery(selectServerInfo).
-			WillReturnRows(sqlmock.NewRows([]string{"system_identifier", "inet_server_addr", "inet_server_port", "version"}).
-				AddRow("1234567890", "127.0.0.1", "5432", "14.0"))
+			WillReturnRows(testServerInfoRows("1234567890"))
 		mock.ExpectQuery(`SELECT current_user`).WillReturnError(assert.AnError)
 
 		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) { return db, nil })
@@ -489,13 +525,52 @@ func TestPostgres_ExcludeCurrentUser_Runtime(t *testing.T) {
 	})
 }
 
+func TestPostgres_ServerID(t *testing.T) {
+	// A read replica is a physical copy of its primary, so the two always
+	// report the same system identifier, and where the server address is
+	// unavailable or shared they report the same address and port too.
+	const sharedSystemID = "7693168143673385005"
+
+	// serverIDFor connects one server reached at endpoint and returns the
+	// server_id the component derived for it.
+	serverIDFor := func(t *testing.T, endpoint string) string {
+		t.Helper()
+
+		db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true), sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		mock.ExpectPing()
+		mock.ExpectQuery(selectServerInfo).WillReturnRows(testServerInfoRows(sharedSystemID))
+
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) { return db, nil })
+		inst := c.loadInstances()[0]
+		inst.instanceKey = endpoint
+
+		require.NoError(t, c.connectAndStartCollectors(context.Background(), inst))
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.NotEmpty(t, inst.exportedTargets)
+
+		serverID, ok := inst.exportedTargets[0].Get("server_id")
+		require.True(t, ok, "exported target carries no server_id label")
+		return serverID
+	}
+
+	const primaryEndpoint = "postgresql://db.abc.us-east-1.rds.amazonaws.com:5432/app"
+	primary := serverIDFor(t, primaryEndpoint)
+	replica1 := serverIDFor(t, "postgresql://db-replica-1.abc.us-east-1.rds.amazonaws.com:5432/app")
+	replica2 := serverIDFor(t, "postgresql://db-replica-2.abc.us-east-1.rds.amazonaws.com:5432/app")
+
+	assert.NotEqual(t, primary, replica1, "a primary and its replica share a server_id")
+	assert.NotEqual(t, replica1, replica2, "two read replicas of one primary share a server_id")
+
+	// The same server keeps its server_id across reconnects.
+	assert.Equal(t, primary, serverIDFor(t, primaryEndpoint))
+}
+
 func TestQuerySamples_ExcludeCurrentUser_LocalPrecedence(t *testing.T) {
 	ptrBool := func(b bool) *bool { return &b }
 
-	serverInfoRows := func() *sqlmock.Rows {
-		return sqlmock.NewRows([]string{"system_identifier", "inet_server_addr", "inet_server_port", "version"}).
-			AddRow("1234567890", "127.0.0.1", "5432", "14.0")
-	}
 	currentUserRows := func() *sqlmock.Rows {
 		return sqlmock.NewRows([]string{"current_user"}).AddRow("alloy_monitor")
 	}
@@ -528,7 +603,7 @@ func TestQuerySamples_ExcludeCurrentUser_LocalPrecedence(t *testing.T) {
 
 	expectPrelude := func(mock sqlmock.Sqlmock, mockSelectCurrentUser bool) {
 		mock.ExpectPing()
-		mock.ExpectQuery(regexp.QuoteMeta(selectServerInfo)).WillReturnRows(serverInfoRows())
+		mock.ExpectQuery(regexp.QuoteMeta(selectServerInfo)).WillReturnRows(testServerInfoRows("1234567890"))
 		if mockSelectCurrentUser {
 			mock.ExpectQuery(regexp.QuoteMeta("SELECT current_user")).WillReturnRows(currentUserRows())
 		}
@@ -536,20 +611,20 @@ func TestQuerySamples_ExcludeCurrentUser_LocalPrecedence(t *testing.T) {
 
 	// regexes for the query_samples collector to verify users clause
 	const (
-		regexNoCurrentUser   = `AND d\.datname NOT IN \('azure_maintenance'\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
-		regexWithCurrentUser = `AND d\.datname NOT IN \('azure_maintenance'\)\s*AND s\.usesysid != \(select oid from pg_roles where rolname = current_user\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
+		regexNoCurrentUser   = `AND d\.datname NOT IN \('azure_maintenance', 'alloydbadmin', 'alloydbmetadata', 'azure_sys', 'cloudsqladmin', 'rdsadmin', 'template0', 'template1'\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
+		regexWithCurrentUser = `AND d\.datname NOT IN \('azure_maintenance', 'alloydbadmin', 'alloydbmetadata', 'azure_sys', 'cloudsqladmin', 'rdsadmin', 'template0', 'template1'\)\s*AND s\.usesysid != \(select oid from pg_roles where rolname = current_user\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
 	)
 
 	t.Run("local override unset inherits top-level cascade", func(t *testing.T) {
 		c, mock, db := setup(t)
 		defer db.Close()
 		c.args.ExcludeCurrentUser = true
-		c.args.ExcludeUsers = []string{"rdsadmin"}
+		c.args.ExcludeUsers = []string{"custom_user"}
 		c.args.QuerySampleArguments.ExcludeCurrentUser = nil
 
 		expectPrelude(mock, true)
-		// effectiveExcludeUsers = ['rdsadmin', 'alloy_monitor'], no current_user clause.
-		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexNoCurrentUser, `'rdsadmin', 'alloy_monitor'`)).
+		// effectiveExcludeUsers = defaultExcludedUsers + ['custom_user', 'alloy_monitor'], no current_user clause.
+		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexNoCurrentUser, `'azuresu', 'cloudsqladmin', 'db-o11y', 'rdsadmin', 'custom_user', 'alloy_monitor'`)).
 			WillReturnRows(emptyActivityRows())
 
 		require.NoError(t, c.connectAndStartCollectors(context.Background(), c.loadInstances()[0]))
@@ -560,12 +635,12 @@ func TestQuerySamples_ExcludeCurrentUser_LocalPrecedence(t *testing.T) {
 		c, mock, db := setup(t)
 		defer db.Close()
 		c.args.ExcludeCurrentUser = true
-		c.args.ExcludeUsers = []string{"rdsadmin"}
+		c.args.ExcludeUsers = []string{"custom_user"}
 		c.args.QuerySampleArguments.ExcludeCurrentUser = ptrBool(true)
 
 		expectPrelude(mock, true)
-		// SQL contains the current_user clause, and uses raw c.args.ExcludeUsers
-		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexWithCurrentUser, `'rdsadmin'`)).
+		// SQL contains the current_user clause, and uses defaultExcludedUsers + c.args.ExcludeUsers
+		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexWithCurrentUser, `'azuresu', 'cloudsqladmin', 'db-o11y', 'rdsadmin', 'custom_user'`)).
 			WillReturnRows(emptyActivityRows())
 
 		require.NoError(t, c.connectAndStartCollectors(context.Background(), c.loadInstances()[0]))
@@ -576,12 +651,12 @@ func TestQuerySamples_ExcludeCurrentUser_LocalPrecedence(t *testing.T) {
 		c, mock, db := setup(t)
 		defer db.Close()
 		c.args.ExcludeCurrentUser = true
-		c.args.ExcludeUsers = []string{"rdsadmin"}
+		c.args.ExcludeUsers = []string{"custom_user"}
 		c.args.QuerySampleArguments.ExcludeCurrentUser = ptrBool(false)
 
 		expectPrelude(mock, true)
-		// No current_user clause, uses raw c.args.ExcludeUsers (no alloy_monitor appended).
-		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexNoCurrentUser, `'rdsadmin'`)).
+		// No current_user clause, uses defaultExcludedUsers + c.args.ExcludeUsers (no alloy_monitor appended).
+		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexNoCurrentUser, `'azuresu', 'cloudsqladmin', 'db-o11y', 'rdsadmin', 'custom_user'`)).
 			WillReturnRows(emptyActivityRows())
 
 		require.NoError(t, c.connectAndStartCollectors(context.Background(), c.loadInstances()[0]))
@@ -592,13 +667,13 @@ func TestQuerySamples_ExcludeCurrentUser_LocalPrecedence(t *testing.T) {
 		c, mock, db := setup(t)
 		defer db.Close()
 		c.args.ExcludeCurrentUser = false
-		c.args.ExcludeUsers = []string{"rdsadmin"}
+		c.args.ExcludeUsers = []string{"custom_user"}
 		c.args.QuerySampleArguments.ExcludeCurrentUser = ptrBool(true)
 
 		// Top-level is false, so SELECT current_user is NOT issued.
 		expectPrelude(mock, false)
 		// SQL still contains the current_user clause via the local override.
-		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexWithCurrentUser, `'rdsadmin'`)).
+		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexWithCurrentUser, `'azuresu', 'cloudsqladmin', 'db-o11y', 'rdsadmin', 'custom_user'`)).
 			WillReturnRows(emptyActivityRows())
 
 		require.NoError(t, c.connectAndStartCollectors(context.Background(), c.loadInstances()[0]))
@@ -609,13 +684,13 @@ func TestQuerySamples_ExcludeCurrentUser_LocalPrecedence(t *testing.T) {
 		c, mock, db := setup(t)
 		defer db.Close()
 		c.args.ExcludeCurrentUser = false
-		c.args.ExcludeUsers = []string{"rdsadmin"}
+		c.args.ExcludeUsers = []string{"custom_user"}
 		c.args.QuerySampleArguments.ExcludeCurrentUser = nil
 
 		// Top-level is false, so SELECT current_user is NOT issued.
 		expectPrelude(mock, false)
-		// Neither knob is on: no current_user clause, raw c.args.ExcludeUsers.
-		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexNoCurrentUser, `'rdsadmin'`)).
+		// Neither knob is on: no current_user clause, defaultExcludedUsers + c.args.ExcludeUsers.
+		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexNoCurrentUser, `'azuresu', 'cloudsqladmin', 'db-o11y', 'rdsadmin', 'custom_user'`)).
 			WillReturnRows(emptyActivityRows())
 
 		require.NoError(t, c.connectAndStartCollectors(context.Background(), c.loadInstances()[0]))
@@ -626,14 +701,14 @@ func TestQuerySamples_ExcludeCurrentUser_LocalPrecedence(t *testing.T) {
 		c, mock, db := setup(t)
 		defer db.Close()
 		c.args.ExcludeCurrentUser = false
-		c.args.ExcludeUsers = []string{"rdsadmin"}
+		c.args.ExcludeUsers = []string{"custom_user"}
 		c.args.QuerySampleArguments.ExcludeCurrentUser = ptrBool(false)
 
 		// Top-level is false, so SELECT current_user is NOT issued.
 		expectPrelude(mock, false)
 		// Same observable SQL as the local=nil baseline above; the deprecated
 		// branch is taken (warning logged) but the rendered query is unchanged.
-		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexNoCurrentUser, `'rdsadmin'`)).
+		mock.ExpectQuery(`(?s)` + fmt.Sprintf(regexNoCurrentUser, `'azuresu', 'cloudsqladmin', 'db-o11y', 'rdsadmin', 'custom_user'`)).
 			WillReturnRows(emptyActivityRows())
 
 		require.NoError(t, c.connectAndStartCollectors(context.Background(), c.loadInstances()[0]))
@@ -1197,8 +1272,7 @@ func TestPostgres_Reconnection(t *testing.T) {
 		defer db2.Close()
 		mock2.ExpectPing()
 		mock2.ExpectQuery(selectServerInfo).
-			WillReturnRows(sqlmock.NewRows([]string{"system_identifier", "inet_server_addr", "inet_server_port", "version"}).
-				AddRow("1234567890", "127.0.0.1", "5432", "14.0"))
+			WillReturnRows(testServerInfoRows("1234567890"))
 		c.openSQL = func(_ string, _ string) (*sql.DB, error) { return db2, nil }
 
 		// Second attempt: connection succeeds and clears error
@@ -1392,7 +1466,7 @@ func Test_databaseInstanceBlocks(t *testing.T) {
 		`
 		var args Arguments
 		err := syntax.Unmarshal([]byte(cfg), &args)
-		require.ErrorContains(t, err, "resolve to the same server")
+		require.EqualError(t, err, `database_instance blocks "orders" and "orders_replica" resolve to the same server`)
 	})
 
 	t.Run("targets is not a valid attribute of database_instance blocks", func(t *testing.T) {
@@ -1516,8 +1590,7 @@ func multiDatabaseTestMockDB(t *testing.T, systemID string) *sql.DB {
 	mock.ExpectPing()
 	mock.ExpectPing()
 	mock.ExpectQuery(regexp.QuoteMeta(selectServerInfo)).
-		WillReturnRows(sqlmock.NewRows([]string{"system_identifier", "inet_server_addr", "inet_server_port", "version"}).
-			AddRow(systemID, "127.0.0.1", "5432", "14.0"))
+		WillReturnRows(testServerInfoRows(systemID))
 	return db
 }
 
@@ -1778,8 +1851,7 @@ func TestPostgres_ExportedReceiversStableAcrossUpdates(t *testing.T) {
 	for range 2 {
 		mock.ExpectPing()
 		mock.ExpectQuery(regexp.QuoteMeta(selectServerInfo)).
-			WillReturnRows(sqlmock.NewRows([]string{"system_identifier", "inet_server_addr", "inet_server_port", "version"}).
-				AddRow("system-1", "127.0.0.1", "5432", "14.0"))
+			WillReturnRows(testServerInfoRows("system-1"))
 	}
 
 	c, err := new(opts, args, func(_ string, _ string) (*sql.DB, error) { return db, nil })
@@ -1800,9 +1872,10 @@ func TestPostgres_ExportedReceiversStableAcrossUpdates(t *testing.T) {
 // fakeCluster is a cluster.Cluster implementation with controllable
 // readiness and per-key ownership.
 type fakeCluster struct {
-	ready bool
-	owned map[shard.Key]bool
-	err   error
+	ready    bool
+	disabled bool
+	owned    map[shard.Key]bool
+	err      error
 }
 
 func (f *fakeCluster) Lookup(key shard.Key, _ int, _ shard.Op) ([]peer.Peer, error) {
@@ -1816,7 +1889,7 @@ func (f *fakeCluster) Peers() []peer.Peer { return nil }
 
 func (f *fakeCluster) Ready() bool { return f.ready }
 
-func (f *fakeCluster) Enabled() bool { return true }
+func (f *fakeCluster) Enabled() bool { return !f.disabled }
 
 var (
 	clusterKeyDB1 = shard.StringKey("postgresql://127.0.0.1:5432/db1")
@@ -2066,10 +2139,63 @@ func TestPostgres_Clustering_UpdateRecomputesOwnership(t *testing.T) {
 		[]string{instances[0].instanceKey, instances[1].instanceKey})
 }
 
-func TestPostgres_Clustering_LookupErrorFailsOpen(t *testing.T) {
-	// Ownership lookup errors fail open to local ownership, so a broken
-	// cluster degrades to collecting everything rather than nothing.
+func TestPostgres_Clustering_LookupErrorOwnsNothing(t *testing.T) {
+	// A lookup only errors while no peer is eligible to own a key, as on a
+	// node that hasn't joined as a participant yet. Failing open there would
+	// make every node of a freshly started cluster connect to every database.
 	fake := &fakeCluster{ready: true, err: assert.AnError}
+	var gotExports cmp.Exports
+
+	c, err := new(clusteringTestOptions(t, fake, &gotExports), clusteringTestArgs(), func(_ string, _ string) (*sql.DB, error) {
+		t.Error("unexpected database connection while no peer is eligible to own databases")
+		return nil, assert.AnError
+	})
+	require.NoError(t, err)
+
+	assert.Empty(t, c.loadInstances())
+
+	h := c.CurrentHealth()
+	assert.Equal(t, cmp.HealthTypeHealthy, h.Health)
+	assert.Contains(t, h.Message, "no databases are currently owned")
+
+	exported, ok := gotExports.(Exports)
+	require.True(t, ok)
+	assert.Empty(t, exported.Targets)
+	// Every database still exports its logs receiver.
+	assert.Len(t, exported.LogsReceivers, 2)
+}
+
+func TestPostgres_Clustering_ReconcilePicksUpDatabasesAfterLookupError(t *testing.T) {
+	fake := &fakeCluster{ready: true, err: assert.AnError}
+	var gotExports cmp.Exports
+
+	c, err := new(clusteringTestOptions(t, fake, &gotExports), clusteringTestArgs(), func(_ string, dsn string) (*sql.DB, error) {
+		switch {
+		case strings.Contains(dsn, "/db1"):
+			return multiDatabaseTestMockDB(t, "system-a"), nil
+		default:
+			return multiDatabaseTestMockDB(t, "system-b"), nil
+		}
+	})
+	require.NoError(t, err)
+	require.Empty(t, c.loadInstances())
+
+	// The node becomes a participant: lookups succeed and it owns db1.
+	fake.err = nil
+	fake.owned = map[shard.Key]bool{clusterKeyDB1: true, clusterKeyDB2: false}
+	c.reconcileCluster()
+
+	instances := c.loadInstances()
+	require.Len(t, instances, 1)
+	assert.Equal(t, "postgresql://127.0.0.1:5432/db1", instances[0].instanceKey)
+	assert.NotEmpty(t, instances[0].collectors)
+}
+
+func TestPostgres_Clustering_ClusterServiceDisabledOwnsEverything(t *testing.T) {
+	// With the cluster service disabled, the component's clustering block must
+	// be ignored. Lookups error until the node has joined as a participant after
+	// its initial load, and that must not leave every database unowned.
+	fake := &fakeCluster{ready: true, disabled: true, err: assert.AnError}
 	var gotExports cmp.Exports
 
 	c, err := new(clusteringTestOptions(t, fake, &gotExports), clusteringTestArgs(), func(_ string, dsn string) (*sql.DB, error) {
@@ -2160,7 +2286,19 @@ func TestPostgres_Clustering_NonOwnedReceiverDiscards(t *testing.T) {
 }
 
 func Test_resolveExporterArgs(t *testing.T) {
-	t.Run("no block at all defaults to stat_statements only", func(t *testing.T) {
+	t.Run("embedded postgres exporter always sets statstatements limit to 100, regardless of default arguments", func(t *testing.T) {
+		originalDefaultArguments := exporter_postgres.DefaultArguments
+		t.Cleanup(func() {
+			exporter_postgres.DefaultArguments = originalDefaultArguments
+		})
+		exporter_postgres.DefaultArguments.StatStatementFlags = &exporter_postgres.StatStatementFlags{Limit: 500}
+
+		exporterArgs := resolveExporterArgs(nil)
+		require.NotNil(t, exporterArgs.StatStatementFlags)
+		assert.Equal(t, uint(100), exporterArgs.StatStatementFlags.Limit)
+	})
+
+	t.Run("no block at all defaults to defaultEnabledCollectors with default stat_statements limit", func(t *testing.T) {
 		cfg := `
 			data_source_name = "postgresql://user:pass@localhost:5432/db"
 			forward_to = []
@@ -2168,7 +2306,9 @@ func Test_resolveExporterArgs(t *testing.T) {
 		var args Arguments
 		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
 		exporterArgs := resolveExporterArgs(args.PrometheusExporter)
-		assert.Equal(t, []string{"stat_statements"}, exporterArgs.EnabledCollectors)
+		assert.Equal(t, defaultEnabledCollectors, exporterArgs.EnabledCollectors)
+		require.NotNil(t, exporterArgs.StatStatementFlags)
+		assert.Equal(t, uint(100), exporterArgs.StatStatementFlags.Limit)
 	})
 
 	t.Run("block present with sub-block settings but enabled_collectors untouched", func(t *testing.T) {
@@ -2184,7 +2324,7 @@ func Test_resolveExporterArgs(t *testing.T) {
 		var args Arguments
 		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
 		exporterArgs := resolveExporterArgs(args.PrometheusExporter)
-		assert.Equal(t, []string{"stat_statements"}, exporterArgs.EnabledCollectors)
+		assert.Equal(t, defaultEnabledCollectors, exporterArgs.EnabledCollectors)
 		require.NotNil(t, exporterArgs.StatStatementFlags)
 		assert.Equal(t, uint(50), exporterArgs.StatStatementFlags.Limit)
 	})
@@ -2214,7 +2354,7 @@ func Test_resolveExporterArgs(t *testing.T) {
 		var args Arguments
 		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
 		exporterArgs := resolveExporterArgs(args.PrometheusExporter)
-		assert.Equal(t, []string{"stat_statements"}, exporterArgs.EnabledCollectors)
+		assert.Equal(t, defaultEnabledCollectors, exporterArgs.EnabledCollectors)
 	})
 
 	t.Run("disable_default_metrics without enabled_collectors does not error and does not inject", func(t *testing.T) {
@@ -2246,4 +2386,612 @@ func Test_resolveExporterArgs(t *testing.T) {
 		err := syntax.Unmarshal([]byte(cfg), &args)
 		require.ErrorContains(t, err, "enabled_collectors cannot be set when disable_default_metrics is true")
 	})
+
+	t.Run("user exclusions inherit top-level exclusions when nested exclusions are unset, leaving the nested block unchanged", func(t *testing.T) {
+		userBlock := &PrometheusExporterArguments{
+			StatStatementFlags: &exporter_postgres.StatStatementFlags{
+				Limit: 50,
+			},
+		}
+
+		exporterArgs := applyExporterExclusions(
+			resolveExporterArgs(userBlock),
+			[]string{"top_level"},
+			nil,
+			[]string{"top_level_user"},
+			nil,
+			sql.NullString{String: "current_user", Valid: true},
+		)
+
+		assert.Equal(t, []string{
+			"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin",
+			"top_level_user", "current_user",
+		}, exporterArgs.StatStatementFlags.ExcludeUsers)
+		assert.Nil(t, userBlock.AutoDiscovery.DatabaseDenylist)
+		assert.Nil(t, userBlock.StatStatementFlags.ExcludeDatabases)
+		assert.Nil(t, userBlock.StatStatementFlags.ExcludeUsers)
+	})
+
+	t.Run("nested database and user exclusions override custom top-level exclusions while preserving default exclusions", func(t *testing.T) {
+		userBlock := &PrometheusExporterArguments{
+			AutoDiscovery: exporter_postgres.AutoDiscovery{
+				DatabaseDenylist: []string{"autodiscovery_only"},
+			},
+			StatStatementFlags: &exporter_postgres.StatStatementFlags{
+				ExcludeDatabases: []string{"stat_statements_only"},
+				ExcludeUsers:     []string{"stat_statements_user"},
+			},
+		}
+
+		exporterArgs := applyExporterExclusions(
+			resolveExporterArgs(userBlock),
+			[]string{"top_level"},
+			nil,
+			[]string{"top_level_user"},
+			nil,
+			sql.NullString{String: "current_user", Valid: true},
+		)
+
+		assert.Equal(t, []string{
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
+			"autodiscovery_only",
+		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
+		assert.Equal(t, []string{
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
+			"stat_statements_only",
+		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
+		assert.Equal(t, []string{
+			"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin",
+			"stat_statements_user", "current_user",
+		}, exporterArgs.StatStatementFlags.ExcludeUsers)
+		assert.Equal(t, []string{"autodiscovery_only"}, userBlock.AutoDiscovery.DatabaseDenylist)
+		assert.Equal(t, []string{"stat_statements_only"}, userBlock.StatStatementFlags.ExcludeDatabases)
+		assert.Equal(t, []string{"stat_statements_user"}, userBlock.StatStatementFlags.ExcludeUsers)
+	})
+
+	t.Run("explicit empty nested exclusions override custom top-level exclusions while preserving default exclusions", func(t *testing.T) {
+		cfg := `
+			data_source_name = "postgresql://user:pass@localhost:5432/db"
+			forward_to = []
+			prometheus_exporter {
+				autodiscovery {
+					database_denylist = []
+				}
+				stat_statements {
+					exclude_databases = []
+					exclude_users = []
+				}
+			}
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		require.NotNil(t, args.PrometheusExporter)
+		require.NotNil(t, args.PrometheusExporter.AutoDiscovery.DatabaseDenylist)
+		require.NotNil(t, args.PrometheusExporter.StatStatementFlags)
+		require.NotNil(t, args.PrometheusExporter.StatStatementFlags.ExcludeDatabases)
+		require.NotNil(t, args.PrometheusExporter.StatStatementFlags.ExcludeUsers)
+
+		exporterArgs := applyExporterExclusions(
+			resolveExporterArgs(args.PrometheusExporter),
+			[]string{"top_level"},
+			nil,
+			[]string{"top_level_user"},
+			nil,
+			sql.NullString{String: "current_user", Valid: true},
+		)
+
+		assert.Equal(t, []string{
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
+		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
+		assert.Equal(t, []string{
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
+		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
+		assert.Equal(t, []string{
+			"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin",
+			"current_user",
+		}, exporterArgs.StatStatementFlags.ExcludeUsers)
+	})
+
+	t.Run("include_databases sets the autodiscovery allowlist and include_users removes matching default user exclusions", func(t *testing.T) {
+		exporterArgs := applyExporterExclusions(
+			resolveExporterArgs(nil),
+			defaultExcludedDatabases(),
+			[]string{"rdsadmin", "app_db"},
+			defaultExcludedUsers(),
+			[]string{"rdsadmin", "app_user"},
+			sql.NullString{},
+		)
+
+		assert.Equal(t, []string{"rdsadmin", "app_db"}, exporterArgs.AutoDiscovery.DatabaseAllowlist)
+		assert.Equal(t, []string{
+			"azuresu", "cloudsqladmin", "db-o11y",
+		}, exporterArgs.StatStatementFlags.ExcludeUsers)
+	})
+}
+
+func Test_buildExporterCollectorFilters(t *testing.T) {
+	excludedDatabases := []string{"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1"}
+	excludedUsers := []string{"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin", "alloy_monitor"}
+
+	tests := []struct {
+		name             string
+		config           string
+		includeDatabases []string
+		// excludeDatabases is expected in the autodiscovery denylist and in the
+		// stat_statements, stat_database and locks exclusions alike, because
+		// none of the configs set a nested prometheus_exporter exclusion list.
+		excludeDatabases []string
+		includeUsers     []string
+	}{
+		{
+			name:             "defaults exclude the same databases everywhere and include none",
+			excludeDatabases: excludedDatabases,
+		},
+		{
+			name: "top-level database filters reach the autodiscovery denylist and all three collectors",
+			config: `
+				include_databases = ["orders"]
+				exclude_databases = ["legacy"]
+			`,
+			includeDatabases: []string{"orders"},
+			excludeDatabases: append(slices.Clone(excludedDatabases), "legacy"),
+		},
+		{
+			name:             "an included default-excluded database is removed from every exclusion list",
+			config:           `include_databases = ["orders", "rdsadmin"]`,
+			includeDatabases: []string{"orders", "rdsadmin"},
+			excludeDatabases: []string{"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "template0", "template1"},
+		},
+		{
+			name: "a nested autodiscovery allowlist doesn't reach the collector filters",
+			config: `
+				prometheus_exporter {
+					autodiscovery {
+						database_allowlist = ["orders", "rdsadmin"]
+					}
+				}
+			`,
+			excludeDatabases: excludedDatabases,
+		},
+		{
+			name:             "an included current user stays in include_users and in exclude_users",
+			config:           `include_users = ["app_user", "alloy_monitor"]`,
+			excludeDatabases: excludedDatabases,
+			includeUsers:     []string{"app_user", "alloy_monitor"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := `
+				data_source_name = "postgresql://user:pass@localhost:5432/db"
+				forward_to       = []
+			` + tt.config
+			var args Arguments
+			require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+			exporterArgs := applyExporterExclusions(
+				resolveExporterArgs(args.PrometheusExporter),
+				args.ExcludeDatabases,
+				args.IncludeDatabases,
+				args.ExcludeUsers,
+				args.IncludeUsers,
+				sql.NullString{String: "alloy_monitor", Valid: true},
+			)
+
+			assert.Equal(t, tt.excludeDatabases, exporterArgs.AutoDiscovery.DatabaseDenylist)
+			assert.Equal(t, exporterCollectorFilters{
+				statStatements: pg_collector.StatStatementsConfig{
+					Limit:            100,
+					IncludeDatabases: tt.includeDatabases,
+					ExcludeDatabases: tt.excludeDatabases,
+					IncludeUsers:     tt.includeUsers,
+					ExcludeUsers:     excludedUsers,
+				},
+				statDatabase: pg_collector.StatDatabaseConfig{
+					IncludeDatabases: tt.includeDatabases,
+					ExcludeDatabases: tt.excludeDatabases,
+				},
+				locks: pg_collector.LocksConfig{
+					IncludeDatabases: tt.includeDatabases,
+					ExcludeDatabases: tt.excludeDatabases,
+				},
+			}, buildExporterCollectorFilters(args, exporterArgs))
+		})
+	}
+}
+
+func Test_query_details_stat_statements_different_limits_warning(t *testing.T) {
+	t.Run("logs warning when query_details enabled, stat_statements enabled, and limits differ", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for limit warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:        alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			QueryDetailsArguments: QueryDetailsArguments{StatementsLimit: 200},
+			PrometheusExporter:    &PrometheusExporterArguments{StatStatementFlags: &exporter_postgres.StatStatementFlags{Limit: 50}},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.Contains(t, logs.String(), "query_details and prometheus_exporter stat_statements limits differ")
+		assert.Contains(t, logs.String(), "query_details_limit=200")
+		assert.Contains(t, logs.String(), "stat_statements_limit=50")
+	})
+
+	t.Run("does not log warning when query_details is disabled", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for limit warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:     alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			DisableCollectors:  []string{collector.QueryDetailsCollector},
+			PrometheusExporter: &PrometheusExporterArguments{StatStatementFlags: &exporter_postgres.StatStatementFlags{Limit: 50}},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.NotContains(t, logs.String(), "query_details and prometheus_exporter stat_statements limits differ")
+	})
+
+	t.Run("does not log warning when embedded postgres exporter not used", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for limit warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:        alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			Targets:               []discovery.Target{discovery.NewTargetFromMap(map[string]string{"job": "external"})},
+			QueryDetailsArguments: QueryDetailsArguments{StatementsLimit: 200},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.NotContains(t, logs.String(), "query_details and prometheus_exporter stat_statements limits differ")
+	})
+
+	t.Run("does not log warning when stat_statements is disabled", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for limit warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:        alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			QueryDetailsArguments: QueryDetailsArguments{StatementsLimit: 200},
+			PrometheusExporter:    &PrometheusExporterArguments{DisableDefaultMetrics: true, CustomQueriesConfigPath: "/etc/custom-queries.yml"},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.NotContains(t, logs.String(), "query_details and prometheus_exporter stat_statements limits differ")
+	})
+
+	t.Run("does not log warning when enabled_collectors excludes stat_statements", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for limit warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:        alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			QueryDetailsArguments: QueryDetailsArguments{StatementsLimit: 200},
+			PrometheusExporter: &PrometheusExporterArguments{
+				EnabledCollectors:  []string{"wal"},
+				StatStatementFlags: &exporter_postgres.StatStatementFlags{Limit: 50},
+			},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.NotContains(t, logs.String(), "query_details and prometheus_exporter stat_statements limits differ")
+	})
+
+	t.Run("does not log warning when limits match", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for limit warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:        alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			QueryDetailsArguments: QueryDetailsArguments{StatementsLimit: 100},
+			// PrometheusExporter falls to default 100
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.NotContains(t, logs.String(), "query_details and prometheus_exporter stat_statements limits differ")
+	})
+}
+
+func Test_exclusions_exporter_mismatch_warning(t *testing.T) {
+	t.Run("logs warnings when autodiscovery and stat_statements exclusions differ from top-level", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for exclusion warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:        alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			QueryDetailsArguments: QueryDetailsArguments{StatementsLimit: 100},
+			ExcludeDatabases:      []string{"top_level_db"},
+			ExcludeUsers:          []string{"top_level_user"},
+			PrometheusExporter: &PrometheusExporterArguments{
+				AutoDiscovery: exporter_postgres.AutoDiscovery{
+					DatabaseDenylist: []string{"autodiscovery_db"},
+				},
+				StatStatementFlags: &exporter_postgres.StatStatementFlags{
+					Limit:            100,
+					ExcludeDatabases: []string{"stat_statements_db"},
+					ExcludeUsers:     []string{"stat_statements_user"},
+				},
+			},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.Contains(t, logs.String(), "exclude_databases and prometheus_exporter autodiscovery database_denylist differ; prefer setting top-level exclude_databases only")
+		assert.Contains(t, logs.String(), "exclude_databases and prometheus_exporter stat_statements exclude_databases differ; prefer setting top-level exclude_databases only")
+		assert.Contains(t, logs.String(), "exclude_users and prometheus_exporter stat_statements exclude_users differ; prefer setting top-level exclude_users only")
+	})
+
+	t.Run("does not log warning when nested exclusions are unset", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for exclusion warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:        alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			QueryDetailsArguments: QueryDetailsArguments{StatementsLimit: 100},
+			ExcludeDatabases:      []string{"postgres"},
+			ExcludeUsers:          []string{"custom_user"},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.NotContains(t, logs.String(), "differ; prefer setting top-level")
+	})
+
+	t.Run("does not log warning when nested exclusions resolve to the same set in different order", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for exclusion warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:        alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			QueryDetailsArguments: QueryDetailsArguments{StatementsLimit: 100},
+			ExcludeDatabases:      []string{"db_a", "db_b"},
+			ExcludeUsers:          []string{"user_a", "user_b"},
+			PrometheusExporter: &PrometheusExporterArguments{
+				AutoDiscovery: exporter_postgres.AutoDiscovery{
+					DatabaseDenylist: []string{"db_b", "rdsadmin", "db_a"},
+				},
+				StatStatementFlags: &exporter_postgres.StatStatementFlags{
+					Limit:            100,
+					ExcludeDatabases: []string{"db_b", "db_a"},
+					ExcludeUsers:     []string{"user_b", "rdsadmin", "user_a"},
+				},
+			},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.NotContains(t, logs.String(), "differ; prefer setting top-level")
+	})
+
+	t.Run("does not log warning when embedded postgres exporter not used", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for exclusion warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:   alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			Targets:          []discovery.Target{discovery.NewTargetFromMap(map[string]string{"job": "external"})},
+			ExcludeDatabases: []string{"postgres"},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.NotContains(t, logs.String(), "differ; prefer setting top-level")
+	})
+
+	t.Run("does not log stat_statements exclusion warnings when stat_statements is disabled", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for exclusion warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:        alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			QueryDetailsArguments: QueryDetailsArguments{StatementsLimit: 100},
+			PrometheusExporter: &PrometheusExporterArguments{
+				EnabledCollectors: []string{"wal"},
+				StatStatementFlags: &exporter_postgres.StatStatementFlags{
+					ExcludeDatabases: []string{"stat_statements_db"},
+					ExcludeUsers:     []string{"stat_statements_user"},
+				},
+			},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.NotContains(t, logs.String(), "stat_statements exclude_databases differ")
+		assert.NotContains(t, logs.String(), "stat_statements exclude_users differ")
+	})
+
+	t.Run("logs warning when autodiscovery database_allowlist differs from top-level include_databases", func(t *testing.T) {
+		var logs bytes.Buffer
+		c := newTestComponent(t, func(_, _ string) (*sql.DB, error) {
+			return nil, fmt.Errorf("connection skipped for exclusion warning test")
+		})
+		c.opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		defer c.stopPumps()
+		args := Arguments{
+			DataSourceName:        alloytypes.Secret("postgres://user:pass@127.0.0.1:5432/db?sslmode=disable"),
+			QueryDetailsArguments: QueryDetailsArguments{StatementsLimit: 100},
+			IncludeDatabases:      []string{"top_level_db"},
+			PrometheusExporter: &PrometheusExporterArguments{
+				AutoDiscovery: exporter_postgres.AutoDiscovery{
+					DatabaseAllowlist: []string{"autodiscovery_db"},
+				},
+			},
+		}
+
+		require.NoError(t, c.Update(args))
+
+		assert.Contains(t, logs.String(), "include_databases and prometheus_exporter autodiscovery database_allowlist differ; prefer setting top-level include_databases only")
+	})
+}
+
+func TestValidate_IncludeAndExcludeDatabasesAndUsers(t *testing.T) {
+	t.Run("rejects overlapping include_databases and exclude_databases", func(t *testing.T) {
+		cfg := `
+			data_source_name  = "postgresql://user:pass@localhost:5432/db"
+			forward_to        = []
+			include_databases = ["app_db", "shared_db"]
+			exclude_databases = ["other_db", "shared_db"]
+		`
+		var args Arguments
+		err := syntax.Unmarshal([]byte(cfg), &args)
+		require.EqualError(t, err, `include_databases and exclude_databases cannot both contain "shared_db"`)
+	})
+
+	t.Run("rejects overlapping include_users and exclude_users", func(t *testing.T) {
+		cfg := `
+			data_source_name = "postgresql://user:pass@localhost:5432/db"
+			forward_to       = []
+			include_users    = ["app_user", "shared_user"]
+			exclude_users    = ["other_user", "shared_user"]
+		`
+		var args Arguments
+		err := syntax.Unmarshal([]byte(cfg), &args)
+		require.EqualError(t, err, `include_users and exclude_users cannot both contain "shared_user"`)
+	})
+
+	t.Run("accepts include_databases overlapping default exclude_databases when not explicitly excluded", func(t *testing.T) {
+		cfg := `
+			data_source_name  = "postgresql://user:pass@localhost:5432/db"
+			forward_to        = []
+			include_databases = ["app_db", "rdsadmin"]
+			exclude_databases = ["legacy_only"]
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		require.Equal(t, []string{"app_db", "rdsadmin"}, args.IncludeDatabases)
+	})
+
+	t.Run("rejects include_databases overlapping always-excluded databases", func(t *testing.T) {
+		cfg := `
+			data_source_name  = "postgresql://user:pass@localhost:5432/db"
+			forward_to        = []
+			include_databases = ["app_db", "azure_maintenance"]
+			exclude_databases = ["legacy_only"]
+		`
+		var args Arguments
+		err := syntax.Unmarshal([]byte(cfg), &args)
+		require.EqualError(t, err, `include_databases and exclude_databases cannot both contain "azure_maintenance"`)
+	})
+
+	t.Run("accepts include_users overlapping default exclude_users when not explicitly excluded", func(t *testing.T) {
+		cfg := `
+			data_source_name = "postgresql://user:pass@localhost:5432/db"
+			forward_to       = []
+			include_users    = ["app_user", "rdsadmin"]
+			exclude_users    = ["legacy_only"]
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		require.Equal(t, []string{"app_user", "rdsadmin"}, args.IncludeUsers)
+	})
+
+	t.Run("accepts disjoint include and exclude lists", func(t *testing.T) {
+		cfg := `
+			data_source_name  = "postgresql://user:pass@localhost:5432/db"
+			forward_to        = []
+			include_databases = ["app_db"]
+			exclude_databases = ["legacy_db"]
+			include_users     = ["app_user"]
+			exclude_users     = ["legacy_user"]
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		require.Equal(t, []string{"app_db"}, args.IncludeDatabases)
+		require.Equal(t, []string{"app_user"}, args.IncludeUsers)
+	})
+
+	t.Run("accepts include lists overlapping nested stat_statements exclude lists", func(t *testing.T) {
+		cfg := `
+			data_source_name  = "postgresql://user:pass@localhost:5432/db"
+			forward_to        = []
+			include_databases = ["app_db", "shared_db"]
+			include_users     = ["app_user", "shared_user"]
+			prometheus_exporter {
+				stat_statements {
+					exclude_databases = ["shared_db"]
+					exclude_users     = ["shared_user"]
+				}
+			}
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		require.Equal(t, []string{"app_db", "shared_db"}, args.IncludeDatabases)
+		require.Equal(t, []string{"app_user", "shared_user"}, args.IncludeUsers)
+	})
+}
+
+func TestValidate_DSNParseErrorOmitsCredentials(t *testing.T) {
+	tests := []struct {
+		name    string
+		dsn     string
+		secrets []string
+	}{
+		{
+			// The URL parser reads ":s3" as an invalid port, which it quotes
+			// together with the whole DSN.
+			name:    "unescaped slash in the password",
+			dsn:     "postgres://app:s3/cr3t@db.example.com/orders",
+			secrets: []string{"s3/cr3t", ":s3", "cr3t"},
+		},
+		{
+			name:    "encoded space in the password",
+			dsn:     "postgres://app:s3%20cr3t@db.example.com/orders",
+			secrets: []string{"s3 cr3t", "s3%20cr3t", "cr3t"},
+		},
+	}
+
+	for _, tc := range tests {
+		forms := map[string]Arguments{
+			"data_source_name":        {DataSourceName: alloytypes.Secret(tc.dsn)},
+			"database_instance block": {Databases: []DatabaseArguments{{Name: "orders", DataSourceName: alloytypes.Secret(tc.dsn)}}},
+		}
+		for form, args := range forms {
+			t.Run(tc.name+"/"+form, func(t *testing.T) {
+				err := args.Validate()
+				require.ErrorContains(t, err, "cannot parse DSN")
+				require.NotContains(t, err.Error(), tc.dsn)
+				for _, secret := range tc.secrets {
+					require.NotContains(t, err.Error(), secret)
+				}
+			})
+		}
+	}
 }

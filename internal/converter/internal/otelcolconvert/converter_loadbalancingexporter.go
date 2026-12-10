@@ -41,7 +41,7 @@ func (loadbalancingExporterConverter) ConvertAndAppend(state *State, id componen
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		case extension.ExtensionHandler:
 			queue := cfg.(*loadbalancingexporter.Config).QueueSettings.GetOrInsertDefault()
-			ext := state.LookupExtension(*queue.StorageID)
+			ext := state.LookupExtension(queue.StorageID.Get().ComponentID())
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		}
 		return common.GetAlloyTypesOverrideHook()(val)
@@ -65,12 +65,13 @@ func toLoadbalancingExporter(cfg *loadbalancingexporter.Config) *loadbalancing.A
 		routingKey = cfg.RoutingKey
 	}
 	return &loadbalancing.Arguments{
-		Protocol:   toProtocol(cfg.Protocol),
-		Resolver:   toResolver(cfg.Resolver),
-		RoutingKey: routingKey,
-		Timeout:    cfg.TimeoutSettings.Timeout,
-		Queue:      toQueueArguments(cfg.QueueSettings),
-		Retry:      toRetryArguments(cfg.BackOffConfig),
+		Protocol:          toProtocol(cfg.Protocol),
+		Resolver:          toResolver(cfg.Resolver),
+		RoutingKey:        routingKey,
+		RoutingAttributes: cfg.RoutingAttributes,
+		Timeout:           cfg.TimeoutSettings.Timeout,
+		Queue:             toQueueArguments(cfg.QueueSettings),
+		Retry:             toRetryArguments(cfg.BackOffConfig),
 
 		DebugMetrics: common.DefaultValue[loadbalancing.Arguments]().DebugMetrics,
 	}

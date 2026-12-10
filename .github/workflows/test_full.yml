@@ -15,7 +15,7 @@ jobs:
     name: Test (Full)
     runs-on: ubuntu-latest-8-cores
     container:
-      image: grafana/alloy-build-image:v0.1.36@sha256:415f7914a39d836d88e63e2da5807afa8d2f6db4540cf362c04a9dfa151ee23d
+      image: grafana/alloy-build-image:v0.1.39@sha256:f1169d4f72898768a3481ccb2413c6bf41929acb909a8c9f9e780ca2e5c1bf02
       volumes:
         - /var/run/docker.sock
     steps:

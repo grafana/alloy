@@ -34,7 +34,10 @@ func TestPrometheusOperator(t *testing.T) {
 		t.Parallel()
 		// Check that Mimir received metrics from the ServiceMonitor target.
 		// All metrics are prefixed with test_servicemonitors_ via relabeling.
-		mimir.QueryMetrics(t, "servicemonitor", []string{
+		// The ServiceMonitor references scrape_class "test-class" by name, whose
+		// relabel rule sets scrape_class on the target, so the series must carry
+		// that label.
+		mimir.AssertMetricNamesWithLabels(t, "servicemonitor", []string{
 			"test_servicemonitors_golang_counter",
 			"test_servicemonitors_golang_gauge",
 			"test_servicemonitors_golang_histogram_bucket",
@@ -45,8 +48,8 @@ func TestPrometheusOperator(t *testing.T) {
 			"test_servicemonitors_golang_mixed_histogram_bucket",
 			"test_servicemonitors_golang_mixed_histogram_count",
 			"test_servicemonitors_golang_mixed_histogram_sum",
-		})
-		mimir.QueryMetadata(t, map[string]deps.ExpectedMetadata{
+		}, map[string]string{"scrape_class": "test-class"})
+		mimir.AssertMetadata(t, map[string]deps.MetricMetadata{
 			"test_servicemonitors_golang_counter":          {Type: "counter", Help: "The counter description string"},
 			"test_servicemonitors_golang_gauge":            {Type: "gauge", Help: "The gauge description string"},
 			"test_servicemonitors_golang_histogram":        {Type: "histogram", Help: "The histogram description string"},
@@ -59,7 +62,7 @@ func TestPrometheusOperator(t *testing.T) {
 		t.Parallel()
 		// Check that Mimir received metrics from the PodMonitor target.
 		// All metrics are prefixed with test_podmonitors_ via relabeling.
-		mimir.QueryMetrics(t, "podmonitor", []string{
+		mimir.AssertMetricNames(t, "podmonitor", []string{
 			"test_podmonitors_golang_counter",
 			"test_podmonitors_golang_gauge",
 			"test_podmonitors_golang_histogram_bucket",
@@ -71,7 +74,7 @@ func TestPrometheusOperator(t *testing.T) {
 			"test_podmonitors_golang_mixed_histogram_count",
 			"test_podmonitors_golang_mixed_histogram_sum",
 		})
-		mimir.QueryMetadata(t, map[string]deps.ExpectedMetadata{
+		mimir.AssertMetadata(t, map[string]deps.MetricMetadata{
 			"test_podmonitors_golang_counter":          {Type: "counter", Help: "The counter description string"},
 			"test_podmonitors_golang_gauge":            {Type: "gauge", Help: "The gauge description string"},
 			"test_podmonitors_golang_histogram":        {Type: "histogram", Help: "The histogram description string"},
@@ -84,11 +87,11 @@ func TestPrometheusOperator(t *testing.T) {
 		t.Parallel()
 		// Check that Mimir received metrics from the Probe target.
 		// All metrics are prefixed with test_probes_ via relabeling.
-		mimir.QueryMetrics(t, "probe", []string{
+		mimir.AssertMetricNames(t, "probe", []string{
 			"test_probes_probe_success",
 			"test_probes_probe_duration_seconds",
 		})
-		mimir.QueryMetadata(t, map[string]deps.ExpectedMetadata{
+		mimir.AssertMetadata(t, map[string]deps.MetricMetadata{
 			"test_probes_probe_success":          {Type: "gauge", Help: "Displays whether or not the probe was a success"},
 			"test_probes_probe_duration_seconds": {Type: "gauge", Help: "Returns how long the probe took to complete in seconds"},
 		})
@@ -98,11 +101,11 @@ func TestPrometheusOperator(t *testing.T) {
 		t.Parallel()
 		// Check that Mimir received metrics from the ScrapeConfig target.
 		// All metrics are prefixed with test_scrapeconfigs_ via relabeling.
-		mimir.QueryMetrics(t, "scrapeconfig", []string{
+		mimir.AssertMetricNames(t, "scrapeconfig", []string{
 			"test_scrapeconfigs_golang_counter",
 			"test_scrapeconfigs_golang_gauge",
 		})
-		mimir.QueryMetadata(t, map[string]deps.ExpectedMetadata{
+		mimir.AssertMetadata(t, map[string]deps.MetricMetadata{
 			"test_scrapeconfigs_golang_counter": {Type: "counter", Help: "The counter description string"},
 			"test_scrapeconfigs_golang_gauge":   {Type: "gauge", Help: "The gauge description string"},
 		})

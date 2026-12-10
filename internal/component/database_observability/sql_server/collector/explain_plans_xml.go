@@ -36,11 +36,55 @@ type xmlBatch struct {
 
 type xmlStatements struct {
 	StmtSimple []xmlStmtSimple `xml:"StmtSimple"`
+	StmtCond   []xmlStmtCond   `xml:"StmtCond"`
+	StmtCursor []xmlStmtCursor `xml:"StmtCursor"`
+	// Other collects statement types not modeled above (e.g. StmtReceive), so
+	// the parse error can name the unsupported type.
+	Other []xmlUnknownElement `xml:",any"`
+}
+
+type xmlUnknownElement struct {
+	XMLName xml.Name
 }
 
 type xmlStmtSimple struct {
 	QueryPlan xmlQueryPlan `xml:"QueryPlan"`
 }
+
+type xmlStmtCond struct {
+	Condition xmlCondition `xml:"Condition"`
+}
+
+type xmlCondition struct {
+	QueryPlan xmlQueryPlan `xml:"QueryPlan"`
+}
+
+// xmlStmtCursor models a DECLARE CURSOR statement, whose plan is split across
+// cursor operations: PopulateQuery runs the cursor's query and inserts the
+// result into a tempdb worktable, and FetchQuery reads rows back from that
+// worktable (or, for dynamic cursors, straight from the base tables).
+type xmlStmtCursor struct {
+	CursorPlan xmlCursorPlan `xml:"CursorPlan"`
+}
+
+type xmlCursorPlan struct {
+	CursorName string               `xml:"CursorName,attr"`
+	Operations []xmlCursorOperation `xml:"Operation"`
+}
+
+type xmlCursorOperation struct {
+	OperationType string       `xml:"OperationType,attr"`
+	QueryPlan     xmlQueryPlan `xml:"QueryPlan"`
+}
+
+const (
+	cursorOperationPopulate = "PopulateQuery"
+	cursorOperationFetch    = "FetchQuery"
+	// cursorWorktableIndex is the index of the tempdb worktable backing a
+	// cursor. Showplan identifies the worktable only by this index: its
+	// <Object> carries no Table attribute.
+	cursorWorktableIndex = "CWT_PrimaryKey"
+)
 
 type xmlQueryPlan struct {
 	RelOp *xmlRelOp `xml:"RelOp"`
@@ -65,15 +109,30 @@ type xmlRelOp struct {
 	Merge           *xmlOpChildren `xml:"Merge"`
 	StreamAggregate *xmlOpChildren `xml:"StreamAggregate"`
 	Sort            *xmlSort       `xml:"Sort"`
+	TopSort         *xmlSort       `xml:"TopSort"`
 	ComputeScalar   *xmlOpChildren `xml:"ComputeScalar"`
 	Filter          *xmlFilter     `xml:"Filter"`
 	Top             *xmlOpChildren `xml:"Top"`
 	Concat          *xmlOpChildren `xml:"Concat"`
 	Parallelism     *xmlOpChildren `xml:"Parallelism"`
+	Spool           *xmlOpChildren `xml:"Spool"`
 	TableSpool      *xmlOpChildren `xml:"TableSpool"`
 	IndexSpool      *xmlOpChildren `xml:"IndexSpool"`
 	Update          *xmlUpdate     `xml:"Update"`
 	Assert          *xmlOpChildren `xml:"Assert"`
+
+	// Unmatched collects every child element not claimed by a field above:
+	// non-operator metadata (OutputList, RunTimeInformation, etc.) as well as
+	// wrapper elements for operators this package does not model (Bitmap,
+	// Segment, Sequence, Split, ...). Only nested RelOps are read from it, so
+	// the subtree beneath an unmodeled operator is preserved.
+	Unmatched []xmlUnmatched `xml:",any"`
+}
+
+// xmlUnmatched is a catch-all for an element with an unknown name; only its
+// direct RelOp children are retained.
+type xmlUnmatched struct {
+	RelOp []xmlRelOp `xml:"RelOp"`
 }
 
 // xmlOpChildren is reused by wrapper elements whose only content we care
@@ -152,7 +211,7 @@ type xmlWarnings struct {
 	SpillToTempDb           *struct{} `xml:"SpillToTempDb"`
 }
 
-// newExplainPlanOutputFromShowPlanXML parses a single StmtSimple's showplan
+// newExplainPlanOutputFromShowPlanXML parses a single statement's showplan
 // XML (as captured by sys.query_store_plan.query_plan) into the shared
 // ExplainPlanNode model. It does not execute or re-plan anything - this is
 // the plan SQL Server already compiled and cached in Query Store.
@@ -162,17 +221,94 @@ func newExplainPlanOutputFromShowPlanXML(showPlanXML []byte) (*database_observab
 		return nil, fmt.Errorf("failed to parse showplan xml: %w", err)
 	}
 
-	if len(plan.BatchSequence.Batch) == 0 || len(plan.BatchSequence.Batch[0].Statements.StmtSimple) == 0 {
+	if len(plan.BatchSequence.Batch) == 0 {
 		return nil, fmt.Errorf("showplan xml has no statements")
 	}
 
-	rootRelOp := plan.BatchSequence.Batch[0].Statements.StmtSimple[0].QueryPlan.RelOp
+	stmts := plan.BatchSequence.Batch[0].Statements
+	var rootRelOp *xmlRelOp
+	switch {
+	case len(stmts.StmtSimple) > 0:
+		rootRelOp = stmts.StmtSimple[0].QueryPlan.RelOp
+	case len(stmts.StmtCond) > 0:
+		rootRelOp = stmts.StmtCond[0].Condition.QueryPlan.RelOp
+	case len(stmts.StmtCursor) > 0:
+		return cursorToExplainPlanNode(stmts.StmtCursor[0])
+	case len(stmts.Other) > 0:
+		return nil, fmt.Errorf("unsupported showplan statement type %q", stmts.Other[0].XMLName.Local)
+	default:
+		return nil, fmt.Errorf("showplan xml has no statements")
+	}
 	if rootRelOp == nil {
 		return nil, fmt.Errorf("showplan xml has no root RelOp")
 	}
 
 	node := relOpToExplainPlanNode(*rootRelOp)
 	return &node, nil
+}
+
+// cursorToExplainPlanNode joins a cursor's populate and fetch plans into one
+// tree that follows the data: the populate plan, which does the base-table
+// work, becomes a child of the fetch-plan operator reading the worktable it
+// fills. RefreshQuery operations are ignored.
+func cursorToExplainPlanNode(stmt xmlStmtCursor) (*database_observability.ExplainPlanNode, error) {
+	var populate, fetch *database_observability.ExplainPlanNode
+	for _, operation := range stmt.CursorPlan.Operations {
+		if operation.QueryPlan.RelOp == nil {
+			continue
+		}
+		switch {
+		case operation.OperationType == cursorOperationPopulate && populate == nil:
+			node := relOpToExplainPlanNode(*operation.QueryPlan.RelOp)
+			populate = &node
+		case operation.OperationType == cursorOperationFetch && fetch == nil:
+			node := relOpToExplainPlanNode(*operation.QueryPlan.RelOp)
+			fetch = &node
+		}
+	}
+
+	worktable := "cursor worktable"
+	if stmt.CursorPlan.CursorName != "" {
+		worktable = fmt.Sprintf("%s (cursor worktable)", stmt.CursorPlan.CursorName)
+	}
+
+	switch {
+	case populate == nil && fetch == nil:
+		return nil, fmt.Errorf("showplan xml cursor has no operation plans")
+	case populate == nil:
+		labelCursorWorktable(fetch, worktable)
+		return fetch, nil
+	case fetch == nil:
+		labelCursorWorktable(populate, worktable)
+		return populate, nil
+	}
+
+	labelCursorWorktable(populate, worktable)
+	reader := labelCursorWorktable(fetch, worktable)
+	if reader == nil {
+		// Without a worktable read there is nothing to attach the populate
+		// plan to; it alone carries the cursor's base-table work.
+		return populate, nil
+	}
+	reader.Children = append(reader.Children, *populate)
+	return fetch, nil
+}
+
+// labelCursorWorktable sets TableName to name on every node in the tree that
+// writes or reads the cursor worktable, and returns the first one found (in
+// pre-order), or nil if there is none.
+func labelCursorWorktable(node *database_observability.ExplainPlanNode, name string) *database_observability.ExplainPlanNode {
+	var first *database_observability.ExplainPlanNode
+	if node.Details.TableName == nil && node.Details.KeyUsed != nil && *node.Details.KeyUsed == cursorWorktableIndex {
+		node.Details.TableName = &name
+		first = node
+	}
+	for i := range node.Children {
+		if found := labelCursorWorktable(&node.Children[i], name); first == nil {
+			first = found
+		}
+	}
+	return first
 }
 
 func relOpToExplainPlanNode(op xmlRelOp) database_observability.ExplainPlanNode {
@@ -218,15 +354,11 @@ func relOpToExplainPlanNode(op xmlRelOp) database_observability.ExplainPlanNode 
 		node.Operation = database_observability.ExplainPlanOutputOperationGroupingOperation
 		node.Children, childSubtreeCost = childrenOf(op.StreamAggregate.RelOp)
 	case op.Sort != nil:
-		if strings.EqualFold(op.LogicalOp, "Distinct Sort") {
-			node.Operation = database_observability.ExplainPlanOutputOperationDuplicatesRemoval
-		} else {
-			node.Operation = database_observability.ExplainPlanOutputOperationOrderingOperation
-		}
-		if op.Sort.OrderBy != nil {
-			node.Details.SortKeys = orderByColumns(op.Sort.OrderBy)
-		}
+		populateSortDetails(&node, op, op.Sort)
 		node.Children, childSubtreeCost = childrenOf(op.Sort.RelOp)
+	case op.TopSort != nil:
+		populateSortDetails(&node, op, op.TopSort)
+		node.Children, childSubtreeCost = childrenOf(op.TopSort.RelOp)
 	case op.ComputeScalar != nil:
 		node.Operation = database_observability.ExplainPlanOutputOperationComputeScalar
 		node.Children, childSubtreeCost = childrenOf(op.ComputeScalar.RelOp)
@@ -245,6 +377,9 @@ func relOpToExplainPlanNode(op xmlRelOp) database_observability.ExplainPlanNode 
 	case op.Parallelism != nil:
 		node.Operation = database_observability.ExplainPlanOutputOperationParallelism
 		node.Children, childSubtreeCost = childrenOf(op.Parallelism.RelOp)
+	case op.Spool != nil:
+		node.Operation = database_observability.ExplainPlanOutputOperationSpool
+		node.Children, childSubtreeCost = childrenOf(op.Spool.RelOp)
 	case op.TableSpool != nil:
 		node.Operation = database_observability.ExplainPlanOutputOperationSpool
 		node.Children, childSubtreeCost = childrenOf(op.TableSpool.RelOp)
@@ -260,6 +395,11 @@ func relOpToExplainPlanNode(op xmlRelOp) database_observability.ExplainPlanNode 
 	default:
 		node.Operation = database_observability.ExplainPlanOutputOperationUnknown
 		node.Details.UnrecognizedOperator = &op.PhysicalOp
+		var nested []xmlRelOp
+		for _, other := range op.Unmatched {
+			nested = append(nested, other.RelOp...)
+		}
+		node.Children, childSubtreeCost = childrenOf(nested)
 	}
 
 	if subtreeCost != nil {
@@ -269,6 +409,20 @@ func relOpToExplainPlanNode(op xmlRelOp) database_observability.ExplainPlanNode 
 	}
 
 	return node
+}
+
+// populateSortDetails fills in a node for both the <Sort> wrapper and the
+// <TopSort> wrapper SQL Server uses for "TopN Sort"; the two share the same
+// OrderBy structure. LogicalOp distinguishes a Distinct Sort from a plain one.
+func populateSortDetails(node *database_observability.ExplainPlanNode, op xmlRelOp, sort *xmlSort) {
+	if strings.EqualFold(op.LogicalOp, "Distinct Sort") {
+		node.Operation = database_observability.ExplainPlanOutputOperationDuplicatesRemoval
+	} else {
+		node.Operation = database_observability.ExplainPlanOutputOperationOrderingOperation
+	}
+	if sort.OrderBy != nil {
+		node.Details.SortKeys = orderByColumns(sort.OrderBy)
+	}
 }
 
 // populateHashDetails disambiguates SQL Server's "Hash Match" operator, which

@@ -71,6 +71,7 @@ func TestArguments_UnmarshalAlloy(t *testing.T) {
 				ProtocolVersion: "2.0.0",
 				ClientID:        "otel-collector",
 				ConnIdleTimeout: 9 * time.Minute,
+				DialTimeout:     10 * time.Second,
 				Metadata: configkafka.MetadataConfig{
 					Full:            true,
 					RefreshInterval: 10 * time.Minute,
@@ -88,9 +89,10 @@ func TestArguments_UnmarshalAlloy(t *testing.T) {
 				CompressionParams: configcompression.CompressionParams{
 					Level: 0,
 				},
-				FlushMaxMessages:       10000,
-				AllowAutoTopicCreation: true,
-				Linger:                 10 * time.Millisecond,
+				FlushMaxMessages:             10000,
+				MaxInflightRequestsPerBroker: 1,
+				AllowAutoTopicCreation:       true,
+				Linger:                       10 * time.Millisecond,
 			},
 		}
 	}
@@ -343,6 +345,7 @@ func TestArguments_UnmarshalAlloy(t *testing.T) {
 					ProtocolVersion: "2.0.0",
 					ClientID:        "my-client",
 					ConnIdleTimeout: 9 * time.Minute,
+					DialTimeout:     10 * time.Second,
 					Metadata: configkafka.MetadataConfig{
 						Full:            false,
 						RefreshInterval: 14 * time.Second,
@@ -367,9 +370,10 @@ func TestArguments_UnmarshalAlloy(t *testing.T) {
 					CompressionParams: configcompression.CompressionParams{
 						Level: 9,
 					},
-					FlushMaxMessages:       101,
-					AllowAutoTopicCreation: true,
-					Linger:                 10 * time.Millisecond,
+					FlushMaxMessages:             101,
+					MaxInflightRequestsPerBroker: 1,
+					AllowAutoTopicCreation:       true,
+					Linger:                       10 * time.Millisecond,
 				},
 				IncludeMetadataKeys:                  []string(nil),
 				TopicFromAttribute:                   "my-attr",
