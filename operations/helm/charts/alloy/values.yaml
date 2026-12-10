@@ -258,7 +258,7 @@ configReloader:
   # -- Enables automatically reloading when the Alloy config changes.
   enabled: true
   image:
-    # -- Config reloader image registry (defaults to docker.io)
+    # -- Config reloader image registry.
     registry: "quay.io"
     # -- Repository to get config reloader image from.
     repository: prometheus-operator/prometheus-config-reloader
@@ -324,8 +324,8 @@ controller:
   # -- Configures the DNS config for the pod. https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config
   dnsConfig: {}
 
-  # -- Termination grace period in seconds for the Grafana Alloy pods.
-  # The default value used by Kubernetes if unspecifed is 30 seconds.
+  # -- (int) Termination grace period in seconds for the Grafana Alloy pods.
+  # The default value used by Kubernetes if unspecified is 30 seconds.
   terminationGracePeriodSeconds: null
 
   # -- The maximum number of revisions that will be maintained in the Controllers's revision history. The history consists of all revisions not represented by a currently applied reversion.
@@ -356,10 +356,10 @@ controller:
   podDisruptionBudget:
     # -- Whether to create a PodDisruptionBudget for the controller.
     enabled: false
-    # -- Minimum number of pods that must be available during a disruption.
+    # -- (int/string) Minimum number of pods that must be available during a disruption.
     # Note: Only one of minAvailable or maxUnavailable should be set.
     minAvailable: null
-    # -- Maximum number of pods that can be unavailable during a disruption.
+    # -- (int/string) Maximum number of pods that can be unavailable during a disruption.
     # Note: Only one of minAvailable or maxUnavailable should be set.
     maxUnavailable: null
 
@@ -370,35 +370,35 @@ controller:
     # -- Creates a HorizontalPodAutoscaler for controller type deployment.
     # Deprecated: Please use controller.autoscaling.horizontal instead
     enabled: false
-    # -- The lower limit for the number of replicas to which the autoscaler can scale down.
+    # -- The lower limit for the number of replicas to which the autoscaler can scale down. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
     minReplicas: 1
-    # -- The upper limit for the number of replicas to which the autoscaler can scale up.
+    # -- The upper limit for the number of replicas to which the autoscaler can scale up. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
     maxReplicas: 5
-    # -- Average CPU utilization across all relevant pods, a percentage of the requested value of the resource for the pods. Setting `targetCPUUtilizationPercentage` to 0 will disable CPU scaling.
+    # -- Average CPU utilization across all relevant pods, a percentage of the requested value of the resource for the pods. Setting `targetCPUUtilizationPercentage` to 0 will disable CPU scaling. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
     targetCPUUtilizationPercentage: 0
-    # -- Average Memory utilization across all relevant pods, a percentage of the requested value of the resource for the pods. Setting `targetMemoryUtilizationPercentage` to 0 will disable Memory scaling.
+    # -- Average Memory utilization across all relevant pods, a percentage of the requested value of the resource for the pods. Setting `targetMemoryUtilizationPercentage` to 0 will disable Memory scaling. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
     targetMemoryUtilizationPercentage: 80
 
     scaleDown:
-      # -- List of policies to determine the scale-down behavior.
+      # -- List of policies to determine the scale-down behavior. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       policies: []
         # - type: Pods
         #   value: 4
         #   periodSeconds: 60
-      # -- Determines which of the provided scaling-down policies to apply if multiple are specified.
+      # -- Determines which of the provided scaling-down policies to apply if multiple are specified. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       selectPolicy: Max
-      # -- The duration that the autoscaling mechanism should look back on to make decisions about scaling down.
+      # -- The duration that the autoscaling mechanism should look back on to make decisions about scaling down. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       stabilizationWindowSeconds: 300
 
     scaleUp:
-      # -- List of policies to determine the scale-up behavior.
+      # -- List of policies to determine the scale-up behavior. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       policies: []
         # - type: Pods
         #   value: 4
         #   periodSeconds: 60
-      # -- Determines which of the provided scaling-up policies to apply if multiple are specified.
+      # -- Determines which of the provided scaling-up policies to apply if multiple are specified. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       selectPolicy: Max
-      # -- The duration that the autoscaling mechanism should look back on to make decisions about scaling up.
+      # -- The duration that the autoscaling mechanism should look back on to make decisions about scaling up. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       stabilizationWindowSeconds: 0
 
     # -- Configures the Horizontal Pod Autoscaler for the controller.
