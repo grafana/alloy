@@ -527,6 +527,8 @@ networkPolicy:
 service:
   # -- Creates a Service for the controller's pods.
   enabled: true
+  # -- Application protocol hint for the http-metrics Service port. Leave empty to omit it.
+  appProtocol: ""
   # -- Service type
   type: ClusterIP
   # -- NodePort port. Only takes effect when `service.type: NodePort`
