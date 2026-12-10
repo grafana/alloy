@@ -167,8 +167,7 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 		return err
 	}
 
-	// seen deduplicates query hashes because a hash can map to multiple
-	// query_text_id rows.
+	// seen collects every (database, query_hash) returned this cycle, including throttled ones. One hash can map to multiple query_text_id rows.
 	seen := map[queryMetricsKey]struct{}{}
 
 	err = withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
