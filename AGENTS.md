@@ -133,6 +133,14 @@ with relevant playbooks from the list below:
 - [Create exporter components](docs/developer/writing-exporter-components.md)
 - [Key dependency updates](skills/key-deps-update/SKILL.md)
 
+## GitHub Actions security
+
+When introducing or modifying GitHub Actions workflows, follow these requirements. New or modified workflows must also pass zizmor, which runs in CI; justify any `# zizmor: ignore[...]` with an inline comment.
+
+1. **Secrets and credentials:** For GitHub App tokens, use GATB (`grafana/shared-workflows/actions/create-github-app-token`). For all other secrets, fetch them from Vault via `get-vault-secrets`. Never hardcode secrets or store them in GitHub Secrets.
+2. **PR / fork workflow safety:** `pull_request` workflows must be read-only (checkout, lint, test, etc). OIDC requests fail in forked repositories.
+3. **Separate test and publish jobs:** Jobs that build or test PR code must not have write access to the repo, GitHub Packages, or container registries. Keep image pushes, releases, and other publishing in dedicated workflows with elevated permissions.
+
 ## Useful commands
 
 ### Show all Makefile targets and descriptions
