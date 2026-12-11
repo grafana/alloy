@@ -16,14 +16,9 @@ const (
 	// uncompressed line would not fit in MaxExplainPlanLogLineBytes.
 	ExplainPlanOutputGzipField = "explain_plan_output_gz"
 
-	// ExplainPlanReasonTooLarge is the processing result reason used when a
-	// plan is too large to emit even after compression.
-	ExplainPlanReasonTooLarge = "plan exceeds maximum log line size"
-
-	// MaxExplainPlanLogLineBytes is the size budget for one explain plan log
-	// line. Grafana Cloud Loki rejects entries over 262144 bytes, and the
-	// rejection drops the whole batch entry, so this leaves headroom for the
-	// level prefix and for tenants with a lower limit.
+	// MaxExplainPlanLogLineBytes is the size above which a plan is gzipped.
+	// Grafana Cloud Loki rejects entries over 262144 bytes, so this leaves
+	// headroom for the level prefix and for tenants with a lower limit.
 	MaxExplainPlanLogLineBytes = 200 * 1024
 )
 
@@ -34,18 +29,15 @@ const (
 //
 // The plan is written as a base64 explain_plan_output field when the line
 // fits in MaxExplainPlanLogLineBytes. Otherwise it is gzipped and written as
-// an explain_plan_output_gz field instead, never both. If the compressed line
-// still does not fit, the plan itself is dropped and a skipped result with
-// ExplainPlanReasonTooLarge is written, so the entry is accepted by Loki
-// rather than rejected and lost.
+// an explain_plan_output_gz field instead, never both. A plan that is still
+// too large once compressed is emitted anyway and left for Loki to reject.
 func BuildExplainPlanLogLine(fields string, output *ExplainPlanOutput) (string, error) {
 	planJSON, err := json.Marshal(output)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal explain plan output: %w", err)
 	}
 
-	line := explainPlanLogLine(fields, ExplainPlanOutputField, planJSON)
-	if len(line) <= MaxExplainPlanLogLineBytes {
+	if line := explainPlanLogLine(fields, ExplainPlanOutputField, planJSON); len(line) <= MaxExplainPlanLogLineBytes {
 		return line, nil
 	}
 
@@ -53,21 +45,7 @@ func BuildExplainPlanLogLine(fields string, output *ExplainPlanOutput) (string, 
 	if err != nil {
 		return "", fmt.Errorf("failed to compress explain plan output: %w", err)
 	}
-	line = explainPlanLogLine(fields, ExplainPlanOutputGzipField, compressed)
-	if len(line) <= MaxExplainPlanLogLineBytes {
-		return line, nil
-	}
-
-	stub := &ExplainPlanOutput{
-		Metadata: output.Metadata,
-	}
-	stub.Metadata.ProcessingResult = ExplainProcessingResultSkipped
-	stub.Metadata.ProcessingResultReason = ExplainPlanReasonTooLarge
-	stubJSON, err := json.Marshal(stub)
-	if err != nil {
-		return "", fmt.Errorf("failed to marshal explain plan output: %w", err)
-	}
-	return explainPlanLogLine(fields, ExplainPlanOutputField, stubJSON), nil
+	return explainPlanLogLine(fields, ExplainPlanOutputGzipField, compressed), nil
 }
 
 func explainPlanLogLine(fields, field string, payload []byte) string {

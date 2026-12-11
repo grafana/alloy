@@ -88,29 +88,4 @@ func TestBuildExplainPlanLogLine(t *testing.T) {
 		require.NoError(t, err)
 		require.JSONEq(t, string(plainJSON), string(decompressed))
 	})
-
-	t.Run("plan too big even compressed is replaced by a skipped result that keeps the metadata", func(t *testing.T) {
-		// Distinct random-looking conditions do not compress well.
-		output := explainPlanOutputWithChildren(1)
-		for i := 0; i < 20000; i++ {
-			c := fmt.Sprintf("%x%x%x", i*2654435761, i*40503, i*i*97)
-			output.Plan.Children = append(output.Plan.Children, ExplainPlanNode{
-				Operation: ExplainPlanOutputOperationTableScan,
-				Details:   ExplainPlanNodeDetails{Condition: &c},
-			})
-		}
-
-		line, err := BuildExplainPlanLogLine(testPayloadFields, output)
-		require.NoError(t, err)
-
-		require.LessOrEqual(t, len(line), MaxExplainPlanLogLineBytes)
-		require.NotContains(t, line, ExplainPlanOutputGzipField)
-		value, ok := fieldValue(t, line, ExplainPlanOutputField)
-		require.True(t, ok)
-		got := decodePlain(t, value)
-		require.Equal(t, ExplainProcessingResultSkipped, got.Metadata.ProcessingResult)
-		require.Equal(t, ExplainPlanReasonTooLarge, got.Metadata.ProcessingResultReason)
-		require.Equal(t, "d", got.Metadata.QueryIdentifier)
-		require.Empty(t, got.Plan.Children)
-	})
 }
