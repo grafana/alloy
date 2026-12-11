@@ -10,7 +10,7 @@ import (
 	"github.com/prometheus/prometheus/storage"
 
 	"github.com/grafana/alloy/internal/component/discovery"
-	"github.com/grafana/alloy/internal/component/prometheus/remotewrite"
+	"github.com/grafana/alloy/internal/component/prometheus/remote_write"
 	"github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/converter/internal/common"
 	"github.com/grafana/alloy/internal/converter/internal/prometheusconvert/build"
@@ -71,7 +71,7 @@ func AppendAll(f *builder.File, promConfig *prom_config.Config) diag.Diagnostics
 // Exports from other components are correctly referenced to build the Alloy
 // pipeline. Additional options can be provided overriding the job name, extra
 // scrape targets, and predefined remote write exports.
-func AppendAllNested(f *builder.File, promConfig *prom_config.Config, jobNameToCompLabelsFunc func(string) string, extraScrapeTargets []discovery.Target, remoteWriteExports *remotewrite.Exports) diag.Diagnostics {
+func AppendAllNested(f *builder.File, promConfig *prom_config.Config, jobNameToCompLabelsFunc func(string) string, extraScrapeTargets []discovery.Target, remoteWriteExports *remote_write.Exports) diag.Diagnostics {
 	pb := build.NewPrometheusBlocks()
 
 	if remoteWriteExports == nil {

@@ -1,16 +1,16 @@
-package metricstarttime_test
+package metric_start_time_test
 
 import (
 	"testing"
 	"time"
 
-	"github.com/grafana/alloy/internal/component/otelcol/processor/metricstarttime"
+	"github.com/grafana/alloy/internal/component/otelcol/processor/metric_start_time"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/metricstarttimeprocessor"
 	"github.com/stretchr/testify/require"
 )
 
 func TestDefaultArguments(t *testing.T) {
-	var args metricstarttime.Arguments
+	var args metric_start_time.Arguments
 	args.SetToDefault()
 
 	cfg, err := args.Convert()

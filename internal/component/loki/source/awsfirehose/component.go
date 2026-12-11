@@ -1,4 +1,4 @@
-package aws_firehose
+package awsfirehose
 
 import (
 	"context"

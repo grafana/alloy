@@ -1,4 +1,4 @@
-package memorylimiter_test
+package memory_limiter_test
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 
 	"github.com/grafana/alloy/internal/component/otelcol"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/fakeconsumer"
-	"github.com/grafana/alloy/internal/component/otelcol/processor/memorylimiter"
+	"github.com/grafana/alloy/internal/component/otelcol/processor/memory_limiter"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
@@ -36,7 +36,7 @@ func Test(t *testing.T) {
 			// no-op: will be overridden by test code.
 		}
 	`
-	var args memorylimiter.Arguments
+	var args memory_limiter.Arguments
 	require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
 
 	// Override our arguments so traces get forwarded to traceCh.
@@ -121,7 +121,7 @@ func createTestTraces() ptrace.Traces {
 }
 
 func TestDefaultArguments(t *testing.T) {
-	var args memorylimiter.Arguments
+	var args memory_limiter.Arguments
 	args.SetToDefault()
 
 	cfg, err := args.Convert()
@@ -191,7 +191,7 @@ func TestGCIntervalArguments(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var args memorylimiter.Arguments
+			var args memory_limiter.Arguments
 			err := syntax.Unmarshal([]byte(tc.cfg), &args)
 			if tc.expectedErr != "" {
 				require.ErrorContains(t, err, tc.expectedErr)
@@ -219,7 +219,7 @@ func TestCheckIntervalRejected(t *testing.T) {
 		output {}
 	`
 
-	var args memorylimiter.Arguments
+	var args memory_limiter.Arguments
 	require.ErrorContains(t, syntax.Unmarshal([]byte(cfg), &args),
 		"'check_interval' must be greater than zero")
 }
@@ -259,7 +259,7 @@ func TestMiBRounding(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var args memorylimiter.Arguments
+			var args memory_limiter.Arguments
 			err := syntax.Unmarshal([]byte(tc.cfg), &args)
 			if tc.expectedErr != "" {
 				require.ErrorContains(t, err, tc.expectedErr)

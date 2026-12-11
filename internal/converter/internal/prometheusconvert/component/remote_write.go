@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/grafana/alloy/internal/component/prometheus/remotewrite"
+	"github.com/grafana/alloy/internal/component/prometheus/remote_write"
 	"github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/converter/internal/common"
 	"github.com/grafana/alloy/internal/converter/internal/prometheusconvert/build"
@@ -16,7 +16,7 @@ import (
 	"github.com/prometheus/sigv4"
 )
 
-func AppendPrometheusRemoteWrite(pb *build.PrometheusBlocks, globalConfig prom_config.GlobalConfig, remoteWriteConfigs []*prom_config.RemoteWriteConfig, label string) *remotewrite.Exports {
+func AppendPrometheusRemoteWrite(pb *build.PrometheusBlocks, globalConfig prom_config.GlobalConfig, remoteWriteConfigs []*prom_config.RemoteWriteConfig, label string) *remote_write.Exports {
 	remoteWriteArgs := toRemotewriteArguments(globalConfig, remoteWriteConfigs)
 
 	remoteWriteLabel := label
@@ -37,7 +37,7 @@ func AppendPrometheusRemoteWrite(pb *build.PrometheusBlocks, globalConfig prom_c
 		pb.PrometheusRemoteWriteBlocks = append(pb.PrometheusRemoteWriteBlocks, build.NewPrometheusBlock(block, name, remoteWriteLabel, summary, detail))
 	}
 
-	return &remotewrite.Exports{
+	return &remote_write.Exports{
 		Receiver: common.ConvertAppendable{Expr: "prometheus.remote_write." + remoteWriteLabel + ".receiver"},
 	}
 }
@@ -49,24 +49,24 @@ func ValidateRemoteWriteConfig(remoteWriteConfig *prom_config.RemoteWriteConfig)
 	return diags
 }
 
-func toRemotewriteArguments(globalConfig prom_config.GlobalConfig, remoteWriteConfigs []*prom_config.RemoteWriteConfig) *remotewrite.Arguments {
+func toRemotewriteArguments(globalConfig prom_config.GlobalConfig, remoteWriteConfigs []*prom_config.RemoteWriteConfig) *remote_write.Arguments {
 	externalLabels := globalConfig.ExternalLabels.Map()
 	if len(externalLabels) == 0 {
 		externalLabels = nil
 	}
 
-	return &remotewrite.Arguments{
+	return &remote_write.Arguments{
 		ExternalLabels: externalLabels,
 		Endpoints:      getEndpointOptions(remoteWriteConfigs),
-		WALOptions:     remotewrite.DefaultWALOptions,
+		WALOptions:     remote_write.DefaultWALOptions,
 	}
 }
 
-func getEndpointOptions(remoteWriteConfigs []*prom_config.RemoteWriteConfig) []*remotewrite.EndpointOptions {
-	endpoints := make([]*remotewrite.EndpointOptions, 0)
+func getEndpointOptions(remoteWriteConfigs []*prom_config.RemoteWriteConfig) []*remote_write.EndpointOptions {
+	endpoints := make([]*remote_write.EndpointOptions, 0)
 
 	for _, remoteWriteConfig := range remoteWriteConfigs {
-		endpoint := &remotewrite.EndpointOptions{
+		endpoint := &remote_write.EndpointOptions{
 			Name:                 remoteWriteConfig.Name,
 			URL:                  remoteWriteConfig.URL.String(),
 			RemoteTimeout:        time.Duration(remoteWriteConfig.RemoteTimeout),
@@ -90,8 +90,8 @@ func getEndpointOptions(remoteWriteConfigs []*prom_config.RemoteWriteConfig) []*
 	return endpoints
 }
 
-func toQueueOptions(queueConfig *prom_config.QueueConfig) *remotewrite.QueueOptions {
-	return &remotewrite.QueueOptions{
+func toQueueOptions(queueConfig *prom_config.QueueConfig) *remote_write.QueueOptions {
+	return &remote_write.QueueOptions{
 		Capacity:          queueConfig.Capacity,
 		MaxShards:         queueConfig.MaxShards,
 		MinShards:         queueConfig.MinShards,
@@ -104,8 +104,8 @@ func toQueueOptions(queueConfig *prom_config.QueueConfig) *remotewrite.QueueOpti
 	}
 }
 
-func toMetadataOptions(metadataConfig *prom_config.MetadataConfig) *remotewrite.MetadataOptions {
-	return &remotewrite.MetadataOptions{
+func toMetadataOptions(metadataConfig *prom_config.MetadataConfig) *remote_write.MetadataOptions {
+	return &remote_write.MetadataOptions{
 		Send:              metadataConfig.Send,
 		SendInterval:      time.Duration(metadataConfig.SendInterval),
 		MaxSamplesPerSend: metadataConfig.MaxSamplesPerSend,
@@ -113,12 +113,12 @@ func toMetadataOptions(metadataConfig *prom_config.MetadataConfig) *remotewrite.
 }
 
 // toSigV4 converts a Prometheus SigV4 config to an Alloy SigV4 config.
-func toSigV4(sigv4Config *sigv4.SigV4Config) *remotewrite.SigV4Config {
+func toSigV4(sigv4Config *sigv4.SigV4Config) *remote_write.SigV4Config {
 	if sigv4Config == nil {
 		return nil
 	}
 
-	return &remotewrite.SigV4Config{
+	return &remote_write.SigV4Config{
 		Region:             sigv4Config.Region,
 		AccessKey:          sigv4Config.AccessKey,
 		SecretKey:          alloytypes.Secret(sigv4Config.SecretKey),
@@ -133,36 +133,36 @@ func toSigV4(sigv4Config *sigv4.SigV4Config) *remotewrite.SigV4Config {
 }
 
 // toGoogleIAM converts a Prometheus Google IAM config to an Alloy Google IAM config.
-func toGoogleIAM(googleIAMConfig *googleiam.Config) *remotewrite.GoogleIAMConfig {
+func toGoogleIAM(googleIAMConfig *googleiam.Config) *remote_write.GoogleIAMConfig {
 	if googleIAMConfig == nil {
 		return nil
 	}
 
-	return &remotewrite.GoogleIAMConfig{
+	return &remote_write.GoogleIAMConfig{
 		CredentialsFile: googleIAMConfig.CredentialsFile,
 	}
 }
 
 // toAzureAD converts a Prometheus AzureAD config to an Alloy AzureAD config.
-func toAzureAD(azureADConfig *azuread.AzureADConfig) *remotewrite.AzureADConfig {
+func toAzureAD(azureADConfig *azuread.AzureADConfig) *remote_write.AzureADConfig {
 	if azureADConfig == nil {
 		return nil
 	}
 
-	res := &remotewrite.AzureADConfig{
+	res := &remote_write.AzureADConfig{
 		Cloud: azureADConfig.Cloud,
 	}
 
 	res.Scope = azureADConfig.Scope
 
 	if azureADConfig.ManagedIdentity != nil {
-		res.ManagedIdentity = &remotewrite.ManagedIdentityConfig{
+		res.ManagedIdentity = &remote_write.ManagedIdentityConfig{
 			ClientID: azureADConfig.ManagedIdentity.ClientID,
 		}
 	}
 
 	if azureADConfig.WorkloadIdentity != nil {
-		res.WorkloadIdentity = &remotewrite.WorkloadIdentityConfig{
+		res.WorkloadIdentity = &remote_write.WorkloadIdentityConfig{
 			ClientID:      azureADConfig.WorkloadIdentity.ClientID,
 			TenantID:      azureADConfig.WorkloadIdentity.TenantID,
 			TokenFilePath: azureADConfig.WorkloadIdentity.TokenFilePath,
@@ -170,7 +170,7 @@ func toAzureAD(azureADConfig *azuread.AzureADConfig) *remotewrite.AzureADConfig 
 	}
 
 	if azureADConfig.OAuth != nil {
-		res.OAuth = &remotewrite.OAuthConfig{
+		res.OAuth = &remote_write.OAuthConfig{
 			ClientID:     azureADConfig.OAuth.ClientID,
 			ClientSecret: alloytypes.Secret(azureADConfig.OAuth.ClientSecret),
 			TenantID:     azureADConfig.OAuth.TenantID,
@@ -178,7 +178,7 @@ func toAzureAD(azureADConfig *azuread.AzureADConfig) *remotewrite.AzureADConfig 
 	}
 
 	if azureADConfig.SDK != nil {
-		res.SDK = &remotewrite.SDKConfig{
+		res.SDK = &remote_write.SDKConfig{
 			TenantID: azureADConfig.SDK.TenantID,
 		}
 	}

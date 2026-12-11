@@ -1,4 +1,4 @@
-package remotewrite
+package remote_write
 
 import (
 	"context"

@@ -1,5 +1,5 @@
 // Package metricstarttime provides an otelcol.processor.metricstarttime component.
-package metricstarttime
+package metric_start_time
 
 import (
 	"fmt"
