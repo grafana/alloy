@@ -113,7 +113,7 @@ var (
 func New(opts component.Options, f otelexporter.Factory, args Arguments, supportedSignals TypeSignalFunc) (*Exporter, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
-	consumer := lazyconsumer.NewPaused(ctx, opts.ID)
+	consumer := lazyconsumer.NewPaused(ctx, opts.ID, opts.Logger)
 
 	// Create a lazy collector where metrics from the upstream component will be
 	// forwarded.
@@ -167,7 +167,6 @@ func (e *Exporter) Update(args component.Arguments) error {
 	)
 
 	reg := prometheus.NewRegistry()
-	e.collector.Set(reg)
 
 	promExporter, err := sdkprometheus.New(sdkprometheus.WithRegisterer(reg), sdkprometheus.WithoutTargetInfo())
 	if err != nil {
@@ -240,12 +239,19 @@ func (e *Exporter) Update(args component.Arguments) error {
 		}
 	}
 
-	updateConsumersFunc := func() {
+	onStarted := func() {
+		// Publish the new metrics together with the switch, so the components that are
+		// still running keep their metrics visible until they are replaced.
+		e.collector.Set(reg)
 		e.consumer.SetConsumers(tracesExporter, metricsExporter, logsExporter)
+	}
+	// Reject data until a later update starts.
+	onFailed := func(err error) {
+		e.consumer.SetStartError(err)
 	}
 
 	// Schedule the components to run once our component is running.
-	e.sched.Schedule(e.ctx, updateConsumersFunc, host, components...)
+	e.sched.Schedule(e.ctx, onStarted, onFailed, host, components...)
 	return nil
 }
 

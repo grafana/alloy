@@ -251,7 +251,7 @@ type reloadTestEnvironment struct {
 func newReloadTestEnvironment(t *testing.T) *reloadTestEnvironment {
 	env := &reloadTestEnvironment{}
 
-	env.downstream = lazyconsumer.NewPaused(componenttest.TestContext(t), "downstream")
+	env.downstream = lazyconsumer.NewPaused(componenttest.TestContext(t), "downstream", util.TestAlloyLogger(t).Slog())
 	env.downstream.SetConsumers(&fakeconsumer.Consumer{
 		ConsumeTracesFunc: func(context.Context, ptrace.Traces) error {
 			env.delivered.Inc()

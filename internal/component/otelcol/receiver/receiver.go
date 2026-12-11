@@ -226,7 +226,7 @@ func (r *Receiver) Update(args component.Arguments) error {
 	}
 
 	// Schedule the components to run once our component is running.
-	r.sched.Schedule(r.ctx, func() {}, host, components...)
+	r.sched.Schedule(r.ctx, func() {}, func(error) {}, host, components...)
 	return nil
 }
 
