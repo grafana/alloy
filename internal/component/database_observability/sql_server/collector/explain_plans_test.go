@@ -1,11 +1,13 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +23,7 @@ import (
 )
 
 // decodedExplainPlanPayload extracts and base64-decodes the explain_plan_output
-// field's raw JSON from a log line, so tests can assert on absent keys
-// (json.Marshal's omitempty) rather than just zero-valued struct fields.
+// field's raw JSON from a log line.
 func decodedExplainPlanPayload(t *testing.T, line string) string {
 	t.Helper()
 	_, rest, ok := strings.Cut(line, `explain_plan_output="`)
@@ -46,7 +47,7 @@ func mockExplainPlanRows(rows ...[]driver.Value) *sqlmock.Rows {
 func expectExplainPlans(t *testing.T, mock sqlmock.Sqlmock, hashes []string, rows ...[]driver.Value) {
 	t.Helper()
 
-	query, args, err := buildExplainPlansStatement(hashes)
+	query, args, err := buildExplainPlansStatement(hashes, false)
 	require.NoError(t, err)
 
 	mockSelectQueryStoreState(mock, "READ_WRITE")
@@ -164,17 +165,51 @@ func TestExplainPlans_EmitsOnFirstSighting(t *testing.T) {
 
 	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 20*time.Millisecond)
 	entries := lokiClient.Received()
-	require.Equal(t, model.LabelSet{"op": OP_EXPLAIN_PLAN_OUTPUT}, entries[0].Labels)
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_EXPLAIN_PLAN_OUTPUT}, entries[0].Labels)
 	require.Contains(t, entries[0].Line, `database="books_store"`)
 	require.Contains(t, entries[0].Line, `query_hash="0011223344556677"`)
 
-	// Engine identity is carried as a Loki label (added by addLokiLabels at
-	// the component level, not exercised by this collector-level test) - the
-	// metadata payload itself must not carry databaseEngine/databaseVersion
-	// at all now that they're omitempty and sql_server no longer sets them.
 	payload := decodedExplainPlanPayload(t, entries[0].Line)
-	require.NotContains(t, payload, "databaseEngine")
-	require.NotContains(t, payload, "databaseVersion")
+	require.Contains(t, payload, `"processingResult":"success"`)
+	require.Contains(t, payload, `"operation":"Table Scan"`)
+}
+
+func TestExplainPlans_ReadsPlanCacheOnReadOnlyReplica(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	const uncachedHash = "aabbccddeeff0011"
+	hashes := []string{testHash, uncachedHash}
+	c := newExplainPlansForTest(t, db, lokiClient, trackerFor(hashes...))
+
+	query, args, err := buildPlanCacheExplainPlansStatement(hashes, false)
+	require.NoError(t, err)
+	mockSelectQueryStoreStateWithReason(mock, "READ_ONLY", queryStoreReadonlyReasonSecondary)
+	mock.ExpectQuery(query).
+		WithArgs(namedArgs(args)...).
+		RowsWillBeClosed().
+		WillReturnRows(mockExplainPlanRows([]driver.Value{queryHashBytes, simplePlanXML}))
+
+	require.NoError(t, c.collect(context.Background()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+	payloads := map[string]string{}
+	for _, entry := range lokiClient.Received() {
+		for _, hash := range []string{testHash, uncachedHash} {
+			if strings.Contains(entry.Line, `query_hash="`+hash+`"`) {
+				payloads[hash] = decodedExplainPlanPayload(t, entry.Line)
+			}
+		}
+	}
+	require.Contains(t, payloads[testHash], `"processingResult":"success"`)
+	require.Contains(t, payloads[uncachedHash], `"processingResultReason":"no cached plan for this query in the plan cache"`)
 }
 
 func TestExplainPlans_SkipsTrackedHashWithNoPlanYet(t *testing.T) {
@@ -196,7 +231,8 @@ func TestExplainPlans_SkipsTrackedHashWithNoPlanYet(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 
 	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 20*time.Millisecond)
-	require.Contains(t, lokiClient.Received()[0].Line, `explain_plan_output=`)
+	payload := decodedExplainPlanPayload(t, lokiClient.Received()[0].Line)
+	require.Contains(t, payload, `"processingResult":"skipped"`)
 }
 
 func TestExplainPlans_EmissionGate(t *testing.T) {
@@ -262,6 +298,26 @@ func TestExplainPlans_EmissionGate(t *testing.T) {
 	require.Len(t, lokiClient.Received(), 3)
 }
 
+// TestRedactNativeShowPlanXML verifies that literal predicate values embedded in
+// ScalarString attributes (e.g. "[dbo].[Orders].[Total]&gt;(100)") are redacted
+// in place for the native-plan debug log line while preserving everything else
+// in the raw XML.
+func TestRedactNativeShowPlanXML(t *testing.T) {
+	planXML := loadShowPlanFixture(t, "compute_scalar_with_filter")
+	require.Contains(t, string(planXML), `ScalarString="[dbo].[Orders].[Total]&gt;(100)"`,
+		"fixture must still carry the literal this test guards against leaking")
+
+	redacted := redactNativeShowPlanXML(planXML)
+	require.NotContains(t, string(redacted), "100")
+	require.Contains(t, string(redacted), `ScalarString="[dbo].[Orders].[Total]&gt;(?)"`)
+
+	// Structure and non-literal attributes outside the redacted attribute
+	// values must survive untouched - this is a surgical edit, not a
+	// remarshal.
+	require.Contains(t, string(redacted), `PhysicalOp="Table Scan"`)
+	require.Contains(t, string(redacted), `Table="[Orders]"`)
+}
+
 func TestExplainPlans_PrunesStaleKeys(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -289,4 +345,55 @@ func TestExplainPlans_PrunesStaleKeys(t *testing.T) {
 	require.NotContains(t, c.lastEmittedAt, key)
 	require.NotContains(t, c.lastEmittedHash, key)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestExplainPlans_ThrottlesParseErrorLogsToEmitInterval(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	var logBuf bytes.Buffer
+	c, err := NewExplainPlans(ExplainPlansArguments{
+		DB:              db,
+		CollectInterval: time.Minute,
+		Tracker:         trackerFor(testHash),
+		EntryHandler:    lokiClient,
+		Logger:          slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelError})),
+	})
+	require.NoError(t, err)
+
+	base := time.Now()
+	c.now = func() time.Time { return base }
+
+	noStatementsXML := `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><BatchSequence><Batch><Statements></Statements></Batch></BatchSequence></ShowPlanXML>`
+	poll := func() {
+		t.Helper()
+		expectExplainPlans(t, mock, []string{testHash}, []driver.Value{queryHashBytes, noStatementsXML})
+		require.NoError(t, c.collect(context.Background()))
+	}
+
+	// First cycle: emits skip entry and logs error once.
+	poll()
+	require.Equal(t, 1, strings.Count(logBuf.String(), `msg="failed to parse showplan xml"`))
+
+	// Subsequent cycles within EmitInterval: neither re-logs nor re-emits.
+	c.now = func() time.Time { return base.Add(time.Minute) }
+	poll()
+	c.now = func() time.Time { return base.Add(2 * time.Minute) }
+	poll()
+	require.Equal(t, 1, strings.Count(logBuf.String(), `msg="failed to parse showplan xml"`))
+
+	// Once EmitInterval has elapsed: logs and emits again.
+	c.now = func() time.Time { return base.Add(database_observability.EmitInterval + time.Minute) }
+	poll()
+	require.Equal(t, 2, strings.Count(logBuf.String(), `msg="failed to parse showplan xml"`))
+
+	require.NoError(t, mock.ExpectationsWereMet())
+	lokiClient.Stop()
+	require.Len(t, lokiClient.Received(), 2)
 }

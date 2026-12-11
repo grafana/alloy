@@ -293,10 +293,11 @@ var (
 )
 
 var curves = map[string]TLSCurve{
-	"CurveP256": (TLSCurve)(tls.CurveP256),
-	"CurveP384": (TLSCurve)(tls.CurveP384),
-	"CurveP521": (TLSCurve)(tls.CurveP521),
-	"X25519":    (TLSCurve)(tls.X25519),
+	"CurveP256":      (TLSCurve)(tls.CurveP256),
+	"CurveP384":      (TLSCurve)(tls.CurveP384),
+	"CurveP521":      (TLSCurve)(tls.CurveP521),
+	"X25519":         (TLSCurve)(tls.X25519),
+	"X25519MLKEM768": (TLSCurve)(tls.X25519MLKEM768),
 }
 
 // UnmarshalText unmarshals the name of a curve to its ID.

@@ -42,7 +42,7 @@ func (faroExporterConverter) ConvertAndAppend(state *State, id componentstatus.I
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		case extension.ExtensionHandler:
 			queue := cfg.(*faroexporter.Config).QueueConfig.GetOrInsertDefault()
-			ext := state.LookupExtension(*queue.StorageID)
+			ext := state.LookupExtension(queue.StorageID.Get().ComponentID())
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		}
 		return common.GetAlloyTypesOverrideHook()(val)
@@ -70,6 +70,7 @@ func toFaroExporter(cfg *faroexporter.Config) *faro.Arguments {
 }
 
 func toFaroHTTPClientArguments(cfg confighttp.ClientConfig) faro.HTTPClientArguments {
+	keepalive := effectiveClientKeepalive(cfg)
 	var a *auth.Handler
 	if cfg.Auth.HasValue() {
 		a = &auth.Handler{}
@@ -85,11 +86,11 @@ func toFaroHTTPClientArguments(cfg confighttp.ClientConfig) faro.HTTPClientArgum
 
 		Timeout:              cfg.Timeout,
 		Headers:              toHeadersMap(cfg.Headers),
-		MaxIdleConns:         cfg.MaxIdleConns,
-		MaxIdleConnsPerHost:  cfg.MaxIdleConnsPerHost,
+		MaxIdleConns:         keepalive.MaxIdleConns,
+		MaxIdleConnsPerHost:  keepalive.MaxIdleConnsPerHost,
 		MaxConnsPerHost:      cfg.MaxConnsPerHost,
-		IdleConnTimeout:      cfg.IdleConnTimeout,
-		DisableKeepAlives:    cfg.DisableKeepAlives,
+		IdleConnTimeout:      keepalive.IdleConnTimeout,
+		DisableKeepAlives:    keepalive.Disabled,
 		HTTP2PingTimeout:     cfg.HTTP2PingTimeout,
 		HTTP2ReadIdleTimeout: cfg.HTTP2ReadIdleTimeout,
 		ForceAttemptHTTP2:    cfg.ForceAttemptHTTP2,

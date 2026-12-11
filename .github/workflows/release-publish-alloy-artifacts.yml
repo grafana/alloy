@@ -40,6 +40,7 @@ jobs:
           echo "Dry run enabled for $REF_NAME. The following would run:"
           echo "  - Publish Linux container images"
           echo "  - Publish Windows container image"
+          echo "  - Build macOS binaries on a native macOS runner"
           echo "  - Build and sign Windows executables and installer"
           echo "  - Upload release artifacts to GitHub"
           echo "  - Submit WinGet manifest"
@@ -65,6 +66,24 @@ jobs:
     with:
       img-name: alloy-boringcrypto
 
+  publish_linux_distroless_container:
+    needs: validate
+    uses: ./.github/workflows/publish-alloy-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      img-name: alloy-distroless
+
+  publish_linux_boringcrypto_distroless_container:
+    needs: validate
+    uses: ./.github/workflows/publish-alloy-linux.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      img-name: alloy-boringcrypto-distroless
+
   publish_windows_container:
     needs: validate
     uses: ./.github/workflows/publish-alloy-windows.yml
@@ -75,9 +94,11 @@ jobs:
       img-name: alloy
       ref: ${{ github.ref_name }}
 
-  build_alloy:
-    name: Build Alloy
-    container: grafana/alloy-build-image:v0.1.35@sha256:9fa2a341b53503ce42cf9900c401d689a68ea67cdec6a20f53d72e3665fb8dc6
+  # The UI is built once and shared by build_alloy and build_alloy_darwin, so
+  # every release binary embeds the same UI assets.
+  build_ui:
+    name: Build Alloy UI
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
     runs-on:
       labels: github-hosted-ubuntu-x64-large
     needs:
@@ -95,10 +116,44 @@ jobs:
           # This is to fix Git not liking owner of the checkout directory
           chown -R $(id -u):$(id -g) $PWD
 
-    - name: Build
-      # Build the UI once up front, avoiding a race with the concurrent make that follows
+    - name: Build UI
+      run: make generate-ui
+
+    - name: Publish UI assets
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: ui-dist
+        path: ./internal/web/ui/dist
+        if-no-files-found: error
+
+  build_alloy:
+    name: Build Alloy
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
+    runs-on:
+      labels: github-hosted-ubuntu-x64-large
+    needs:
+    - build_ui
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        ref: ${{ env.RELEASE_TAG }}
+        persist-credentials: false
+
+    - name: Set ownership
+      # https://github.com/actions/runner/issues/2033#issuecomment-1204205989
       run: |
-        make generate-ui
+          # This is to fix Git not liking owner of the checkout directory
+          chown -R $(id -u):$(id -g) $PWD
+
+    - name: Download UI assets
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: ui-dist
+        path: ./internal/web/ui/dist
+
+    - name: Build
+      run: |
         RELEASE_BUILD=1 SKIP_CODE_GENERATION=1 SKIP_UI_BUILD=1 make -j4 dist
       env:
         VERSION: ${{ env.RELEASE_TAG }}
@@ -117,6 +172,50 @@ jobs:
         path: |
           ./dist/alloy-windows-amd64.exe
           ./dist.temp/alloy-service-windows-amd64.exe
+        if-no-files-found: error
+
+  # macOS binaries are built natively instead of being cross-compiled in the
+  # build image. See https://github.com/grafana/alloy/issues/7852.
+  build_alloy_darwin:
+    name: Build Alloy for macOS
+    runs-on: macos-26-xlarge
+    needs:
+    - build_ui
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        ref: ${{ env.RELEASE_TAG }}
+        persist-credentials: false
+
+    # Caches are disabled for release builds to avoid cache poisoning.
+    - name: Setup tools
+      uses: jdx/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+      with:
+        version: v2026.5.18
+        sha256: 998428f820e22301bab9273cba8b4e59d05a40f77a9a8411d75b2de85fbb0335
+        install_args: go
+        cache: false
+
+    - name: Download UI assets
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: ui-dist
+        path: ./internal/web/ui/dist
+
+    - name: Build
+      run: |
+        RELEASE_BUILD=1 SKIP_CODE_GENERATION=1 SKIP_UI_BUILD=1 make alloy-darwin
+      env:
+        VERSION: ${{ env.RELEASE_TAG }}
+
+    - name: Publish macOS binaries
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: dist-darwin
+        path: |
+          ./dist/alloy-darwin-amd64
+          ./dist/alloy-darwin-arm64
         if-no-files-found: error
 
   sign_alloy_windows:
@@ -153,7 +252,7 @@ jobs:
 
   build_alloy_windows_installer:
     name: Build Alloy Windows installer with signed executables
-    container: grafana/alloy-build-image:v0.1.35@sha256:9fa2a341b53503ce42cf9900c401d689a68ea67cdec6a20f53d72e3665fb8dc6
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
     runs-on:
       labels: github-hosted-ubuntu-x64-large
     needs:
@@ -223,13 +322,54 @@ jobs:
         azure-tenant-id: ${{ fromJSON(steps.get-signing-secrets.outputs.secrets).tenant-id }}
         signed-artifact-name: 'windows-installer-signed'
 
+  export_sbom:
+    name: Export SBOM
+    runs-on: ubuntu-latest
+    needs:
+    - validate
+    permissions:
+      id-token: write # to authenticate to Vault
+      contents: read
+    steps:
+    # Socket scans the manifests on disk, so check out the exact tag being released.
+    - name: Checkout release tag 🛎️
+      uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        ref: ${{ env.RELEASE_TAG }}
+        persist-credentials: false
+
+    - name: Get Socket API token from Vault
+      id: vault-secrets
+      uses: grafana/shared-workflows/actions/get-vault-secrets@2f1ddaf3ce1aa677356243d0dd584be33cfa35e3 # get-vault-secrets/v2.1.0
+      with:
+        common_secrets: |
+          SOCKET_API_TOKEN=socket:SOCKET_API_KEY
+
+    - name: Export SPDX SBOM from Socket
+      id: export-sbom
+      uses: grafana/shared-workflows/actions/socket-export-sbom@73f73d35ceadf46221741d45faefec0c5a990e6b # socket-export-sbom/v1.0.0
+      with:
+        socket_api_token: ${{ fromJSON(steps.vault-secrets.outputs.secrets).SOCKET_API_TOKEN }}
+        socket_org: grafana
+        branch: ${{ env.RELEASE_TAG }}
+        output_file: alloy-${{ env.RELEASE_TAG }}.spdx.json
+
+    - name: Publish SBOM artifact
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: sbom
+        path: ${{ steps.export-sbom.outputs.path }}
+        if-no-files-found: error
+
   upload_release_artifacts:
     name: Upload release artifacts
-    container: grafana/alloy-build-image:v0.1.35@sha256:9fa2a341b53503ce42cf9900c401d689a68ea67cdec6a20f53d72e3665fb8dc6
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
     runs-on:
       labels: github-hosted-ubuntu-x64-large
     needs:
+    - build_alloy_darwin
     - sign_alloy_windows_installer
+    - export_sbom
     permissions:
       id-token: write
     steps:
@@ -258,6 +398,18 @@ jobs:
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       with:
         name: dist
+        path: dist
+
+    - name: Download macOS binaries
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: dist-darwin
+        path: dist
+
+    - name: Download SBOM
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: sbom
         path: dist
 
     # Overwrite the original Windows Alloy executable with the signed version

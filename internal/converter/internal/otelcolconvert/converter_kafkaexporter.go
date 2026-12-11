@@ -36,7 +36,7 @@ func (kafkaExporterConverter) ConvertAndAppend(state *State, id componentstatus.
 		switch val.(type) {
 		case extension.ExtensionHandler:
 			queue := cfg.(*kafkaexporter.Config).QueueBatchConfig.GetOrInsertDefault()
-			ext := state.LookupExtension(*queue.StorageID)
+			ext := state.LookupExtension(queue.StorageID.Get().ComponentID())
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		}
 		return common.GetAlloyTypesOverrideHook()(val)
@@ -62,18 +62,20 @@ func toKafkaExporter(cfg *kafkaexporter.Config) *kafka.Arguments {
 	}
 
 	return &kafka.Arguments{
-		Brokers:                              cfg.ClientConfig.Brokers,
-		ProtocolVersion:                      cfg.ClientConfig.ProtocolVersion,
-		ResolveCanonicalBootstrapServersOnly: cfg.ClientConfig.ResolveCanonicalBootstrapServersOnly,
+		Brokers:         cfg.ClientConfig.Brokers,
+		ProtocolVersion: cfg.ClientConfig.ProtocolVersion,
+		// ResolveCanonicalBootstrapServersOnly is deprecated and no longer exists upstream to read back.
 		ClientID:                             cfg.ClientConfig.ClientID,
 		TopicFromAttribute:                   cfg.TopicFromAttribute,
 		PartitionTracesByID:                  cfg.PartitionTracesByID,
 		PartitionMetricsByResourceAttributes: cfg.PartitionMetricsByResourceAttributes,
 		PartitionLogsByResourceAttributes:    cfg.PartitionLogsByResourceAttributes,
 		PartitionLogsByTraceID:               cfg.PartitionLogsByTraceID,
+		SignalHeader:                         cfg.SignalHeader,
 		IncludeMetadataKeys:                  cfg.IncludeMetadataKeys,
 		Timeout:                              cfg.TimeoutSettings.Timeout,
 		ConnIdleTimeout:                      cfg.ClientConfig.ConnIdleTimeout,
+		DialTimeout:                          cfg.ClientConfig.DialTimeout,
 		Logs:                                 toKafkaSignalConfig(cfg.Logs),
 		Metrics:                              toKafkaSignalConfig(cfg.Metrics),
 		Traces:                               toKafkaSignalConfig(cfg.Traces),

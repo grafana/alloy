@@ -34,7 +34,7 @@
 # variable names should be passed through to the container.
 
 USE_CONTAINER       ?= 0
-BUILD_IMAGE_VERSION ?= v0.1.26
+BUILD_IMAGE_VERSION ?= v0.1.40
 BUILD_IMAGE         ?= grafana/alloy-build-image:$(BUILD_IMAGE_VERSION)
 DOCKER_OPTS         ?= -it
 
@@ -89,10 +89,21 @@ PARENT_MAKEFILE := $(firstword $(MAKEFILE_LIST))
 # through to the container. USE_CONTAINER should never get propagated.
 define RERUN_IN_CONTAINER
 	docker run $(DOCKER_OPTS) --init --rm $(DOCKER_OPTS)       \
-		-e "CC=viceroycc"                                        \
+		-e "CC=zigcc" -e "CXX=zigc++"                            \
 		-v "$(shell pwd):/src"                                   \
 		-w "/src"                                                \
 		-v "/var/run/docker.sock:/var/run/docker.sock"           \
 		$(foreach var, $(PROPAGATE_VARS), -e "$(var)=$(subst ",\",$($(var)))") \
 		$(BUILD_IMAGE) make -f $(PARENT_MAKEFILE) $@
 endef
+
+# Rejects USE_CONTAINER=1 with GOOS=darwin. macOS binaries must be built
+# natively on a Mac, not cross-compiled in the build container. Targets that
+# compile binaries list this as their first prerequisite so the check runs
+# before any other work.
+.PHONY: check-container-goos
+check-container-goos:
+ifeq ($(USE_CONTAINER),1)
+	$(if $(filter darwin,$(GOOS)),$(error Building for GOOS=darwin in the build container is not supported. Build natively on a Mac without USE_CONTAINER=1))
+endif
+	@:

@@ -71,6 +71,8 @@ Refer to the documentation for [run][] for more information about the options av
 {{< admonition type="note" >}}
 Make sure you pass `--server.http.listen-addr=0.0.0.0:12345` as an argument as shown in the example.
 If you don't pass this argument, the [debugging UI][UI] won't be available outside of the Podman container.
+
+[UI]: ../../../troubleshoot/debug/
 {{< /admonition >}}
 
 ## Run a Podman container with root privileges
@@ -170,6 +172,24 @@ BoringCrypto images are published with every release starting with version 1.1:
 
 * The current BoringCrypto image is published as `docker.io/grafana/alloy:boringcrypto`.
 * A specific version of the BoringCrypto image is published as `docker.io/grafana/alloy:<VERSION>-boringcrypto`, such as `docker.io/grafana/alloy:v1.1.0-boringcrypto`.
+
+## Distroless images
+
+> **EXPERIMENTAL**: Distroless images are [experimental][].
+> Experimental features are subject to frequent breaking changes, and may be removed with no equivalent replacement.
+
+[experimental]: https://grafana.com/docs/release-life-cycle/
+
+{{< admonition type="note" >}}
+BoringCrypto variants of distroless images are only available on AMD64 and ARM64 platforms.
+{{< /admonition >}}
+
+Distroless images are published with every release:
+
+* The current distroless image is published as `docker.io/grafana/alloy:latest-distroless`.
+* A specific version of the distroless image is published as `docker.io/grafana/alloy:<VERSION>-distroless`.
+* The current BoringCrypto distroless image is published as `docker.io/grafana/alloy:boringcrypto-distroless`.
+* A specific version of the BoringCrypto distroless image is published as `docker.io/grafana/alloy:<VERSION>-boringcrypto-distroless`.
 
 ## Verify
 

@@ -3,6 +3,7 @@ package configgen
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -22,6 +23,11 @@ import (
 
 func (cg *ConfigGenerator) GenerateProbeConfig(m *promopv1.Probe) (cfg *config.ScrapeConfig, err error) {
 	cfg = cg.generateDefaultScrapeConfig()
+
+	scrapeClass, err := cg.ScrapeClasses.Get(m.Spec.ScrapeClassName)
+	if err != nil {
+		return nil, err
+	}
 
 	cfg.JobName = fmt.Sprintf("probe/%s/%s", m.Namespace, m.Name)
 	cfg.HonorTimestamps = true
@@ -49,8 +55,16 @@ func (cg *ConfigGenerator) GenerateProbeConfig(m *promopv1.Probe) (cfg *config.S
 			cfg.HTTPClientConfig.ProxyURL = commonConfig.URL{URL: u}
 		}
 	}
+	if len(m.Spec.Params) > 0 {
+		cfg.Params = make(url.Values, len(m.Spec.Params))
+		for _, param := range m.Spec.Params {
+			cfg.Params[param.Name] = slices.Clone(param.Values)
+		}
+	}
 	if m.Spec.Module != "" {
-		cfg.Params = url.Values{}
+		if cfg.Params == nil {
+			cfg.Params = url.Values{}
+		}
 		cfg.Params.Set("module", m.Spec.Module)
 	}
 
@@ -100,7 +114,8 @@ func (cg *ConfigGenerator) GenerateProbeConfig(m *promopv1.Probe) (cfg *config.S
 			Replacement: m.Spec.ProberSpec.URL,
 			TargetLabel: "__address__",
 		})
-		// Add configured relabelings.
+		// Add configured relabelings. Scrape class relabelings are prepended.
+		relabels.addScrapeClassRelabelings(scrapeClass)
 		if err = relabels.addFromV1(labeler.GetRelabelingConfigs(m.TypeMeta, m.ObjectMeta, m.Spec.Targets.StaticConfig.RelabelConfigs)...); err != nil {
 			return nil, fmt.Errorf("parsing relabel configs: %w", err)
 		}
@@ -159,7 +174,7 @@ func (cg *ConfigGenerator) GenerateProbeConfig(m *promopv1.Probe) (cfg *config.S
 				})
 			}
 		}
-		dConfig := cg.generateK8SSDConfig(m.Spec.Targets.Ingress.NamespaceSelector, m.Namespace, promk8s.RoleIngress, nil)
+		dConfig := cg.generateK8SSDConfig(m.Spec.Targets.Ingress.NamespaceSelector, m.Namespace, promk8s.RoleIngress, scrapeClassAttachMetadata(nil, scrapeClass))
 		cfg.ServiceDiscoveryConfigs = append(cfg.ServiceDiscoveryConfigs, dConfig)
 
 		// Relabelings for ingress SD.
@@ -197,7 +212,8 @@ func (cg *ConfigGenerator) GenerateProbeConfig(m *promopv1.Probe) (cfg *config.S
 				Replacement: m.Spec.ProberSpec.URL,
 				TargetLabel: "__address__",
 			})
-		// Add configured relabelings.
+		// Add configured relabelings. Scrape class relabelings are prepended.
+		relabels.addScrapeClassRelabelings(scrapeClass)
 		if err = relabels.addFromV1(labeler.GetRelabelingConfigs(m.TypeMeta, m.ObjectMeta, m.Spec.Targets.Ingress.RelabelConfigs)...); err != nil {
 			return nil, fmt.Errorf("parsing relabel configs: %w", err)
 		}
@@ -234,7 +250,14 @@ func (cg *ConfigGenerator) GenerateProbeConfig(m *promopv1.Probe) (cfg *config.S
 		}
 	}
 
+	epHasTLS := m.Spec.TLSConfig != nil
+	epHasAuth := (m.Spec.BearerTokenSecret != nil && m.Spec.BearerTokenSecret.Name != "") || //nolint:staticcheck
+		m.Spec.BasicAuth != nil || m.Spec.OAuth2 != nil || m.Spec.Authorization != nil
+	applyScrapeClassHTTPClientConfig(&cfg.HTTPClientConfig, scrapeClass, epHasTLS, epHasAuth)
+
 	metricRelabels := relabeler{}
+	// Scrape class metric relabelings are prepended to the resource's own.
+	metricRelabels.addScrapeClassMetricRelabelings(scrapeClass)
 	err = metricRelabels.addFromV1(labeler.GetRelabelingConfigs(m.TypeMeta, m.ObjectMeta, m.Spec.MetricRelabelConfigs)...)
 	if err != nil {
 		return nil, err
