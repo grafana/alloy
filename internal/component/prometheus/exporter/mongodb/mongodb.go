@@ -49,6 +49,11 @@ type Arguments struct {
 	EnableShards             bool              `alloy:"enable_shards,attr,optional"`
 	EnableFCV                bool              `alloy:"enable_fcv,attr,optional"`
 	EnablePBMMetrics         bool              `alloy:"enable_pbm_metrics,attr,optional"`
+	CollStatsNamespaces      []string          `alloy:"collstats_colls,attr,optional"`
+	CollStatsLimit           int               `alloy:"collstats_limit,attr,optional"`
+	IndexStatsCollections    []string          `alloy:"indexstats_colls,attr,optional"`
+	GlobalConnPool           bool              `alloy:"global_conn_pool,attr,optional"`
+	ProfileTimeTS            int               `alloy:"profile_time_ts,attr,optional"`
 }
 
 func (a *Arguments) Convert() *mongodb_exporter.Config {
@@ -72,6 +77,11 @@ func (a *Arguments) Convert() *mongodb_exporter.Config {
 		EnableShards:             a.EnableShards,
 		EnableFCV:                a.EnableFCV,
 		EnablePBMMetrics:         a.EnablePBMMetrics,
+		CollStatsNamespaces:      a.CollStatsNamespaces,
+		CollStatsLimit:           a.CollStatsLimit,
+		IndexStatsCollections:    a.IndexStatsCollections,
+		GlobalConnPool:           a.GlobalConnPool,
+		ProfileTimeTS:            a.ProfileTimeTS,
 	}
 }
 
@@ -96,4 +106,8 @@ func (a *Arguments) SetToDefault() {
 	a.EnableShards = false
 	a.EnableFCV = false
 	a.EnablePBMMetrics = false
+	a.CollStatsLimit = 0
+	a.GlobalConnPool = false
+	// Same default as upstream collector. The profile collector is disabled when this is 0.
+	a.ProfileTimeTS = 30
 }
