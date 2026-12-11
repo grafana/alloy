@@ -1,6 +1,7 @@
 package node_exporter
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -45,6 +46,10 @@ func TestConfigValidate(t *testing.T) {
 // A bad pattern must be returned as an error instead of panicking in the
 // collector constructors.
 func TestNewInvalidRegexpDoesNotPanic(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("New is a no-op on Windows")
+	}
+
 	cfg := DefaultConfig
 	cfg.ArpDeviceInclude = "("
 	require.NotPanics(t, func() {
