@@ -1,11 +1,19 @@
 package docker
 
 import (
+	"context"
 	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/moby/moby/client"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/alloy/internal/component"
@@ -192,6 +200,228 @@ func TestComponentStopWhileBlocked(t *testing.T) {
 		require.NoError(t, err)
 		require.Less(t, pos, base.Add(4*time.Second).Unix())
 	})
+}
+
+type pruningClient struct {
+	client.APIClient
+	lists atomic.Int32
+}
+
+func (c *pruningClient) ContainerList(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
+	c.lists.Add(1)
+	return client.ContainerListResult{}, nil
+}
+
+func TestComponentPruningInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		args := GetDefaultArguments()
+		args.Host = "tcp://127.0.0.1:9375"
+		cmp, err := New(component.Options{
+			Logger: logging.NewSlogNop(), Registerer: prometheus.NewRegistry(), DataPath: t.TempDir(),
+		}, args)
+		require.NoError(t, err)
+		docker := &pruningClient{APIClient: cmp.client}
+		cmp.client = docker
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- cmp.Run(ctx) }()
+		synctest.Wait()
+		assert.Zero(t, docker.lists.Load())
+		time.Sleep(5*time.Minute - time.Nanosecond)
+		synctest.Wait()
+		assert.Zero(t, docker.lists.Load())
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		assert.EqualValues(t, 1, docker.lists.Load())
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		assert.EqualValues(t, 2, docker.lists.Load())
+		cancel()
+		require.NoError(t, <-done)
+	})
+}
+
+func TestComponentPrunesPersistedPositions(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		listFail bool
+	}{
+		{name: "successful list"},
+		{name: "failed list", listFail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := dockertest.NewServer(t)
+			const stoppedID, removedID = "stopped-id", "removed-id"
+			server.AddContainer(stoppedID)
+			server.Stop(stoppedID, time.Now())
+			if tc.listFail {
+				server.FailList()
+			}
+
+			dataPath := t.TempDir()
+			cfg := positions.Config{Path: filepath.Join(dataPath, "positions.yml")}
+			logger := logging.NewSlogNop()
+			seed, err := positions.New(logger, cfg)
+			require.NoError(t, err)
+			retainedKeys := []string{positions.CursorKey(stoppedID), "/file"}
+			for _, key := range append(retainedKeys, positions.CursorKey(removedID)) {
+				seed.Put(key, "{job=\"one\"}", 42)
+			}
+			seed.Put(positions.CursorKey(removedID), "{job=\"two\"}", 43)
+			seed.Stop()
+
+			args := GetDefaultArguments()
+			args.Host = server.URL
+			cmp, err := New(component.Options{
+				Logger: logger, Registerer: prometheus.NewRegistry(), DataPath: dataPath,
+			}, args)
+			require.NoError(t, err)
+			cmp.prunePositions(t.Context())
+			cmp.posFile.Stop()
+			assert.Equal(t, 1, server.ListCalls())
+
+			persisted, err := positions.New(logger, cfg)
+			require.NoError(t, err)
+			t.Cleanup(persisted.Stop)
+			for _, key := range retainedKeys {
+				assert.Equal(t, "42", persisted.GetString(key, "{job=\"one\"}"), key)
+			}
+			if tc.listFail {
+				assert.Equal(t, "42", persisted.GetString(positions.CursorKey(removedID), "{job=\"one\"}"))
+				assert.Equal(t, "43", persisted.GetString(positions.CursorKey(removedID), "{job=\"two\"}"))
+			} else {
+				assert.Empty(t, persisted.GetString(positions.CursorKey(removedID), "{job=\"one\"}"))
+				assert.Empty(t, persisted.GetString(positions.CursorKey(removedID), "{job=\"two\"}"))
+			}
+		})
+	}
+}
+
+func TestComponentPrunesPositionsAfterHostChanges(t *testing.T) {
+	serverA, serverB := dockertest.NewServer(t), dockertest.NewServer(t)
+	idA, idB := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	serverA.AddContainer(idA)
+	serverA.Stop(idA, time.Now())
+	serverB.AddContainer(idB)
+	serverB.Stop(idB, time.Now())
+
+	args := GetDefaultArguments()
+	args.Host = serverA.URL
+	cmp, err := New(component.Options{
+		Logger: logging.NewSlogNop(), Registerer: prometheus.NewRegistry(), DataPath: t.TempDir(),
+	}, args)
+	require.NoError(t, err)
+	t.Cleanup(cmp.posFile.Stop)
+
+	const labels = `{job="docker"}`
+	keyA, keyB := positions.CursorKey(idA), positions.CursorKey(idB)
+	orphan := positions.CursorKey(strings.Repeat("c", 64))
+	cmp.posFile.Put(keyA, labels, 42)
+	cmp.posFile.Put(orphan, labels, 43)
+	cmp.prunePositions(t.Context())
+	assert.Equal(t, "42", cmp.posFile.GetString(keyA, labels))
+	assert.Empty(t, cmp.posFile.GetString(orphan, labels), "initial host should prune orphaned positions")
+
+	args.Host = serverB.URL
+	require.NoError(t, cmp.Update(args))
+	cmp.posFile.Put(keyB, labels, 44)
+	cmp.prunePositions(t.Context())
+	assert.Empty(t, cmp.posFile.GetString(keyA, labels), "sweep on B should prune A's checkpoint")
+	assert.Equal(t, "44", cmp.posFile.GetString(keyB, labels))
+
+	args.Host = serverA.URL
+	require.NoError(t, cmp.Update(args))
+	cmp.prunePositions(t.Context())
+	assert.Empty(t, cmp.posFile.GetString(keyB, labels), "sweep back on A should prune B's checkpoint")
+}
+
+func TestComponentPrunesUsingCurrentContainerList(t *testing.T) {
+	for _, change := range []string{"target scheduled during listing", "host change", "cancellation"} {
+		t.Run(change, func(t *testing.T) {
+			server := dockertest.NewServer(t)
+			args := GetDefaultArguments()
+			args.Host = server.URL
+			cmp, err := New(component.Options{
+				Logger: logging.NewSlogNop(), Registerer: prometheus.NewRegistry(), DataPath: t.TempDir(),
+			}, args)
+			require.NoError(t, err)
+
+			listStarted := make(chan struct{})
+			releaseList := make(chan struct{})
+			release := sync.OnceFunc(func() { close(releaseList) })
+			cmp.client = &blockingListClient{APIClient: cmp.client, started: listStarted, release: releaseList}
+
+			id := strings.Repeat("a", 64)
+			server.AddContainer(id)
+			key := positions.CursorKey(id)
+			target := discovery.NewTargetFromMap(map[string]string{dockerLabelContainerID: id})
+			labels := target.LabelSet().String()
+			const unscheduledLabels = `{job="old"}`
+			cmp.posFile.Put(key, labels, 42)
+			cmp.posFile.Put(key, unscheduledLabels, 43)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				cmp.prunePositions(ctx)
+			}()
+			t.Cleanup(func() {
+				release()
+				<-done
+				cmp.scheduler.Stop()
+				cmp.posFile.Stop()
+			})
+			select {
+			case <-listStarted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("container list did not start")
+			}
+
+			switch change {
+			case "target scheduled during listing":
+				args.Targets = []discovery.Target{target}
+				require.NoError(t, cmp.Update(args))
+			case "host change":
+				args.Host = dockertest.NewServer(t).URL
+				updated := make(chan error, 1)
+				go func() { updated <- cmp.Update(args) }()
+				select {
+				case err := <-updated:
+					require.NoError(t, err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("host update was blocked by the list request")
+				}
+			case "cancellation":
+				cancel()
+			}
+			release()
+			<-done
+
+			assert.Equal(t, "42", cmp.posFile.GetString(key, labels))
+			if change == "target scheduled during listing" {
+				assert.Empty(t, cmp.posFile.GetString(key, unscheduledLabels))
+			} else {
+				assert.Equal(t, "43", cmp.posFile.GetString(key, unscheduledLabels))
+			}
+		})
+	}
+}
+
+type blockingListClient struct {
+	client.APIClient
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (c *blockingListClient) ContainerList(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
+	close(c.started)
+	// Return a successful list even if the caller has already canceled.
+	<-c.release
+	return client.ContainerListResult{}, nil
 }
 
 func TestRequiresReset(t *testing.T) {

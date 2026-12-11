@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -143,16 +144,71 @@ func New(o component.Options, args Arguments) (*Component, error) {
 
 // Run implements component.Component.
 func (c *Component) Run(ctx context.Context) error {
+	var wg sync.WaitGroup
 	defer func() {
+		wg.Wait()
+
 		c.mut.Lock()
 		defer c.mut.Unlock()
 		c.scheduler.Stop()
 		c.posFile.Stop()
 	}()
 
+	wg.Go(func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				c.prunePositions(ctx)
+			}
+		}
+	})
+
 	// Start consume and fanout loop
 	loki.Consume(ctx, c.handler, c.fanout)
 	return nil
+}
+
+// prunePositions removes checkpoints for unscheduled containers absent from Docker.
+func (c *Component) prunePositions(ctx context.Context) {
+	c.mut.RLock()
+	cli := c.client
+	c.mut.RUnlock()
+
+	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	result, err := cli.ContainerList(listCtx, client.ContainerListOptions{All: true})
+	if err != nil {
+		if ctx.Err() == nil {
+			c.opts.Logger.Warn("could not list Docker containers for positions cleanup", "err", err)
+		}
+		return
+	}
+
+	identifiers := make(map[string]struct{}, len(result.Items))
+	for _, item := range result.Items {
+		identifiers[item.ID] = struct{}{}
+	}
+
+	c.mut.RLock()
+	defer c.mut.RUnlock()
+	if cli != c.client || listCtx.Err() != nil {
+		return
+	}
+	c.posFile.RemoveIf(func(entry positions.Entry) bool {
+		if c.scheduler.Contains(entry) {
+			return false
+		}
+		id, ok := strings.CutPrefix(entry.Path, positions.CursorKey(""))
+		if !ok {
+			return false
+		}
+		_, exists := identifiers[id]
+		return !exists
+	})
 }
 
 type containerTarget struct {
@@ -209,13 +265,13 @@ func (c *Component) Update(args component.Arguments) error {
 		c.scheduler,
 		slices.Values(targets),
 		func(target containerTarget) positions.Entry {
-			return positions.Entry{Path: target.containerID, Labels: target.labels.String()}
+			return positions.Entry{Path: positions.CursorKey(target.containerID), Labels: target.labels.String()}
 		},
 		func(target containerTarget) string {
 			return target.containerID
 		},
-		func(entry positions.Entry, target containerTarget) (source.Source[positions.Entry], error) {
-			if entry.Path == "" {
+		func(_ positions.Entry, target containerTarget) (source.Source[positions.Entry], error) {
+			if target.containerID == "" {
 				c.opts.Logger.Debug("docker target did not include container ID label: " + dockerLabelContainerID)
 				return nil, source.ErrSkip
 			}
@@ -225,7 +281,7 @@ func (c *Component) Update(args component.Arguments) error {
 				c.opts.Logger.With("component", "tailer"),
 				c.handler,
 				c.posFile,
-				entry.Path,
+				target.containerID,
 				target.labels,
 				c.rcs,
 				c.client,
