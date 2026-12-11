@@ -55,6 +55,8 @@ type Arguments struct {
 	IncludeFileRecordNumber bool                     `alloy:"include_file_record_number,attr,optional"`
 	Compression             string                   `alloy:"compression,attr,optional"`
 	AcquireFSLock           bool                     `alloy:"acquire_fs_lock,attr,optional"`
+	FileCacheAdvise         bool                     `alloy:"file_cache_advise,attr,optional"`
+	SkipUnmodifiedFiles     bool                     `alloy:"skip_unmodified_files,attr,optional"`
 	MultilineConfig         *otelcol.MultilineConfig `alloy:"multiline,block,optional"`
 	TrimConfig              *otelcol.TrimConfig      `alloy:",squash"`
 	Header                  *HeaderConfig            `alloy:"header,block,optional"`
@@ -89,6 +91,7 @@ type Resolver struct {
 	IncludeFilePathResolved   bool `alloy:"include_file_path_resolved,attr,optional"`
 	IncludeFileOwnerName      bool `alloy:"include_file_owner_name,attr,optional"`
 	IncludeFileOwnerGroupName bool `alloy:"include_file_owner_group_name,attr,optional"`
+	IncludeFilePermissions    bool `alloy:"include_file_permissions,attr,optional"`
 }
 
 type MatchCriteria struct {
@@ -100,8 +103,11 @@ type MatchCriteria struct {
 }
 
 type OrderingCriteria struct {
-	Regex   string `alloy:"regex,attr,optional"`
-	TopN    int    `alloy:"top_n,attr,optional"`
+	Regex string `alloy:"regex,attr,optional"`
+	// TopN is a pointer so it can distinguish "unset" (apply the upstream default) from
+	// an explicit 0, which upstream treats as "match all files" rather than falling back
+	// to the default. When sort_by is configured, set top_n explicitly.
+	TopN    *int   `alloy:"top_n,attr,optional"`
 	SortBy  []Sort `alloy:"sort_by,block"`
 	GroupBy string `alloy:"group_by,attr,optional"`
 }
@@ -171,6 +177,8 @@ func (args Arguments) Convert() (otelcomponent.Config, error) {
 	cfg.InputConfig.IncludeFileRecordNumber = args.IncludeFileRecordNumber
 	cfg.InputConfig.Compression = args.Compression
 	cfg.InputConfig.AcquireFSLock = args.AcquireFSLock
+	cfg.InputConfig.FileCacheAdvise = args.FileCacheAdvise
+	cfg.InputConfig.SkipUnmodifiedFiles = args.SkipUnmodifiedFiles
 
 	if len(args.Attributes) > 0 {
 		cfg.InputConfig.Attributes = make(map[string]helper.ExprStringConfig, len(args.Attributes))
@@ -287,12 +295,12 @@ func (args *Arguments) Validate() error {
 	}
 
 	if args.MatchCriteria.OrderingCriteria != nil {
-		if args.MatchCriteria.OrderingCriteria.TopN < 0 {
+		if topN := args.MatchCriteria.OrderingCriteria.TopN; topN != nil && *topN < 0 {
 			errs = multierror.Append(errs, errors.New("'top_n' must not be negative"))
 		}
 
 		for _, s := range args.MatchCriteria.OrderingCriteria.SortBy {
-			if !slices.Contains([]string{"timestamp", "numeric", "lexicographic", "mtime"}, s.SortType) {
+			if !slices.Contains([]string{"timestamp", "numeric", "alphabetical", "mtime"}, s.SortType) {
 				errs = multierror.Append(errs, fmt.Errorf("invalid 'sort_type': %s", s.SortType))
 			}
 		}

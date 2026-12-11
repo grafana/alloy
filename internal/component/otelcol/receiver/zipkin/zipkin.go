@@ -46,6 +46,9 @@ func (args *Arguments) SetToDefault() {
 		HTTPServer: otelcol.HTTPServerArguments{
 			Endpoint:              "0.0.0.0:9411",
 			CompressionAlgorithms: append([]string(nil), otelcol.DefaultCompressionAlgorithms...),
+			IdleTimeout:           otelcol.DefaultHTTPServerIdleTimeout,
+			ReadHeaderTimeout:     otelcol.DefaultHTTPServerReadHeaderTimeout,
+			WriteTimeout:          otelcol.DefaultHTTPServerWriteTimeout,
 		},
 	}
 	args.DebugMetrics.SetToDefault()
@@ -57,10 +60,10 @@ func (args Arguments) Convert() (otelcomponent.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &zipkinreceiver.Config{
-		ParseStringTags: args.ParseStringTags,
-		ServerConfig:    *httpServerConfig,
-	}, nil
+	cfg := zipkinreceiver.NewFactory().CreateDefaultConfig().(*zipkinreceiver.Config)
+	cfg.ParseStringTags = args.ParseStringTags
+	cfg.ServerConfig = *httpServerConfig
+	return cfg, nil
 }
 
 // Extensions implements receiver.Arguments.

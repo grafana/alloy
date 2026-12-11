@@ -3,8 +3,10 @@ package cloudflare
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +36,7 @@ func init() {
 type Arguments struct {
 	APIToken         alloytypes.Secret   `alloy:"api_token,attr"`
 	ZoneID           string              `alloy:"zone_id,attr"`
+	APIURL           string              `alloy:"api_url,attr,optional"`
 	Labels           map[string]string   `alloy:"labels,attr,optional"`
 	Workers          int                 `alloy:"workers,attr,optional"`
 	PullRange        time.Duration       `alloy:"pull_range,attr,optional"`
@@ -50,6 +53,7 @@ func (c Arguments) tailerConfig() *tailerConfig {
 	return &tailerConfig{
 		APIToken:         string(c.APIToken),
 		ZoneID:           c.ZoneID,
+		APIURL:           strings.TrimSuffix(c.APIURL, "/"),
 		Labels:           lbls,
 		Workers:          c.Workers,
 		PullRange:        model.Duration(c.PullRange),
@@ -61,6 +65,7 @@ func (c Arguments) tailerConfig() *tailerConfig {
 
 // DefaultArguments sets the configuration defaults.
 var DefaultArguments = Arguments{
+	APIURL:     defaultAPIURL,
 	Workers:    3,
 	PullRange:  1 * time.Minute,
 	FieldsType: FieldsTypeDefault,
@@ -75,6 +80,13 @@ func (c *Arguments) SetToDefault() {
 func (c *Arguments) Validate() error {
 	if c.PullRange < 0 {
 		return fmt.Errorf("pull_range must be a positive duration")
+	}
+	u, err := url.Parse(c.APIURL)
+	if err != nil {
+		return fmt.Errorf("api_url is not a valid URL: %w", err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("api_url must be an absolute http or https URL, got %q", c.APIURL)
 	}
 	return nil
 }
@@ -99,11 +111,8 @@ func New(o component.Options, args Arguments) (*Component, error) {
 	if err != nil && !os.IsExist(err) {
 		return nil, err
 	}
-	positionsFile, err := positions.New(o.SLogger, positions.Config{
-		SyncPeriod:        10 * time.Second,
-		PositionsFile:     filepath.Join(o.DataPath, "positions.yml"),
-		IgnoreInvalidYaml: false,
-		ReadOnly:          false,
+	positionsFile, err := positions.New(o.Logger, positions.Config{
+		Path: filepath.Join(o.DataPath, "positions.yml"),
 	})
 	if err != nil {
 		return nil, err
@@ -128,7 +137,7 @@ func New(o component.Options, args Arguments) (*Component, error) {
 // Run implements component.Component.
 func (c *Component) Run(ctx context.Context) error {
 	defer func() {
-		c.opts.SLogger.Info("loki.source.cloudflare component shutting down")
+		c.opts.Logger.Info("loki.source.cloudflare component shutting down")
 
 		// NOTE: We need to stop posFile first so we don't record entries we are draining.
 		c.posFile.Stop()
@@ -156,9 +165,9 @@ func (c *Component) Update(args component.Arguments) error {
 		c.tailer.stop()
 	}
 
-	t, err := newTailer(c.metrics, c.opts.SLogger, c.handler, c.posFile, newArgs.tailerConfig())
+	t, err := newTailer(c.metrics, c.opts.Logger, c.handler, c.posFile, newArgs.tailerConfig())
 	if err != nil {
-		c.opts.SLogger.Error("failed to create cloudflare target with provided config", "err", err)
+		c.opts.Logger.Error("failed to create cloudflare target with provided config", "err", err)
 		return err
 	}
 	c.tailer = t

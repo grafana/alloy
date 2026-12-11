@@ -33,16 +33,17 @@ func init() {
 
 // Arguments configures the otelcol.exporter.prometheus component.
 type Arguments struct {
-	IncludeTargetInfo                 bool                 `alloy:"include_target_info,attr,optional"`
-	IncludeScopeInfo                  bool                 `alloy:"include_scope_info,attr,optional"`
-	IncludeScopeLabels                bool                 `alloy:"include_scope_labels,attr,optional"`
-	GCFrequency                       time.Duration        `alloy:"gc_frequency,attr,optional"`
-	ForwardTo                         []storage.Appendable `alloy:"forward_to,attr"`
-	AddMetricSuffixes                 bool                 `alloy:"add_metric_suffixes,attr,optional"`
-	ResourceToTelemetryConversion     bool                 `alloy:"resource_to_telemetry_conversion,attr,optional"`
-	HonorMetadata                     bool                 `alloy:"honor_metadata,attr,optional"`
-	ConvertClassicHistogramsToNHCB    bool                 `alloy:"convert_classic_histograms_to_nhcb,attr,optional"`
-	KeepIdentifyingResourceAttributes bool                 `alloy:"keep_identifying_resource_attributes,attr,optional"`
+	IncludeTargetInfo                 bool                   `alloy:"include_target_info,attr,optional"`
+	IncludeScopeInfo                  bool                   `alloy:"include_scope_info,attr,optional"`
+	IncludeScopeLabels                bool                   `alloy:"include_scope_labels,attr,optional"`
+	GCFrequency                       time.Duration          `alloy:"gc_frequency,attr,optional"`
+	ForwardTo                         []storage.AppendableV2 `alloy:"forward_to,attr"`
+	AddMetricSuffixes                 bool                   `alloy:"add_metric_suffixes,attr,optional"`
+	ResourceToTelemetryConversion     bool                   `alloy:"resource_to_telemetry_conversion,attr,optional"`
+	HonorMetadata                     bool                   `alloy:"honor_metadata,attr,optional"`
+	ConvertClassicHistogramsToNHCB    bool                   `alloy:"convert_classic_histograms_to_nhcb,attr,optional"`
+	KeepIdentifyingResourceAttributes bool                   `alloy:"keep_identifying_resource_attributes,attr,optional"`
+	StartTimestampZeroIngestion       bool                   `alloy:"start_timestamp_zero_ingestion,attr,optional"`
 }
 
 // DefaultArguments holds defaults values.
@@ -97,7 +98,7 @@ func New(o component.Options, c Arguments) (*Component, error) {
 	ls := service.(labelstore.LabelStore)
 	fanout := prometheus.NewFanout(nil, o.ID, o.Registerer, ls)
 
-	converter := convert.New(o.SLogger, fanout, convertArgumentsToConvertOptions(c))
+	converter := convert.New(o.Logger, fanout, convertArgumentsToConvertOptions(c))
 
 	res := &Component{
 		opts: o,
@@ -169,6 +170,9 @@ func validateStabilityLevel(o component.Options, args Arguments) error {
 	if args.ConvertClassicHistogramsToNHCB && !o.MinStability.Permits(featuregate.StabilityExperimental) {
 		return fmt.Errorf("convert_classic_histograms_to_nhcb is experimental and requires setting the stability.level flag to experimental")
 	}
+	if args.StartTimestampZeroIngestion && !o.MinStability.Permits(featuregate.StabilityExperimental) {
+		return fmt.Errorf("start_timestamp_zero_ingestion is experimental and requires setting the stability.level flag to experimental")
+	}
 	return nil
 }
 
@@ -176,10 +180,12 @@ func convertArgumentsToConvertOptions(args Arguments) convert.Options {
 	return convert.Options{
 		IncludeTargetInfo:                 args.IncludeTargetInfo,
 		IncludeScopeInfo:                  args.IncludeScopeInfo,
+		IncludeScopeLabels:                args.IncludeScopeLabels,
 		AddMetricSuffixes:                 args.AddMetricSuffixes,
 		ResourceToTelemetryConversion:     args.ResourceToTelemetryConversion,
 		HonorMetadata:                     args.HonorMetadata,
 		ConvertClassicHistogramsToNHCB:    args.ConvertClassicHistogramsToNHCB,
 		KeepIdentifyingResourceAttributes: args.KeepIdentifyingResourceAttributes,
+		EnableStartTimestampZeroIngestion: args.StartTimestampZeroIngestion,
 	}
 }

@@ -51,21 +51,25 @@ You can use the following blocks with `otelcol.exporter.awss3`:
 
 {{< docs/alloy-config >}}
 
-| Block                                          | Description                                                                                              | Required |
-|------------------------------------------------|----------------------------------------------------------------------------------------------------------|----------|
-| [`s3_uploader`][s3_uploader]                   | Configures the AWS S3 bucket details to send telemetry data to.                                          | yes      |
-| [`debug_metrics`][debug_metrics]               | Configures the metrics that this component generates to monitor its state.                               | no       |
-| [`marshaler`][marshaler]                       | Marshaler used to produce output data.                                                                   | no       |
-| [`resource_attrs_to_s3`][resource_attrs_to_s3] | Configures the mapping of S3 configuration values to resource attribute values for uploading operations. | no       |
-| [`sending_queue`][sending_queue]               | Configures batching of data before sending.                                                              | no       |
-| `sending_queue` > [`batch`][batch]             | Configures batching requests based on a timeout and a minimum number of items.                           | no       |
+| Block                                                | Description                                                                                              | Required |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | -------- |
+| [`s3_uploader`][s3_uploader]                         | Configures the AWS S3 bucket details to send telemetry data to.                                          | yes      |
+| [`debug_metrics`][debug_metrics]                     | Configures the metrics that this component generates to monitor its state.                               | no       |
+| [`marshaler`][marshaler]                             | Marshaler used to produce output data.                                                                   | no       |
+| [`resource_attrs_to_s3`][resource_attrs_to_s3]       | Configures the mapping of S3 configuration values to resource attribute values for uploading operations. | no       |
+| [`retry_on_failure`][retry_on_failure]               | Configures retry mechanism for failed requests.                                                          | no       |
+| [`sending_queue`][sending_queue]                     | Configures batching of data before sending.                                                              | no       |
+| `sending_queue` > [`batch`][batch]                   | Configures batching requests based on a timeout and a minimum number of items.                           | no       |
+| `sending_queue` > `batch` > [`partition`][partition] | Configures partitioning of batches by client metadata.                                                   | no       |
 
 [s3_uploader]: #s3_uploader
 [marshaler]: #marshaler
 [debug_metrics]: #debug_metrics
 [sending_queue]: #sending_queue
 [batch]: #batch
-[resource_attrs_to_s3]: #resource_attrs_to_s3-block
+[partition]: #partition
+[resource_attrs_to_s3]: #resource_attrs_to_s3
+[retry_on_failure]: #retry_on_failure
 
 {{< /docs/alloy-config >}}
 
@@ -127,6 +131,12 @@ The following arguments are supported:
 |--------|----------|----------------------------------------|---------------|----------|
 | `type` | `string` | Marshaler used to produce output data. | `"otlp_json"` | no       |
 
+### `retry_on_failure`
+
+The `retry_on_failure` block configures how failed uploads to S3 are retried.
+
+{{< docs/shared lookup="reference/components/otelcol-retry-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
+
 ### `sending_queue`
 
 The `sending_queue` block configures queueing and batching for the exporter.
@@ -139,7 +149,13 @@ The `batch` block configures batching requests based on a timeout and a minimum 
 
 {{< docs/shared lookup="reference/components/otelcol-queue-batch-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
-### resource_attrs_to_s3 block
+### `partition`
+
+The `partition` block configures how batches are partitioned by client metadata.
+
+{{< docs/shared lookup="reference/components/otelcol-queue-batch-partition-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
+
+### `resource_attrs_to_s3`
 
 The following arguments are supported:
 
@@ -148,9 +164,9 @@ The following arguments are supported:
 | `s3_bucket` | `string` | Configures which resource attribute's value should be used as the S3 prefix. |         | yes      |
 | `s3_prefix` | `string` | Configures which resource attribute's value should be used as the S3 bucket. |         | no      |
 
-When `s3_prefix` or `s3_bucket` are set, they dynamically override the [`s3_uploader`][s3_uploader] attributes.
+When `s3_prefix` or `s3_bucket` are set, they dynamically override the [`s3_uploader`](#s3_uploader) attributes.
 If the specified resource attribute exists in the data, its value will be used.
-Otherwise, the [`s3_uploader`][s3_uploader] attribute will serve as the fallback.
+Otherwise, the [`s3_uploader`](#s3_uploader) attribute will serve as the fallback.
 
 ### Compression
 

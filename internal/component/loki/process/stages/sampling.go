@@ -1,6 +1,7 @@
 package stages
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
@@ -10,11 +11,7 @@ import (
 )
 
 const (
-	ErrSamplingStageInvalidRate = "sampling stage failed to parse rate,Sampling Rate must be between 0.0 and 1.0, received %f"
-)
-
-var (
-	defaultSamplingpReason = "sampling_stage"
+	errSamplingStageInvalidRate = "sampling stage failed to parse rate,Sampling Rate must be between 0.0 and 1.0, received %f"
 )
 
 // SamplingConfig contains the configuration for a samplingStage
@@ -24,50 +21,49 @@ type SamplingConfig struct {
 }
 
 func (s *SamplingConfig) SetToDefault() {
-	s.DropReason = defaultSamplingpReason
+	s.DropReason = "sampling_stage"
 }
 
 func (s *SamplingConfig) Validate() error {
 	if err := sampling.ValidateRate(s.SamplingRate); err != nil {
-		return fmt.Errorf(ErrSamplingStageInvalidRate, s.SamplingRate)
+		return fmt.Errorf(errSamplingStageInvalidRate, s.SamplingRate)
 	}
 	return nil
 }
 
+var _ entryProcessor = (*samplingStage)(nil)
+
 // newSamplingStage creates a SamplingStage from config using the shared probabilistic sampler.
-func newSamplingStage(logger *slog.Logger, cfg SamplingConfig, registerer prometheus.Registerer) Stage {
+func newSamplingStage(cfg SamplingConfig, opts stageOpts) *samplingStage {
 	return &samplingStage{
-		logger:    logger.With("stage", "sampling"),
-		cfg:       cfg,
-		dropCount: getDropCountMetric(registerer),
-		sampler:   sampling.NewSampler(cfg.SamplingRate),
+		next:         opts.next,
+		logger:       opts.slogger.With("stage", "sampling"),
+		sampler:      sampling.NewSampler(cfg.SamplingRate),
+		linesDropped: opts.metrics.linesDropped.WithLabelValues(cfg.DropReason),
 	}
 }
 
 type samplingStage struct {
-	logger    *slog.Logger
-	cfg       SamplingConfig
-	dropCount *prometheus.CounterVec
-	sampler   *sampling.Sampler
+	next         nextFn
+	logger       *slog.Logger
+	sampler      *sampling.Sampler
+	linesDropped prometheus.Counter
 }
 
-func (m *samplingStage) Run(in chan Entry) chan Entry {
-	out := make(chan Entry)
-	go func() {
-		defer close(out)
-		counter := m.dropCount.WithLabelValues(m.cfg.DropReason)
-		for e := range in {
-			if m.sampler.ShouldSample() {
-				out <- e
-				continue
-			}
-			counter.Inc()
+func (m *samplingStage) process(ctx context.Context, entries []Entry) error {
+	var dst int
+	for _, e := range entries {
+		if !m.sampler.ShouldSample() {
+			m.linesDropped.Inc()
+			continue
 		}
-	}()
-	return out
-}
+		entries[dst] = e
+		dst++
+	}
 
-// Cleanup implements Stage.
-func (*samplingStage) Cleanup() {
-	// no-op
+	if dst == 0 {
+		return nil
+	}
+
+	return m.next(ctx, entries[:dst])
 }

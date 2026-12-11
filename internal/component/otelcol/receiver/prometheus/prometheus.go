@@ -56,7 +56,7 @@ func (args *Arguments) SetToDefault() {
 // Exports are the set of fields exposed by the otelcol.receiver.prometheus
 // component.
 type Exports struct {
-	Receiver storage.Appendable `alloy:"receiver,attr"`
+	Receiver storage.AppendableV2 `alloy:"receiver,attr"`
 }
 
 // Component is the otelcol.receiver.prometheus component.
@@ -65,7 +65,7 @@ type Component struct {
 
 	mut        sync.RWMutex
 	cfg        Arguments
-	appendable storage.Appendable
+	appendable storage.AppendableV2
 
 	debugDataPublisher livedebugging.DebugDataPublisher
 }
@@ -131,7 +131,7 @@ func (c *Component) Update(newConfig component.Arguments) error {
 	settings := otelreceiver.Settings{
 		ID: otelcomponent.NewIDWithName(otelcomponent.MustNewType("prometheus"), c.opts.ID),
 		TelemetrySettings: otelcomponent.TelemetrySettings{
-			Logger: slogadapter.NewZap(c.opts.SLogger),
+			Logger: slogadapter.NewZap(c.opts.Logger),
 			// TODO(tpaschalis): expose tracing and logging statistics.
 			TracerProvider: traceNoop.NewTracerProvider(),
 			MeterProvider:  mp,

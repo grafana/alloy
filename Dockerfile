@@ -4,15 +4,15 @@
 # default when running `docker buildx build` or when DOCKER_BUILDKIT=1 is set
 # in environment variables.
 
-FROM --platform=$BUILDPLATFORM grafana/alloy-build-image:v0.1.33@sha256:dbdecbfbad6c9ed0b315a7a6da25ef066b795ffc57e887125333b1a352907155 AS ui-build
+FROM --platform=$BUILDPLATFORM grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501 AS ui-build
 ARG BUILDPLATFORM
 COPY ./internal/web/ui /ui
 WORKDIR /ui
-RUN --mount=type=cache,target=/ui/node_modules,sharing=locked \
-    npm install                                               \
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm ci --no-audit --no-fund                         \
     && npm run build
 
-FROM --platform=$BUILDPLATFORM grafana/alloy-build-image:v0.1.33@sha256:dbdecbfbad6c9ed0b315a7a6da25ef066b795ffc57e887125333b1a352907155 AS build
+FROM --platform=$BUILDPLATFORM grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501 AS build
 
 ARG BUILDPLATFORM
 ARG TARGETPLATFORM
@@ -39,7 +39,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 
 ###
 
-FROM public.ecr.aws/ubuntu/ubuntu:noble@sha256:748740465d0aadaa69ab6e6c295892f17d7a8f44a85090dbb571ec0bb8c5674f
+FROM docker.io/library/ubuntu:noble@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
 
 # Username and uid for alloy user
 ARG UID="473"
@@ -64,8 +64,10 @@ COPY --chown=${UID}:${UID} example-config.alloy /etc/alloy/config.alloy
 
 # Provide /bin/otelcol compatibility entrypoint. Useful when using Alloy's OTel Engine with
 # OpenTelemetry Collector helm chart and other ecosystem tools that expect otelcol binary.
-COPY packaging/docker/otelcol.sh /bin/otelcol
-RUN chmod 755 /bin/otelcol
+COPY --chmod=755 --chown=${UID}:${UID} packaging/docker/otelcol.sh /bin/otelcol
+
+# Provide /bin/otel-supervisor entrypoint to run Alloy's embedded OpAMP supervisor as PID 1
+COPY --chmod=755 --chown=${UID}:${UID} packaging/docker/otel-supervisor.sh /bin/otel-supervisor
 
 # Create alloy user in container, but do not set it as default
 #
@@ -73,7 +75,7 @@ RUN chmod 755 /bin/otelcol
 # undocumented feature; use at your own risk.
 RUN groupadd --gid $UID $USERNAME \
     && useradd -m -u $UID -g $UID $USERNAME \
-    && mkdir -p /var/lib/alloy/data \
+    && mkdir -p /var/lib/alloy/data /var/lib/alloy/supervisor \
     && chown -R $USERNAME:$USERNAME /var/lib/alloy \
     && chmod -R 770 /var/lib/alloy
 

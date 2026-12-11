@@ -17,7 +17,7 @@ To configure {{< param "PRODUCT_NAME" >}} on macOS, perform the following steps:
 1. Run the following command in a terminal to restart the {{< param "PRODUCT_NAME" >}} service:
 
    ```shell
-   brew services restart  grafana/grafana/alloy
+   brew services restart grafana/grafana/alloy
    ```
 
 ## Configure the {{% param "PRODUCT_NAME" %}} service
@@ -50,13 +50,13 @@ To customize the {{< param "PRODUCT_NAME" >}} service on macOS, perform the foll
 1. Reinstall the {{< param "PRODUCT_NAME" >}} Formula by running the following command in a terminal:
 
    ```shell
-   brew reinstall --formula  grafana/grafana/alloy
+   brew reinstall --formula grafana/grafana/alloy
    ```
 
 1. Restart the {{< param "PRODUCT_NAME" >}} service by running the command in a terminal:
 
    ```shell
-   brew services restart  grafana/grafana/alloy
+   brew services restart grafana/grafana/alloy
    ```
 
 ## Configure environment variables
@@ -94,6 +94,14 @@ For example, you can add the following command line flag in `$(brew --prefix)/et
 --stability.level=experimental
 ```
 
+## Run the {{% param "OTEL_ENGINE" %}}
+
+The {{< param "PRODUCT_NAME" >}} service runs the {{< param "DEFAULT_ENGINE" >}} unless you enable `ALLOY_OTEL_MODE` in `$(brew --prefix)/etc/alloy/config.env`.
+The `config.alloy` and `extra-args.txt` files apply only to the {{< param "DEFAULT_ENGINE" >}}.
+The {{< param "OTEL_ENGINE" >}} uses `config.yaml` and `otel-extra-args.txt` instead.
+
+Refer to [Run the {{< param "OTEL_ENGINE" >}} with service installations][OTelEngine] for the steps to switch engines.
+
 ## Expose the UI to other machines
 
 By default, {{< param "PRODUCT_NAME" >}} listens on the local network for its HTTP server.
@@ -109,5 +117,6 @@ To expose the UI to other machines, complete the following steps:
    To listen on all interfaces, replace `127.0.0.1` with `0.0.0.0`.
 
 [UI]: ../../troubleshoot/debug/#alloy-ui
+[OTelEngine]: ../../set-up/otel_engine/service-installations/
 [env_vars]: https://grafana.com/docs/alloy/<ALLOY_VERSION>/reference/cli/environment-variables/
 [flags]: https://grafana.com/docs/alloy/<ALLOY_VERSION>/reference/cli/run/

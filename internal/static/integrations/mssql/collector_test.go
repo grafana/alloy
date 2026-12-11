@@ -149,10 +149,10 @@ func (mt mockTarget) Collect(_ context.Context, ch chan<- sql_exporter.Metric) {
 	}
 }
 
-func (mt mockTarget) Close() error {
-	return nil
-}
-
 func (mt mockTarget) JobGroup() string {
 	return ""
+}
+
+func (mt mockTarget) Close() error {
+	return nil
 }

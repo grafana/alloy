@@ -40,6 +40,7 @@ type Arguments struct {
 	SampleOnFirstMatch            bool                `alloy:"sample_on_first_match,attr,optional"`
 	DropPendingTracesOnShutdown   bool                `alloy:"drop_pending_traces_on_shutdown,attr,optional"`
 	MaximumTraceSizeBytes         uint64              `alloy:"maximum_trace_size_bytes,attr,optional"`
+	NumShards                     uint32              `alloy:"num_shards,attr,optional"`
 	DecisionCache                 DecisionCacheConfig `alloy:"decision_cache,attr,optional"`
 	// Output configures where to send processed data. Required.
 	Output *otelcol.ConsumerArguments `alloy:"output,block"`
@@ -84,18 +85,22 @@ func (args Arguments) Convert() (otelcomponent.Config, error) {
 		otelPolicyCfgs = append(otelPolicyCfgs, policyCfg.Convert())
 	}
 
-	return &tsp.Config{
-		DecisionWait:                  args.DecisionWait,
-		DecisionWaitAfterRootReceived: args.DecisionWaitAfterRootReceived,
-		NumTraces:                     args.NumTraces,
-		BlockOnOverflow:               args.BlockOnOverflow,
-		ExpectedNewTracesPerSec:       args.ExpectedNewTracesPerSec,
-		SampleOnFirstMatch:            args.SampleOnFirstMatch,
-		DropPendingTracesOnShutdown:   args.DropPendingTracesOnShutdown,
-		MaximumTraceSizeBytes:         args.MaximumTraceSizeBytes,
-		PolicyCfgs:                    otelPolicyCfgs,
-		DecisionCache:                 args.DecisionCache.Convert(),
-	}, nil
+	// Build on the factory's default config rather than a zero-value struct: the
+	// processor requires a sampling strategy, but upstream keeps that field
+	// unexported, so CreateDefaultConfig is the only way to set it.
+	cfg := tsp.NewFactory().CreateDefaultConfig().(*tsp.Config)
+	cfg.DecisionWait = args.DecisionWait
+	cfg.DecisionWaitAfterRootReceived = args.DecisionWaitAfterRootReceived
+	cfg.NumTraces = args.NumTraces
+	cfg.BlockOnOverflow = args.BlockOnOverflow
+	cfg.ExpectedNewTracesPerSec = args.ExpectedNewTracesPerSec
+	cfg.SampleOnFirstMatch = args.SampleOnFirstMatch
+	cfg.DropPendingTracesOnShutdown = args.DropPendingTracesOnShutdown
+	cfg.MaximumTraceSizeBytes = args.MaximumTraceSizeBytes
+	cfg.NumShards = args.NumShards
+	cfg.PolicyCfgs = otelPolicyCfgs
+	cfg.DecisionCache = args.DecisionCache.Convert()
+	return cfg, nil
 }
 
 // Extensions implements processor.Arguments.

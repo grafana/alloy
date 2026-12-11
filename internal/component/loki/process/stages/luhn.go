@@ -1,83 +1,194 @@
 package stages
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
+	"unicode/utf8"
 
-	"github.com/prometheus/common/model"
+	"github.com/grafana/alloy/internal/component/common/regexp"
+	"github.com/grafana/alloy/syntax"
+)
+
+var (
+	errLuhnMinLength   = errors.New("min_length must be greater than zero")
+	errLuhnReplacement = errors.New("replacement must not be empty")
+	errLuhnEmptySource = errors.New("empty source")
 )
 
 // LuhnFilterConfig configures a processing stage that filters out Luhn-valid numbers.
 type LuhnFilterConfig struct {
-	Replacement string  `alloy:"replacement,attr,optional"`
-	Source      *string `alloy:"source,attr,optional"`
-	MinLength   int     `alloy:"min_length,attr,optional"`
-	Delimiters  string  `alloy:"delimiters,attr,optional"`
+	Replacement string        `alloy:"replacement,attr,optional"`
+	Source      *string       `alloy:"source,attr,optional"`
+	MinLength   int           `alloy:"min_length,attr,optional"`
+	Delimiters  string        `alloy:"delimiters,attr,optional"`
+	SkipRegex   regexp.Regexp `alloy:"skip_regex,attr,optional"`
 }
 
-// validateLuhnFilterConfig validates the LuhnFilterConfig.
-func validateLuhnFilterConfig(c *LuhnFilterConfig) error {
-	if c.Replacement == "" {
-		c.Replacement = "**REDACTED**"
-	}
+var (
+	_ syntax.Validator = (*LuhnFilterConfig)(nil)
+	_ syntax.Defaulter = (*LuhnFilterConfig)(nil)
+)
+
+func (c *LuhnFilterConfig) Validate() error {
 	if c.MinLength < 1 {
-		c.MinLength = 13
+		return errLuhnMinLength
+	}
+	if c.Replacement == "" {
+		return errLuhnReplacement
 	}
 	if c.Source != nil && *c.Source == "" {
-		return ErrEmptyRegexStageSource
+		return errLuhnEmptySource
 	}
 	return nil
 }
 
+func (c *LuhnFilterConfig) SetToDefault() {
+	c.Replacement = "**REDACTED**"
+	c.MinLength = 13
+}
+
+var _ entryProcessor = (*luhnFilterStage)(nil)
+
 // newLuhnFilterStage creates a new LuhnFilterStage.
-func newLuhnFilterStage(config LuhnFilterConfig) (Stage, error) {
-	if err := validateLuhnFilterConfig(&config); err != nil {
-		return nil, err
-	}
-	return toStage(&luhnFilterStage{
+func newLuhnFilterStage(config LuhnFilterConfig, opts stageOpts) *luhnFilterStage {
+	return &luhnFilterStage{
+		next:   opts.next,
 		config: &config,
-	}), nil
+	}
 }
 
 // luhnFilterStage applies Luhn algorithm filtering to log entries.
 type luhnFilterStage struct {
+	next   nextFn
 	config *LuhnFilterConfig
 }
 
-// Process implements Stage.
-func (r *luhnFilterStage) Process(labels model.LabelSet, extracted map[string]any, t *time.Time, entry *string) {
-	input := entry
-	if r.config.Source != nil {
-		value, ok := extracted[*r.config.Source]
+func (l *luhnFilterStage) process(ctx context.Context, entries []Entry) error {
+	for i := range entries {
+		entries[i] = l.processEntry(entries[i])
+	}
+	return l.next(ctx, entries)
+}
+
+func (l *luhnFilterStage) processEntry(e Entry) Entry {
+	input := e.Line
+	if l.config.Source != nil {
+		value, ok := e.Extracted[*l.config.Source]
 		if !ok {
-			return
+			return e
 		}
 		strVal, ok := value.(string)
 		if !ok {
-			return
+			return e
 		}
-		input = &strVal
+		input = strVal
 	}
 
-	if input == nil {
-		return
-	}
-
+	var updated string
 	// Replace Luhn-valid numbers in the input.
-	if r.config.Delimiters != "" {
-		updatedEntry := replaceLuhnValidNumbersWithDelimiters(*input, r.config.Replacement, r.config.MinLength, r.config.Delimiters)
-		*entry = updatedEntry
+	if !l.config.SkipRegex.IsEmpty() {
+		updated = replaceLuhnValidNumbersSkipRegex(input, l.config.Replacement, l.config.MinLength, l.config.Delimiters, &l.config.SkipRegex)
+	} else if l.config.Delimiters != "" {
+		updated = replaceLuhnValidNumbersWithDelimiters(input, l.config.Replacement, l.config.MinLength, l.config.Delimiters)
 	} else {
-		updatedEntry := replaceLuhnValidNumbers(*input, r.config.Replacement, r.config.MinLength)
-		*entry = updatedEntry
+		updated = replaceLuhnValidNumbers(input, l.config.Replacement, l.config.MinLength)
 	}
+
+	e.Line = updated
+	return e
+}
+
+// replaceLuhnValidNumbersSkipRegex scans Luhn candidates in order and only evaluates skipRegex
+// after finding the first valid candidate. The regex match cursor then only moves forward.
+func replaceLuhnValidNumbersSkipRegex(input, replacement string, minLength int, delimiters string, skipRegex *regexp.Regexp) string {
+	var output strings.Builder
+	output.Grow(len(input))
+	var currentNumber strings.Builder
+	var trailingDelimiter rune
+	numberStart := -1
+	numberEnd := -1
+	numberTextEnd := -1
+
+	var skipMatches [][]int
+	skipMatchIndex := 0
+	skipMatchesLoaded := false
+
+	// Checks if the range is skipped by the skipRegex
+	isSkipped := func(start, end int) bool {
+		if !skipMatchesLoaded { // Lazy load the skipRegex matches
+			skipMatches = skipRegex.FindAllStringIndex(input, -1)
+			skipMatchesLoaded = true
+		}
+
+		for skipMatchIndex < len(skipMatches) && skipMatches[skipMatchIndex][1] <= start {
+			skipMatchIndex++
+		}
+		if skipMatchIndex == len(skipMatches) {
+			return false
+		}
+
+		match := skipMatches[skipMatchIndex]
+		return match[0] <= start && end <= match[1]
+	}
+
+	// Flushes the current number to the output, only replacing it if it's a Luhn-valid number and not skipped.
+	flushNumber := func() {
+		if currentNumber.Len() >= minLength {
+			number, err := strconv.Atoi(currentNumber.String())
+			if err == nil && isLuhn(number) {
+				if isSkipped(numberStart, numberEnd) {
+					output.WriteString(input[numberStart:numberTextEnd])
+				} else {
+					output.WriteString(replacement)
+					if trailingDelimiter != 0 {
+						output.WriteRune(trailingDelimiter)
+					}
+				}
+			} else {
+				output.WriteString(input[numberStart:numberTextEnd])
+			}
+		} else if currentNumber.Len() > 0 {
+			output.WriteString(input[numberStart:numberTextEnd])
+		}
+
+		currentNumber.Reset()
+		trailingDelimiter = 0
+		numberStart = -1
+		numberEnd = -1
+		numberTextEnd = -1
+	}
+
+	// Iterate over the input, replacing Luhn-valid numbers.
+	for pos, char := range input {
+		switch {
+		case unicode.IsDigit(char):
+			if numberStart == -1 {
+				numberStart = pos
+			}
+			currentNumber.WriteRune(char)
+			numberEnd = pos + utf8.RuneLen(char)
+			numberTextEnd = numberEnd
+			trailingDelimiter = 0
+		case delimiters != "" && strings.ContainsRune(delimiters, char) && currentNumber.Len() > 0:
+			numberTextEnd = pos + utf8.RuneLen(char)
+			trailingDelimiter = char
+		default:
+			flushNumber()
+			output.WriteRune(char)
+		}
+	}
+	flushNumber()
+
+	return output.String()
 }
 
 // replaceLuhnValidNumbers scans the input for Luhn-valid numbers and replaces them.
 func replaceLuhnValidNumbers(input, replacement string, minLength int) string {
 	var sb strings.Builder
+	sb.Grow(len(input))
 	var currentNumber strings.Builder
 
 	flushNumber := func() {
@@ -120,6 +231,7 @@ func replaceLuhnValidNumbers(input, replacement string, minLength int) string {
 // These are separate functions to keep the base case as fast as possible, if no delimiters are needed.
 func replaceLuhnValidNumbersWithDelimiters(input, replacement string, minLength int, delimiters string) string {
 	var sb strings.Builder
+	sb.Grow(len(input))
 	var currentNumber strings.Builder
 	var currentString strings.Builder
 	var trailingDelimiter rune

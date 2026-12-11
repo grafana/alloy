@@ -1,18 +1,127 @@
 # Changelog
 
-> _Contributors should read our [contributors guide][] for instructions on how
-> to update the changelog._
+## [1.16.0](https://github.com/grafana/alloy/compare/helm-chart/1.15.0...helm-chart/1.16.0) (2026-11-12)
 
-This document contains a historical list of changes between releases. Only
-changes that impact end-user behavior are listed; changes to documentation or
-internal API changes are not present.
 
-Unreleased
+### Features 🌟
+
+* **helm:** Update to Grafana Alloy v1.22.0
+
+## [1.15.0](https://github.com/grafana/alloy/compare/helm-chart/1.14.4...helm-chart/1.15.0) (2026-10-29)
+
+### Enhancements
+
+- Add `image.distroless` option to use the distroless variant of the Alloy image. Has no effect when `image.digest` is set. (@x1unix)
+
+1.14.4 (2026-10-28)
+----------
+
+### Enhancements
+
+- Update to Grafana Alloy v1.21.3 (@ptodev)
+
+1.14.3 (2026-10-22)
+----------
+
+### Enhancements
+
+- Update to Grafana Alloy v1.21.2 (@jharvey10)
+
+1.14.2 (2026-10-22)
+----------
+
+### Enhancements
+
+- Update the `prometheus-config-reloader` image from v0.94.0 to v0.94.2, which rebuilds it with an updated Go toolchain and base image. (@kgeckhart)
+
+1.14.1 (2026-10-21)
+----------
+
+### Enhancements
+
+- Update to Grafana Alloy v1.21.1 (@kgeckhart)
+
+1.14.0 (2026-10-19)
+----------
+
+### Enhancements
+
+- Update to Grafana Alloy v1.21.0 (@thampiotr)
+- Add `alloy.resizePolicy` and `configReloader.resizePolicy` to configure in-place resource resize behavior for each container. (@younsl)
+
+1.13.1 (2026-09-28)
+----------
+
+### Enhancements
+
+- Update to Grafana Alloy v1.20.1 (@kgeckhart)
+
+1.13.0 (2026-09-25)
+----------
+
+### Enhancements
+
+- Add `controller.dnsConfig` to configure the pod's DNS settings (`nameservers`, `searches`, `options`). (@younsl)
+- Update the `prometheus-config-reloader` image from v0.91.0 to v0.94.0. (@ptodev)
+- Allow setting `trafficDistribution` in the service spec. (@agermel)
+- Update to Grafana Alloy v1.20.0 (@ptodev)
+
+1.12.1 (2026-08-26)
+----------
+
+### Enhancements
+
+- Update to Grafana Alloy v1.19.2 (@dehaansa)
+
+1.12.0 (2026-08-24)
+----------
+
+### Enhancements
+
+- Update to Grafana Alloy v1.19.0 (@dehaansa)
+
+1.11.1 (2026-08-06)
+----------
+
+### Enhancements
+
+- Harden the default `securityContext` for the config reloader sidecar: disable privilege escalation, use a read-only root filesystem, drop all capabilities, run as non-root, and set the `RuntimeDefault` seccomp profile. (@petewall)
+
+- Update to Grafana Alloy v1.18.1 (@blewis12)
+
+1.11.0 (2026-07-20)
+----------
+
+### Enhancements
+
+- Add `alloy.command` to override the entrypoint command for the Alloy container. This makes it possible to launch the Alloy binary from its image path when running as a HostProcess container on Windows nodes. (@petewall)
+
+- Update to Grafana Alloy v1.18.0 (@blewis12)
+
+1.10.1 (2026-06-29)
+----------
+
+### Enhancements
+
+- Update to Grafana Alloy v1.17.1 (@x1unix)
+
+1.10.0 (2026-06-12)
+----------
+
+### Enhancements
+
+- Allow configuring of the alloy service externalTrafficPolicy (@at-blacknight)
+
+- Update to Grafana Alloy v1.17.0 (@kgeckhart)
+
+1.9.0 (2026-06-08)
 ----------
 
 ### Enhancements
 
 - Add `controller.autoscaling.horizontal.externalHPA` to support externally-managed HPAs (e.g. KEDA `ScaledObject`s). When set to `true`, the chart omits `spec.replicas` from the workload and does not render its own HorizontalPodAutoscaler. Mutually exclusive with `horizontal.enabled`. (#6311)
+
+- Update to Grafana Alloy v1.16.3 (@kgeckhart)
 
 ### Bug fixes
 

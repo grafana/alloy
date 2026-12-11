@@ -33,7 +33,7 @@ func Test(t *testing.T) {
 	httpAddr := componenttest.GetFreeAddr(t)
 
 	ctx := componenttest.TestContext(t)
-	l := util.TestAlloyLogger(t)
+	l := util.TestLogger(t)
 
 	ctrl, err := componenttest.NewControllerFromID(l, "otelcol.receiver.otlp")
 	require.NoError(t, err)
@@ -82,7 +82,7 @@ func Test(t *testing.T) {
 		})
 		for bo.Ongoing() {
 			if err := request(); err != nil {
-				l.Slog().Error("failed to send traces", "err", err)
+				l.Error("failed to send traces", "err", err)
 				bo.Wait()
 				continue
 			}
@@ -150,7 +150,9 @@ func TestUnmarshalDefault(t *testing.T) {
 					NetAddr:               confignet.AddrConfig{Endpoint: "0.0.0.0:4318", Transport: confignet.TransportTypeTCP},
 					CompressionAlgorithms: []string{"", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"},
 					CORS:                  configoptional.Some[confighttp.CORSConfig](confighttp.CORSConfig{}),
-					KeepAlivesEnabled:     true,
+					Keepalive:             configoptional.Some(confighttp.KeepaliveServerConfig{IdleTimeout: 1 * time.Minute}),
+					ReadHeaderTimeout:     1 * time.Minute,
+					WriteTimeout:          30 * time.Second,
 				},
 				TracesURLPath:  "/v1/traces",
 				MetricsURLPath: "/v1/metrics",
@@ -229,7 +231,6 @@ func TestDebugMetricsConfig(t *testing.T) {
 			`,
 			expected: otelcolCfg.DebugMetricsArguments{
 				DisableHighCardinalityMetrics: true,
-				Level:                         otelcolCfg.LevelDetailed,
 			},
 		},
 		{
@@ -245,7 +246,6 @@ func TestDebugMetricsConfig(t *testing.T) {
 			`,
 			expected: otelcolCfg.DebugMetricsArguments{
 				DisableHighCardinalityMetrics: false,
-				Level:                         otelcolCfg.LevelDetailed,
 			},
 		},
 		{
@@ -261,7 +261,6 @@ func TestDebugMetricsConfig(t *testing.T) {
 			`,
 			expected: otelcolCfg.DebugMetricsArguments{
 				DisableHighCardinalityMetrics: true,
-				Level:                         otelcolCfg.LevelDetailed,
 			},
 		},
 	}

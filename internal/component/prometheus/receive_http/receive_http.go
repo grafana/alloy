@@ -10,12 +10,16 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/exp/api/remote"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/prometheus/model/exemplar"
+	"github.com/prometheus/prometheus/model/histogram"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
 	promremote "github.com/prometheus/prometheus/storage/remote"
 
 	"github.com/grafana/alloy/internal/component"
 	fnet "github.com/grafana/alloy/internal/component/common/net"
 	alloyprom "github.com/grafana/alloy/internal/component/prometheus"
+	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/labelstore"
 	"github.com/grafana/alloy/internal/util"
@@ -34,8 +38,8 @@ func init() {
 }
 
 type Arguments struct {
-	Server    *fnet.ServerConfig   `alloy:",squash"`
-	ForwardTo []storage.Appendable `alloy:"forward_to,attr"`
+	Server    *fnet.ServerConfig     `alloy:",squash"`
+	ForwardTo []storage.AppendableV2 `alloy:"forward_to,attr"`
 
 	// Whether the metric metadata should be passed to the downstream components.
 	AppendMetadata bool `alloy:"append_metadata,attr,optional"`
@@ -104,12 +108,10 @@ func New(opts component.Options, args Arguments) (*Component, error) {
 	c := &Component{
 		opts: opts,
 		handler: promremote.NewWriteHandler(
-			opts.SLogger,
+			opts.Logger,
 			opts.Registerer,
-			fanout,
+			stZeroingAppendable{fanout},
 			supportedRemoteWriteProtoMsgs,
-			// This is for ingestCTZeroSample which was deprecated in favor of a new StartTime behavior that has not been implemented yet
-			false,
 			args.EnableTypeAndUnitLabels,
 			args.AppendMetadata,
 		),
@@ -133,7 +135,7 @@ func (c *Component) Run(ctx context.Context) error {
 	}()
 
 	<-ctx.Done()
-	c.opts.SLogger.Info("terminating due to context done")
+	c.opts.Logger.Info("terminating due to context done")
 	return nil
 }
 
@@ -178,7 +180,7 @@ func (c *Component) createNewServer(args Arguments) (*fnet.TargetServer, error) 
 	c.uncheckedCollector.SetCollector(serverRegistry)
 
 	s, err := fnet.NewTargetServer(
-		c.opts.SLogger,
+		c.opts.Logger,
 		"prometheus_receive_http",
 		serverRegistry,
 		args.Server,
@@ -197,4 +199,33 @@ func (c *Component) shutdownServer() {
 		c.server.StopAndShutdown()
 		c.server = nil
 	}
+}
+
+// stZeroingAppendable removes the start timestamp from every sample. The
+// Prometheus write handler always passes it on. Without this wrapper, the
+// V1-as-V2 adapter turns it into an extra zero sample. Earlier versions of
+// this component did not create these samples, so this wrapper keeps that
+// behavior.
+type stZeroingAppendable struct {
+	storage.AppendableV2
+}
+
+func (a stZeroingAppendable) AppenderV2(ctx context.Context) storage.AppenderV2 {
+	return stZeroingAppender{a.AppendableV2.AppenderV2(ctx)}
+}
+
+type stZeroingAppender struct {
+	storage.AppenderV2
+}
+
+var _ storage.ExemplarAppenderV2 = stZeroingAppender{}
+
+func (a stZeroingAppender) Append(ref storage.SeriesRef, ls labels.Labels, _, t int64, v float64, h *histogram.Histogram, fh *histogram.FloatHistogram, opts storage.AppendV2Options) (storage.SeriesRef, error) {
+	return a.AppenderV2.Append(ref, ls, 0, t, v, h, fh, opts)
+}
+
+// AppendExemplars forwards the exemplars to the wrapped appender. The write
+// handler requires this method.
+func (a stZeroingAppender) AppendExemplars(ref storage.SeriesRef, ls labels.Labels, exemplars []exemplar.Exemplar) (storage.SeriesRef, error) {
+	return adapter.AppendExemplars(a.AppenderV2, ref, ls, exemplars)
 }

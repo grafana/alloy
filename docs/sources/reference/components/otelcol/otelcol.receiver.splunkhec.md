@@ -39,18 +39,22 @@ otelcol.receiver.splunkhec "<LABEL>" {
 
 You can use the following arguments with `otelcol.receiver.splunkhec`:
 
-| Name                       | Type                       | Description                                                                                                    | Default                                                    | Required |
-|----------------------------|----------------------------|----------------------------------------------------------------------------------------------------------------|------------------------------------------------------------|----------|
-| `access_token_passthrough` | `bool`                     | If enabled preserves incoming access token as a attribute `com.splunk.hec.access_token`                        | `false`                                                    | no       |
-| `auth`                     | `capsule(otelcol.Handler)` | Handler from an `otelcol.auth` component to use for authenticating requests.                                   |                                                            | no       |
-| `compression_algorithms`   | `list(string)`             | A list of compression algorithms the server can accept.                                                        | `["", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"]` | no       |
-| `endpoint`                 | `string`                   | `host:port` to listen for traffic on.                                                                          | `"localhost:8088"`                                         | no       |
-| `health_path`              | `string`                   | The path reporting health checks.                                                                              | `"/services/collector/health"`                             | no       |
-| `include_metadata`         | `bool`                     | Propagate incoming connection metadata to downstream consumers.                                                | `false`                                                    | no       |
-| `keep_alives_enabled`      | `boolean`                  | Whether or not HTTP keep-alives are enabled                                                                    | `true`                                                     | no       |
-| `max_request_body_size`    | `string`                   | Maximum request body size the server will allow.                                                               | `"20MiB"`                                                  | no       |
-| `raw_path`                 | `string`                   | The path accepting raw HEC events. Only applies when the receiver is used for logs.                            | `"/services/collector/raw"`                                | no       |
-| `splitting`                | `string`                   | Defines the splitting strategy used by the receiver when ingesting raw events. Can be set to "line" or "none". | `"line"`                                                   | no       |
+| Name                       | Type                       | Description                                                                                                                     | Default                                                    | Required |
+|----------------------------|----------------------------|---------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------|----------|
+| `access_token_passthrough` | `bool`                     | If enabled preserves incoming access token as a attribute `com.splunk.hec.access_token`                                         | `false`                                                    | no       |
+| `auth`                     | `capsule(otelcol.Handler)` | Handler from an `otelcol.auth` component to use for authenticating requests.                                                    |                                                            | no       |
+| `compression_algorithms`   | `list(string)`             | A list of compression algorithms the server can accept.                                                                         | `["", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"]` | no       |
+| `endpoint`                 | `string`                   | `host:port` to listen for traffic on.                                                                                           | `"localhost:8088"`                                         | no       |
+| `health_path`              | `string`                   | The path reporting health checks.                                                                                               | `"/services/collector/health"`                             | no       |
+| `idle_timeout`             | `duration`                 | Maximum idle time before closing a keep-alive connection.                                                                       | `"1m"`                                                     | no       |
+| `include_metadata`         | `bool`                     | Propagate incoming connection metadata to downstream consumers.                                                                 | `false`                                                    | no       |
+| `keep_alives_enabled`      | `boolean`                  | Deprecated. HTTP keep-alives are always on. If you set this argument to `false`, {{< param "PRODUCT_NAME" >}} returns an error. | `true`                                                     | no       |
+| `max_request_body_size`    | `string`                   | Maximum request body size the server allows.                                                                                    | `"20MiB"`                                                  | no       |
+| `raw_path`                 | `string`                   | The path accepting raw HEC events. Only applies when the receiver is used for logs.                                             | `"/services/collector/raw"`                                | no       |
+| `read_header_timeout`      | `duration`                 | Maximum time allowed to read request headers.                                                                                   | `"1m"`                                                     | no       |
+| `read_timeout`             | `duration`                 | Maximum time allowed to read an HTTP request, including the body.                                                               | `""`                                                       | no       |
+| `splitting`                | `string`                   | Defines the splitting strategy used by the receiver when ingesting raw events. Can be set to "line" or "none".                  | `"line"`                                                   | no       |
+| `write_timeout`            | `duration`                 | Maximum time allowed to write an HTTP response.                                                                                 | `"30s"`                                                    | no       |
 
 By default, `otelcol.receiver.splunkhec` listens for HTTP connections on `localhost:8088`.
 To expose the HTTP server to other machines on your network, configure `endpoint` with the IP address to listen on, or `0.0.0.0:8088` to listen on all network interfaces.
@@ -67,6 +71,7 @@ You can use the following blocks with `otelcol.receiver.splunkhec`:
 | Block                                                      | Description                                                                | Required |
 | ---------------------------------------------------------- | -------------------------------------------------------------------------- | -------- |
 | [`output`][output]                                         | Configures where to send received telemetry data.                          | yes      |
+| [`keepalive`][keepalive]                                   | Configures keepalive settings for the HTTP server.                        | no       |
 | [`cors`][cors]                                             | Configures CORS for the HTTP server.                                       | no       |
 | [`debug_metrics`][debug_metrics]                           | Configures the metrics that this component generates to monitor its state. | no       |
 | [`hec_metadata_to_otel_attrs`][hec_metadata_to_otel_attrs] | Configures OpenTelemetry attributes from HEC metadata.                     | no       |
@@ -75,6 +80,7 @@ You can use the following blocks with `otelcol.receiver.splunkhec`:
 
 [tls]: #tls
 [tpm]: #tpm
+[keepalive]: #keepalive
 [cors]: #cors
 [debug_metrics]: #debug_metrics
 [output]: #output
@@ -99,17 +105,24 @@ You must specify the `output` block, but all its arguments are optional.
 By default, telemetry data is dropped.
 Configure the `metrics` and `logs` arguments accordingly to send telemetry data to other components.
 
+### `keepalive`
+
+The `keepalive` block configures HTTP keep-alive settings for the HTTP server.
+
+{{< docs/shared lookup="reference/components/otelcol-keepalive-server-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
+
 ### `cors`
 
 The `cors` block configures CORS settings for an HTTP server.
 
 The following arguments are supported:
 
-| Name              | Type           | Description                                              | Default                | Required |
-|-------------------|----------------|----------------------------------------------------------|------------------------|----------|
-| `allowed_headers` | `list(string)` | Accepted headers from CORS requests.                     | `["X-Requested-With"]` | no       |
-| `allowed_origins` | `list(string)` | Allowed values for the `Origin` header.                  |                        | no       |
-| `max_age`         | `number`       | Configures the `Access-Control-Max-Age` response header. |                        | no       |
+| Name              | Type           | Description                                                     | Default                | Required |
+|-------------------|----------------|-----------------------------------------------------------------|------------------------|----------|
+| `allowed_headers` | `list(string)` | Accepted headers from CORS requests.                            | `["X-Requested-With"]` | no       |
+| `allowed_origins` | `list(string)` | Allowed values for the `Origin` header.                         |                        | no       |
+| `exposed_headers` | `list(string)` | Configures the `Access-Control-Expose-Headers` response header. |                        | no       |
+| `max_age`         | `number`       | Configures the `Access-Control-Max-Age` response header.        |                        | no       |
 
 The `allowed_headers` specifies which headers are acceptable from a CORS request.
 The following headers are always implicitly allowed:

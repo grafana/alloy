@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +19,8 @@ import (
 
 	"github.com/DataDog/go-sqllexer"
 	"github.com/blang/semver/v4"
+	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
@@ -25,8 +29,7 @@ import (
 )
 
 const (
-	ExplainPlanCollector   = "explain_plans"
-	OP_EXPLAIN_PLAN_OUTPUT = "explain_plan_output"
+	ExplainPlanCollector = "explain_plans"
 )
 
 const selectQueriesForExplainPlanTemplate = `
@@ -43,6 +46,29 @@ const selectQueriesForExplainPlanTemplate = `
 		%s`
 
 const selectExplainPlanPrefix = `EXPLAIN (FORMAT JSON) EXECUTE `
+
+// selectDebugExplainPlanPrefix is only used when verbose plans are logged, for the extra plan
+// that is logged next to the regular one. VERBOSE adds the schema of every relation and the
+// columns each node outputs, SETTINGS adds the non-default settings that affect planning.
+// Neither runs the query. SETTINGS needs PostgreSQL 12, like the plan_cache_mode the collector
+// already sets.
+const selectDebugExplainPlanPrefix = `EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) EXECUTE `
+
+// disablePartitionPruning is run before the debug plan. Binding NULL to every parameter makes
+// the executor prune all partitions of a partitioned table when it starts up, which leaves an
+// empty Append node with only "Subplans Removed" in the regular plan.
+const disablePartitionPruning = `SET enable_partition_pruning = off`
+
+// discardPlans drops the cached plans of the session. The first EXECUTE of a prepared statement
+// caches its generic plan, pruning information included, and a later EXECUTE reuses it whatever
+// enable_partition_pruning says, so the plan has to be dropped for the debug plan to be built
+// again with pruning off.
+const discardPlans = `DISCARD PLANS`
+
+// maxVerbosePlanLogBytes bounds the logged verbose plan, measured after redaction and base64
+// encoding. A plan with every partition of a table with a thousand of them is 340 KB, past the
+// 256 KB a Loki entry can be, and an entry that is too large is rejected.
+const maxVerbosePlanLogBytes = 200_000
 
 var unrecoverablePostgresSQLErrors = []string{
 	"pq: permission denied",
@@ -190,13 +216,21 @@ func (p *PlanNode) totalCost() *float64 {
 }
 
 type queryInfo struct {
-	datname      string
-	queryId      string
-	queryText    string
-	failureCount int
-	uniqueKey    string
-	calls        int64
-	callsReset   time.Time
+	datname    string
+	queryId    string
+	queryText  string
+	uniqueKey  string
+	calls      int64
+	callsReset time.Time
+}
+
+type processedQueryInfo struct {
+	calls      int64
+	callsReset time.Time
+}
+
+func explainPlanQueryKey(datname, queryId string) string {
+	return fmt.Sprintf("%s:%s", datname, queryId)
 }
 
 func newQueryInfo(datname, queryId, queryText string, calls int64, callsReset time.Time) *queryInfo {
@@ -204,7 +238,7 @@ func newQueryInfo(datname, queryId, queryText string, calls int64, callsReset ti
 		datname:    datname,
 		queryId:    queryId,
 		queryText:  queryText,
-		uniqueKey:  datname + queryId,
+		uniqueKey:  explainPlanQueryKey(datname, queryId),
 		calls:      calls,
 		callsReset: callsReset,
 	}
@@ -216,9 +250,16 @@ type ExplainPlansArguments struct {
 	ScrapeInterval   time.Duration
 	PerScrapeRatio   float64
 	ExcludeDatabases []string
+	IncludeDatabases []string
 	ExcludeUsers     []string
+	IncludeUsers     []string
 	EntryHandler     loki.EntryHandler
 	DBVersion        string
+	TableRegistry    *TableRegistry
+
+	// LogVerbosePlans makes the collector run a second, verbose plan of every query and log it
+	// at debug level. It has no effect unless the log level is debug.
+	LogVerbosePlans bool
 
 	Logger *slog.Logger
 }
@@ -230,13 +271,19 @@ type ExplainPlans struct {
 	dbConnectionFactory databaseConnectionFactory
 	scrapeInterval      time.Duration
 	queryCache          map[string]*queryInfo
-	queryDenylist       map[string]*queryInfo
-	finishedQueryCache  map[string]*queryInfo
+	queryDenylist       map[string]struct{}
+	finishedQueryCache  map[string]processedQueryInfo
 	excludeDatabases    []string
+	includeDatabases    []string
 	excludeUsers        []string
+	includeUsers        []string
 	perScrapeRatio      float64
+	logVerbosePlans     bool
 	currentBatchSize    int
 	entryHandler        loki.EntryHandler
+	tableRegistry       *TableRegistry
+	lastEmittedAt       map[string]time.Time
+	now                 func() time.Time
 	logger              *slog.Logger
 	running             *atomic.Bool
 	ctx                 context.Context
@@ -251,12 +298,18 @@ func NewExplainPlan(args ExplainPlansArguments) (*ExplainPlans, error) {
 		dbConnectionFactory: defaultDbConnectionFactory,
 		scrapeInterval:      args.ScrapeInterval,
 		perScrapeRatio:      args.PerScrapeRatio,
+		logVerbosePlans:     args.LogVerbosePlans,
 		excludeDatabases:    args.ExcludeDatabases,
+		includeDatabases:    args.IncludeDatabases,
 		excludeUsers:        args.ExcludeUsers,
+		includeUsers:        args.IncludeUsers,
 		queryCache:          make(map[string]*queryInfo),
-		queryDenylist:       make(map[string]*queryInfo),
-		finishedQueryCache:  make(map[string]*queryInfo),
+		queryDenylist:       make(map[string]struct{}),
+		finishedQueryCache:  make(map[string]processedQueryInfo),
+		lastEmittedAt:       make(map[string]time.Time),
+		now:                 time.Now,
 		entryHandler:        args.EntryHandler,
+		tableRegistry:       args.TableRegistry,
 		logger:              args.Logger.With("collector", ExplainPlanCollector),
 		running:             atomic.NewBool(false),
 	}
@@ -271,11 +324,46 @@ func NewExplainPlan(args ExplainPlansArguments) (*ExplainPlans, error) {
 	return ep, nil
 }
 
+func (c *ExplainPlans) currentTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *ExplainPlans) isThrottled(key string) bool {
+	last, ok := c.lastEmittedAt[key]
+	return ok && c.currentTime().Sub(last) < database_observability.EmitInterval
+}
+
+func (c *ExplainPlans) recordEmission(key string) {
+	if c.lastEmittedAt == nil {
+		c.lastEmittedAt = make(map[string]time.Time)
+	}
+	c.lastEmittedAt[key] = c.currentTime()
+}
+
+func (c *ExplainPlans) markFinished(qi *queryInfo) {
+	if c.finishedQueryCache == nil {
+		c.finishedQueryCache = make(map[string]processedQueryInfo)
+	}
+	c.finishedQueryCache[qi.uniqueKey] = processedQueryInfo{
+		calls:      qi.calls,
+		callsReset: qi.callsReset,
+	}
+}
+
+func (c *ExplainPlans) pruneThrottle(seen map[string]struct{}) {
+	for key := range c.lastEmittedAt {
+		if _, ok := seen[key]; !ok {
+			delete(c.lastEmittedAt, key)
+		}
+	}
+}
+
 func (c *ExplainPlans) sendExplainPlansOutput(schemaName string, digest string, generatedAt string, result database_observability.ExplainProcessingResult, reason string, plan *database_observability.ExplainPlanNode) error {
 	output := &database_observability.ExplainPlanOutput{
 		Metadata: database_observability.ExplainPlanMetadataInfo{
-			DatabaseEngine:         "PostgreSQL",
-			DatabaseVersion:        c.dbVersion.String(),
 			QueryIdentifier:        digest,
 			GeneratedAt:            generatedAt,
 			ProcessingResult:       result,
@@ -292,7 +380,7 @@ func (c *ExplainPlans) sendExplainPlansOutput(schemaName string, digest string, 
 	}
 
 	logMessage := fmt.Sprintf(
-		`schema="%s" digest="%s" explain_plan_output="%s"`,
+		`schema=%q digest=%q explain_plan_output=%q`,
 		schemaName,
 		digest,
 		base64.StdEncoding.EncodeToString(explainPlanOutputJSON),
@@ -300,9 +388,10 @@ func (c *ExplainPlans) sendExplainPlansOutput(schemaName string, digest string, 
 
 	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 		logging.LevelInfo,
-		OP_EXPLAIN_PLAN_OUTPUT,
+		database_observability.OP_EXPLAIN_PLAN_OUTPUT,
 		logMessage,
 	)
+	c.recordEmission(explainPlanQueryKey(schemaName, digest))
 
 	return nil
 }
@@ -356,11 +445,12 @@ func (c *ExplainPlans) Stop() {
 func (c *ExplainPlans) populateQueryCache(ctx context.Context) error {
 	var selectStatement string
 	var resetTS time.Time
-	excludedDatabasesClause := buildExcludedDatabasesClause(c.excludeDatabases)
-	excludedUsersClause := buildExcludedUsersClause(c.excludeUsers, "pg_get_userbyid(s.userid)")
+	databasesClause := buildDatabaseFilterClause(c.excludeDatabases, c.includeDatabases, "d.datname")
+	usersClause := buildUserFilterClause(c.excludeUsers, c.includeUsers, "pg_get_userbyid(s.userid)")
 	version17Plus := semver.MustParseRange(">=17.0.0")(c.dbVersion)
 	if version17Plus {
-		selectStatement = fmt.Sprintf(selectQueriesForExplainPlanTemplate, "s.stats_since", excludedDatabasesClause, excludedUsersClause)
+		// nosemgrep: go.lang.security.audit.database.string-formatted-query.string-formatted-query
+		selectStatement = fmt.Sprintf(selectQueriesForExplainPlanTemplate, "s.stats_since", databasesClause, usersClause) // #nosec G201 -- filter values are quote-escaped before interpolation
 	} else {
 		statReset := c.dbConnection.QueryRowContext(ctx, "SELECT stats_reset FROM pg_stat_statements_info")
 		if err := statReset.Err(); err != nil {
@@ -369,7 +459,8 @@ func (c *ExplainPlans) populateQueryCache(ctx context.Context) error {
 		if err := statReset.Scan(&resetTS); err != nil {
 			return fmt.Errorf("failed to scan stats reset time for explain plans: %w", err)
 		}
-		selectStatement = fmt.Sprintf(selectQueriesForExplainPlanTemplate, "NOW() AT TIME ZONE 'UTC' AS stats_since", excludedDatabasesClause, excludedUsersClause)
+		// nosemgrep: go.lang.security.audit.database.string-formatted-query.string-formatted-query
+		selectStatement = fmt.Sprintf(selectQueriesForExplainPlanTemplate, "NOW() AT TIME ZONE 'UTC' AS stats_since", databasesClause, usersClause) // #nosec G201 -- filter values are quote-escaped before interpolation
 	}
 
 	rs, err := c.dbConnection.QueryContext(ctx, selectStatement)
@@ -378,6 +469,7 @@ func (c *ExplainPlans) populateQueryCache(ctx context.Context) error {
 	}
 	defer rs.Close()
 
+	seen := make(map[string]struct{})
 	for rs.Next() {
 		generatedAt := time.Now().Format(time.RFC3339)
 		var datname, queryId, query string
@@ -392,37 +484,46 @@ func (c *ExplainPlans) populateQueryCache(ctx context.Context) error {
 			statsReset = ls
 		}
 		qi := newQueryInfo(datname, queryId, query, calls, statsReset)
-		if _, ok := c.queryDenylist[qi.uniqueKey]; !ok {
-			if previous, ok := c.finishedQueryCache[qi.uniqueKey]; ok {
-				if calls == previous.calls {
-					continue
+		seen[qi.uniqueKey] = struct{}{}
+
+		if _, ok := c.queryDenylist[qi.uniqueKey]; ok {
+			if !c.isThrottled(qi.uniqueKey) {
+				err := c.sendExplainPlansOutput(
+					datname,
+					queryId,
+					generatedAt,
+					database_observability.ExplainProcessingResultSkipped,
+					"query denylisted",
+					nil,
+				)
+				if err != nil {
+					c.logger.Error("failed to send denylisted query skip explain plan output", "err", err)
 				}
-				if calls < previous.calls && (statsReset.Equal(previous.callsReset) || statsReset.Before(previous.callsReset)) {
-					continue
-				}
-				delete(c.finishedQueryCache, qi.uniqueKey)
-			}
-			c.queryCache[qi.uniqueKey] = qi
-		} else {
-			err := c.sendExplainPlansOutput(
-				datname,
-				queryId,
-				generatedAt,
-				database_observability.ExplainProcessingResultSkipped,
-				"query denylisted",
-				nil,
-			)
-			if err != nil {
-				c.logger.Error("failed to send denylisted query skip explain plan output", "err", err)
 			}
 			continue
 		}
+
+		if previous, ok := c.finishedQueryCache[qi.uniqueKey]; ok {
+			if calls == previous.calls {
+				continue
+			}
+			if calls < previous.calls && (statsReset.Equal(previous.callsReset) || statsReset.Before(previous.callsReset)) {
+				continue
+			}
+		}
+		if c.isThrottled(qi.uniqueKey) {
+			c.markFinished(qi)
+			continue
+		}
+		delete(c.finishedQueryCache, qi.uniqueKey)
+		c.queryCache[qi.uniqueKey] = qi
 	}
 
 	if err := rs.Err(); err != nil {
 		return fmt.Errorf("failed to iterate query rows for explain plans: %w", err)
 	}
 
+	c.pruneThrottle(seen)
 	c.currentBatchSize = int(math.Ceil(float64(len(c.queryCache)) * c.perScrapeRatio))
 	c.logger.Debug("populated query cache", "count", len(c.queryCache), "batch_size", c.currentBatchSize)
 	return nil
@@ -437,132 +538,178 @@ func (c *ExplainPlans) fetchExplainPlans(ctx context.Context) error {
 
 	processedCount := 0
 	for _, qi := range c.queryCache {
-		generatedAt := time.Now().Format(time.RFC3339)
-		nonRecoverableFailureOccurred := false
+		if c.isThrottled(qi.uniqueKey) {
+			c.markFinished(qi)
+			delete(c.queryCache, qi.uniqueKey)
+			continue
+		}
 		if processedCount >= c.currentBatchSize {
 			break
 		}
-		logger := c.logger.With("query_id", qi.queryId)
 
-		defer func(nonRecoverableFailureOccurred *bool) {
-			if *nonRecoverableFailureOccurred {
-				qi.failureCount++
-				c.queryDenylist[qi.uniqueKey] = qi
-			} else {
-				c.finishedQueryCache[qi.uniqueKey] = qi
-			}
-			delete(c.queryCache, qi.uniqueKey)
-			processedCount++
-		}(&nonRecoverableFailureOccurred)
-
-		if strings.HasSuffix(qi.queryText, "...") {
-			err := c.sendExplainPlansOutput(
-				qi.datname,
-				qi.queryId,
-				generatedAt,
-				database_observability.ExplainProcessingResultSkipped,
-				"query is truncated",
-				nil,
-			)
-			if err != nil {
-				c.logger.Error("failed to send truncated query skip explain plan output", "err", err)
-			}
-			continue
+		if c.processExplainPlan(ctx, qi) {
+			c.queryDenylist[qi.uniqueKey] = struct{}{}
+		} else {
+			c.markFinished(qi)
 		}
-
-		containsReservedWord, err := database_observability.ContainsReservedKeywords(qi.queryText, database_observability.ExplainReservedWordDenyList, sqllexer.DBMSPostgres)
-		if err != nil {
-			logger.Error("failed to check for reserved keywords", "err", err)
-			err := c.sendExplainPlansOutput(
-				qi.datname,
-				qi.queryId,
-				generatedAt,
-				database_observability.ExplainProcessingResultError,
-				fmt.Sprintf("failed to check for reserved keywords: %s", err.Error()),
-				nil,
-			)
-			if err != nil {
-				c.logger.Error("failed to send reserved keyword check error explain plan output", "err", err)
-			}
-			continue
-		}
-
-		if containsReservedWord {
-			err := c.sendExplainPlansOutput(
-				qi.datname,
-				qi.queryId,
-				generatedAt,
-				database_observability.ExplainProcessingResultSkipped,
-				"query contains reserved word",
-				nil,
-			)
-			if err != nil {
-				c.logger.Error("failed to send reserved keyword check error explain plan output", "err", err)
-			}
-			continue
-		}
-
-		logger = logger.With("datname", qi.datname)
-
-		byteExplainPlanJSON, err := c.fetchExplainPlanJSON(ctx, *qi)
-		if err != nil {
-			logger.Debug("failed to fetch explain plan json bytes", "err", err)
-			for _, code := range unrecoverablePostgresSQLErrors {
-				if strings.Contains(err.Error(), code) {
-					nonRecoverableFailureOccurred = true
-					break
-				}
-			}
-			continue
-		}
-
-		if len(byteExplainPlanJSON) == 0 {
-			logger.Error("explain plan json bytes is empty")
-			nonRecoverableFailureOccurred = true
-			continue
-		}
-
-		if !utf8.Valid(byteExplainPlanJSON) {
-			logger.Error("explain plan json bytes is not valid UTF-8")
-			nonRecoverableFailureOccurred = true
-			continue
-		}
-
-		redactedByteExplainPlanJSON := database_observability.RedactSql(string(byteExplainPlanJSON))
-
-		logger.Debug("db native explain plan", "db_native_explain_plan", base64.StdEncoding.EncodeToString([]byte(redactedByteExplainPlanJSON)))
-
-		explainPlanOutput, genErr := newExplainPlanOutput(byteExplainPlanJSON)
-		explainPlanOutputJSON, err := json.Marshal(explainPlanOutput)
-		if err != nil {
-			logger.Error("failed to marshal explain plan output", "err", err)
-			nonRecoverableFailureOccurred = true
-			continue
-		}
-
-		if genErr != nil {
-			logger.Error(
-				"failed to create explain plan output",
-				"incomplete_explain_plan", base64.StdEncoding.EncodeToString(explainPlanOutputJSON),
-				"err", genErr,
-			)
-			nonRecoverableFailureOccurred = true
-			continue
-		}
-
-		if err := c.sendExplainPlansOutput(
-			qi.datname,
-			qi.queryId,
-			generatedAt,
-			database_observability.ExplainProcessingResultSuccess,
-			"",
-			explainPlanOutput,
-		); err != nil {
-			c.logger.Error("failed to send explain plan output", "err", err)
-		}
+		delete(c.queryCache, qi.uniqueKey)
+		processedCount++
 	}
 
 	return nil
+}
+
+// processExplainPlan processes a single query from the cache.
+// Returns true if the query encountered a non-recoverable failure and should be denylisted.
+func (c *ExplainPlans) processExplainPlan(ctx context.Context, qi *queryInfo) bool {
+	generatedAt := time.Now().Format(time.RFC3339)
+	logger := c.logger.With("query_id", qi.queryId)
+
+	if strings.HasSuffix(qi.queryText, "...") {
+		err := c.sendExplainPlansOutput(
+			qi.datname,
+			qi.queryId,
+			generatedAt,
+			database_observability.ExplainProcessingResultSkipped,
+			"query is truncated",
+			nil,
+		)
+		if err != nil {
+			c.logger.Error("failed to send truncated query skip explain plan output", "err", err)
+		}
+		return false
+	}
+
+	containsReservedWord, err := database_observability.ContainsReservedKeywords(qi.queryText, database_observability.ExplainReservedWordDenyList, sqllexer.DBMSPostgres)
+	if err != nil {
+		logger.Error("failed to check for reserved keywords", "err", err)
+		sendErr := c.sendExplainPlansOutput(
+			qi.datname,
+			qi.queryId,
+			generatedAt,
+			database_observability.ExplainProcessingResultError,
+			fmt.Sprintf("failed to check for reserved keywords: %s", err.Error()),
+			nil,
+		)
+		if sendErr != nil {
+			logger.Error("failed to send reserved keyword check error explain plan output", "err", sendErr)
+		}
+		return false
+	}
+
+	if containsReservedWord {
+		sendErr := c.sendExplainPlansOutput(
+			qi.datname,
+			qi.queryId,
+			generatedAt,
+			database_observability.ExplainProcessingResultSkipped,
+			"query contains reserved word",
+			nil,
+		)
+		if sendErr != nil {
+			logger.Error("failed to send reserved keyword skip explain plan output", "err", sendErr)
+		}
+		return false
+	}
+
+	logger = logger.With("datname", qi.datname)
+
+	debugEnabled := logger.Enabled(ctx, slog.LevelDebug)
+	byteExplainPlanJSON, debugExplainPlanJSON, err := c.fetchExplainPlanJSON(ctx, *qi, debugEnabled && c.logVerbosePlans)
+	if err != nil {
+		logger.Debug("failed to fetch explain plan json bytes", "err", err)
+		return isUnrecoverablePostgresSQLError(err)
+	}
+
+	if len(byteExplainPlanJSON) == 0 {
+		logger.Error("explain plan json bytes is empty")
+		return true
+	}
+
+	if !utf8.Valid(byteExplainPlanJSON) {
+		logger.Error("explain plan json bytes is not valid UTF-8")
+		return true
+	}
+
+	if debugEnabled {
+		// Only the SQL expressions in the plan are redacted, so the logged plan
+		// keeps its costs, row estimates, and structure.
+		redactedByteExplainPlanJSON, redactErr := redactExplainPlanJSON(byteExplainPlanJSON)
+		if redactErr != nil {
+			logger.Error("failed to redact explain plan json for the debug log", "err", redactErr)
+		} else {
+			logger.Debug("db native explain plan", "db_native_explain_plan", base64.StdEncoding.EncodeToString(redactedByteExplainPlanJSON))
+		}
+
+		logVerbosePlan(logger, debugExplainPlanJSON)
+	}
+
+	explainPlanOutput, genErr := newExplainPlanOutput(byteExplainPlanJSON)
+	explainPlanOutputJSON, err := json.Marshal(explainPlanOutput)
+	if err != nil {
+		logger.Error("failed to marshal explain plan output", "err", err)
+		return true
+	}
+
+	if genErr != nil {
+		logger.Error(
+			"failed to create explain plan output",
+			"incomplete_explain_plan", base64.StdEncoding.EncodeToString(explainPlanOutputJSON),
+			"err", genErr,
+		)
+		return true
+	}
+
+	if err := c.sendExplainPlansOutput(
+		qi.datname,
+		qi.queryId,
+		generatedAt,
+		database_observability.ExplainProcessingResultSuccess,
+		"",
+		explainPlanOutput,
+	); err != nil {
+		c.logger.Error("failed to send explain plan output", "err", err)
+	}
+
+	return false
+}
+
+// logVerbosePlan logs the verbose plan, redacted, next to the regular one. The plan carries the
+// schema, the output columns, and the planner settings, and lists every partition of a
+// partitioned table. It is only logged: the plan sent to Loki is always the regular one. A plan
+// that would not fit in a log entry is not logged. Nothing here is worth an error: the plan is
+// extra, and a problem with it is only reported at debug level.
+func logVerbosePlan(logger *slog.Logger, planJSON []byte) {
+	if len(planJSON) == 0 {
+		return
+	}
+
+	redacted, err := redactExplainPlanJSON(planJSON)
+	if err != nil {
+		logger.Debug("failed to redact verbose explain plan json for the debug log", "err", err)
+		return
+	}
+
+	encoded := base64.StdEncoding.EncodeToString(redacted)
+	if len(encoded) > maxVerbosePlanLogBytes {
+		logger.Debug("verbose explain plan is too large to log", "size_bytes", len(encoded), "limit_bytes", maxVerbosePlanLogBytes)
+		return
+	}
+
+	logger.Debug("db native explain plan verbose", "db_native_explain_plan_verbose", encoded, "partition_pruning", "off")
+}
+
+func isUnrecoverablePostgresSQLError(err error) bool {
+	for _, message := range unrecoverablePostgresSQLErrors {
+		if strings.Contains(err.Error(), message) {
+			return true
+		}
+	}
+
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) &&
+		pqErr.Code == pqerror.UndefinedObject &&
+		strings.HasPrefix(pqErr.Message, "unrecognized configuration parameter ")
 }
 
 // postgresPreparedStatementParamCount returns N for EXECUTE, where N is the highest
@@ -580,27 +727,82 @@ func postgresPreparedStatementParamCount(queryText string) int {
 	return maxParam
 }
 
-func (c *ExplainPlans) fetchExplainPlanJSON(ctx context.Context, qi queryInfo) ([]byte, error) {
+// buildSearchPathStatement builds the "SET SESSION search_path ..." statement executed before
+// preparing an explain plan. When the table registry knows the schemas for the database, all of
+// them are included (with public always last as a catch-all) so that unqualified table names in
+// the query can resolve regardless of which schema they live in. When the registry is unavailable
+// (schema_details disabled, cold start, or a database with no tables) it falls back to the public
+// schema only.
+func (c *ExplainPlans) buildSearchPathStatement(datname string) string {
+	const prefix = "SET SESSION search_path TO "
+
+	if c.tableRegistry != nil {
+		if schemas := c.tableRegistry.SchemasForDatabase(database(datname)); len(schemas) > 0 {
+			nonPublic := make([]string, 0, len(schemas))
+			for _, s := range schemas {
+				if s != "public" {
+					nonPublic = append(nonPublic, s)
+				}
+			}
+
+			// Sort for deterministic output. Note that the order only affects resolution of
+			// table names that are duplicated across schemas, which is inherently ambiguous
+			// for queries that do not use qualified table names.
+			sort.Strings(nonPublic)
+
+			quoted := make([]string, 0, len(nonPublic)+1)
+			for _, s := range nonPublic {
+				quoted = append(quoted, quotePostgresIdentifier(s))
+			}
+			quoted = append(quoted, quotePostgresIdentifier("public"))
+
+			return prefix + strings.Join(quoted, ", ")
+		}
+	}
+
+	return prefix + quotePostgresIdentifier("public")
+}
+
+// quotePostgresIdentifier wraps an identifier in double quotes, escaping any embedded double
+// quotes, so it can be safely used as a schema name in a search_path statement.
+func quotePostgresIdentifier(identifier string) string {
+	return `"` + strings.ReplaceAll(identifier, `"`, `""`) + `"`
+}
+
+// fetchExplainPlanJSON returns the generic plan of the query. When withDebugPlan is true it
+// also returns a second plan for the debug log, run in the same session after the first one:
+// the same generic plan with VERBOSE and SETTINGS and with partition pruning off. A failure to
+// get the second plan is logged at debug level and leaves the first one untouched.
+func (c *ExplainPlans) fetchExplainPlanJSON(ctx context.Context, qi queryInfo, withDebugPlan bool) ([]byte, []byte, error) {
 	querySpecificDSN, err := replaceDatabaseNameInDSN(c.dbDSN, qi.datname)
 	if err != nil {
-		return nil, fmt.Errorf("failed to replace database name in DSN: %w", err)
+		return nil, nil, fmt.Errorf("failed to replace database name in DSN: %w", err)
 	}
-	conn, err := c.dbConnectionFactory(querySpecificDSN)
+	db, err := c.dbConnectionFactory(querySpecificDSN)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get connection: %w", err)
+		return nil, nil, fmt.Errorf("failed to get connection: %w", err)
+	}
+	defer db.Close()
+
+	// The prepared statement, the plan cache mode, and the partition pruning setting only exist on
+	// the session that ran them, and a *sql.DB may run each call on any connection of its pool, for
+	// example after it retries on a dropped one. Every statement below runs on this one connection.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to pin a connection: %w", err)
 	}
 	defer conn.Close()
 
-	setSearchPathStatement := fmt.Sprintf("SET SESSION search_path TO \"%s\", public", qi.datname)
+	setSearchPathStatement := c.buildSearchPathStatement(qi.datname)
 	if _, err := conn.ExecContext(ctx, setSearchPathStatement); err != nil {
-		return nil, fmt.Errorf("failed to set search path: %w", err)
+		return nil, nil, fmt.Errorf("failed to set search path: %w", err)
 	}
 
 	preparedStatementName := strings.ReplaceAll(fmt.Sprintf("explain_plan_%s", qi.queryId), "-", "_")
 	preparedStatementText := fmt.Sprintf("PREPARE %s AS %s", preparedStatementName, qi.queryText)
 	logger := c.logger.With("query_id", qi.queryId, "datname", qi.datname, "preparedStatementName", preparedStatementName, "preparedStatementText", preparedStatementText)
 	if _, err := conn.ExecContext(ctx, preparedStatementText); err != nil {
-		return nil, fmt.Errorf("failed to prepare explain plan: %w", err)
+		return nil, nil, fmt.Errorf("failed to prepare explain plan: %w", err)
 	}
 
 	defer func() {
@@ -610,26 +812,63 @@ func (c *ExplainPlans) fetchExplainPlanJSON(ctx context.Context, qi queryInfo) (
 	}()
 
 	if _, err := conn.ExecContext(ctx, "SET plan_cache_mode = force_generic_plan"); err != nil {
-		return nil, fmt.Errorf("failed to set plan cache mode: %w", err)
+		return nil, nil, fmt.Errorf("failed to set plan cache mode: %w", err)
 	}
 
-	explainQuery := fmt.Sprintf("%s%s", selectExplainPlanPrefix, preparedStatementName)
+	explainTarget := preparedStatementName
 	paramCount := postgresPreparedStatementParamCount(qi.queryText)
 	if paramCount > 0 {
 		nullParams := strings.Repeat("null,", paramCount)
 		nullParams = nullParams[:len(nullParams)-1]
 
-		explainQuery = fmt.Sprintf("%s%s(%s)", selectExplainPlanPrefix, preparedStatementName, nullParams)
+		explainTarget = fmt.Sprintf("%s(%s)", preparedStatementName, nullParams)
 	}
-	rsExplain := conn.QueryRowContext(ctx, explainQuery)
-	if err := rsExplain.Err(); err != nil {
-		return nil, fmt.Errorf("failed to run explain plan: %w", err)
-	}
-
-	var byteExplainPlanJSON []byte
-	if err := rsExplain.Scan(&byteExplainPlanJSON); err != nil {
-		return nil, fmt.Errorf("failed to scan explain plan json: %w", err)
+	byteExplainPlanJSON, err := queryExplainPlanJSON(ctx, conn, selectExplainPlanPrefix+explainTarget, "explain plan")
+	if err != nil {
+		return nil, nil, err
 	}
 
-	return byteExplainPlanJSON, nil
+	if !withDebugPlan {
+		return byteExplainPlanJSON, nil, nil
+	}
+
+	debugPlanJSON, err := fetchDebugExplainPlanJSON(ctx, conn, explainTarget)
+	if err != nil {
+		logger.Debug("failed to fetch verbose explain plan json bytes", "err", err)
+		return byteExplainPlanJSON, nil, nil
+	}
+
+	return byteExplainPlanJSON, debugPlanJSON, nil
+}
+
+// fetchDebugExplainPlanJSON runs the debug EXPLAIN on the statement the regular plan was just
+// built from. It turns partition pruning off for the rest of the session, so it has to run after
+// the regular plan has been fetched, and it drops the cached plans of the session, so the
+// statement is planned again with pruning off.
+func fetchDebugExplainPlanJSON(ctx context.Context, conn *sql.Conn, explainTarget string) ([]byte, error) {
+	if _, err := conn.ExecContext(ctx, disablePartitionPruning); err != nil {
+		return nil, fmt.Errorf("failed to disable partition pruning: %w", err)
+	}
+
+	if _, err := conn.ExecContext(ctx, discardPlans); err != nil {
+		return nil, fmt.Errorf("failed to discard cached plans: %w", err)
+	}
+
+	return queryExplainPlanJSON(ctx, conn, selectDebugExplainPlanPrefix+explainTarget, "verbose explain plan")
+}
+
+// queryExplainPlanJSON runs an EXPLAIN that returns the plan as a single JSON value and returns
+// it. what names the plan in the errors.
+func queryExplainPlanJSON(ctx context.Context, conn *sql.Conn, statement, what string) ([]byte, error) {
+	rs := conn.QueryRowContext(ctx, statement)
+	if err := rs.Err(); err != nil {
+		return nil, fmt.Errorf("failed to run %s: %w", what, err)
+	}
+
+	var planJSON []byte
+	if err := rs.Scan(&planJSON); err != nil {
+		return nil, fmt.Errorf("failed to scan %s json: %w", what, err)
+	}
+
+	return planJSON, nil
 }

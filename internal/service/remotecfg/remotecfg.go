@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,10 +14,10 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/go-kit/log"
 	collectorv1 "github.com/grafana/alloy-remote-config/api/gen/proto/go/collector/v1"
 	"github.com/grafana/alloy-remote-config/api/gen/proto/go/collector/v1/collectorv1connect"
 	"github.com/prometheus/client_golang/prometheus"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/build"
 	"github.com/grafana/alloy/internal/component/common/config"
@@ -25,6 +26,12 @@ import (
 	"github.com/grafana/alloy/internal/service"
 	"github.com/grafana/alloy/syntax/ast"
 )
+
+// RemoteConfigService is the interface for accessing the remotecfg service
+// via host.GetService. Allows alternative implementations (e.g. stubs).
+type RemoteConfigService interface {
+	GetCachedAstFile() *ast.File
+}
 
 // Service implements a service for remote configuration.
 // The default value of ch is nil; this means it will block forever if the
@@ -40,6 +47,7 @@ type Service struct {
 	systemAttrs map[string]string
 	attrs       map[string]string
 	cm          *configManager
+	registered  atomic.Bool
 
 	// runCtx is the context from Run method, used for service lifecycle operations
 	runCtx context.Context
@@ -53,7 +61,7 @@ const namespaceDelimiter = "."
 // Options are used to configure the remotecfg service. Options are
 // constant for the lifetime of the remotecfg service.
 type Options struct {
-	Logger      log.Logger            // Where to send logs.
+	Logger      *slog.Logger          // Where to send logs.
 	StoragePath string                // Where to cache configuration on-disk.
 	ConfigPath  string                // Where the root config file is.
 	Metrics     prometheus.Registerer // Where to send metrics to.
@@ -64,7 +72,7 @@ func New(opts Options) (*Service, error) {
 	remotecfgPath := filepath.Join(opts.StoragePath, ServiceName)
 	err := os.MkdirAll(remotecfgPath, 0750)
 	if err != nil {
-		opts.Logger.Log("level", "error", "msg", "failed to create remotecfg storage directory", "path", remotecfgPath, "err", err)
+		opts.Logger.Error("failed to create remotecfg storage directory", "path", remotecfgPath, "err", err)
 		return nil, err
 	}
 
@@ -144,11 +152,7 @@ func (s *Service) Run(ctx context.Context, host service.Host) error {
 	}()
 
 	s.fetchLoadConfig(true) // Allow cache fallback on startup
-	err = s.registerCollector()
-	if err != nil && err != errNoopClient {
-		s.opts.Logger.Log("level", "error", "msg", "failed to register collector during service startup", "err", err)
-		return err
-	}
+	s.registerCollector()
 
 	// Run the service's own controller.
 	go func() {
@@ -158,6 +162,9 @@ func (s *Service) Run(ctx context.Context, host service.Host) error {
 	for {
 		select {
 		case <-s.cm.getTickerC():
+			if !s.registered.Load() {
+				s.registerCollector()
+			}
 			s.fetchLoadConfig(false) // Don't reload cache during periodic polling
 		case <-s.cm.getUpdateTickerChan():
 			s.cm.getTicker().Reset(s.cm.getPollFrequency())
@@ -165,7 +172,7 @@ func (s *Service) Run(ctx context.Context, host service.Host) error {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 			defer cancel()
 			if err := s.unregisterCollector(cleanupCtx); err != nil {
-				s.opts.Logger.Log("level", "error", "msg", "failed to unregister collector during service shutdown", "err", err)
+				s.opts.Logger.Error("failed to unregister collector during service shutdown", "err", err)
 			}
 			return nil
 		}
@@ -185,15 +192,11 @@ func (s *Service) Update(newConfig any) error {
 
 	err := s.updateHandleArgs(newArgs)
 	if err != nil {
-		s.opts.Logger.Log("level", "error", "msg", "failed to update service arguments", "err", err)
+		s.opts.Logger.Error("failed to update service arguments", "err", err)
 		return err
 	}
 
-	err = s.registerCollector()
-	if err != nil {
-		s.opts.Logger.Log("level", "error", "msg", "failed to register collector during configuration update", "err", err)
-		return err
-	}
+	s.registerCollector()
 
 	// If we've already called Run, then immediately trigger an API call with
 	// the updated Arguments, and/or fall back to the updated cache location.
@@ -231,7 +234,7 @@ func (s *Service) updateHandleArgs(newArgs Arguments) error {
 	// Detect changes in the arguments which point us at a new cache location.
 	hash, err := newArgs.Hash()
 	if err != nil {
-		s.opts.Logger.Log("level", "error", "msg", "failed to compute arguments hash", "err", err)
+		s.opts.Logger.Error("failed to compute arguments hash", "err", err)
 		return err
 	}
 
@@ -244,7 +247,7 @@ func (s *Service) updateHandleArgs(newArgs Arguments) error {
 	if needsNewClient {
 		newAPIClient, err := createAPIClient(newArgs, s.metrics)
 		if err != nil {
-			s.opts.Logger.Log("level", "error", "msg", "failed to create API client", "url", newArgs.URL, "err", err)
+			s.opts.Logger.Error("failed to create API client", "url", newArgs.URL, "err", err)
 			return err
 		}
 		s.mut.Lock()
@@ -304,14 +307,16 @@ func (s *Service) getConfig() (*collectorv1.GetConfigResponse, error) {
 			// and they weren't actually sent
 			s.cm.resetLastSentConfigStatus()
 			s.cm.resetLastSentEffectiveConfig()
-			s.opts.Logger.Log("level", "error", "msg", "failed to get configuration from remote server", "id", s.args.ID, "err", err)
+			s.opts.Logger.Error("failed to get configuration from remote server", "id", s.args.ID, "err", err)
 		}
 		return nil, err
 	}
 	return response.Msg, nil
 }
 
-func (s *Service) registerCollector() error {
+// registerCollector only logs a failure, so an unreachable server cannot stop Alloy
+// from starting with its cached configuration. Run retries it on each poll.
+func (s *Service) registerCollector() {
 	s.mut.RLock()
 	defer s.mut.RUnlock()
 
@@ -323,11 +328,12 @@ func (s *Service) registerCollector() error {
 		},
 	})
 
-	if err != nil {
-		s.opts.Logger.Log("level", "error", "msg", "failed to register collector with remote server", "id", s.args.ID, "name", s.args.Name, "err", err)
-		return err
+	if err != nil && !errors.Is(err, errNoopClient) {
+		s.opts.Logger.Error("failed to register collector with remote server", "id", s.args.ID, "name", s.args.Name, "err", err)
+		s.registered.Store(false)
+		return
 	}
-	return nil
+	s.registered.Store(true)
 }
 
 func (s *Service) unregisterCollector(ctx context.Context) error {
@@ -339,8 +345,8 @@ func (s *Service) unregisterCollector(ctx context.Context) error {
 			Id: s.args.ID,
 		},
 	})
-	if err != nil {
-		s.opts.Logger.Log("level", "error", "msg", "failed to unregister collector with remote server", "id", s.args.ID, "err", err)
+	if err != nil && !errors.Is(err, errNoopClient) {
+		s.opts.Logger.Error("failed to unregister collector with remote server", "id", s.args.ID, "err", err)
 		return err
 	}
 	return nil

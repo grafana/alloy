@@ -105,7 +105,7 @@ It doesn't support any arguments and is configured fully through inner blocks.
 
 The `sasl_external` block configures how to authenticate to the Solace broker with SASL External.
 It doesn't support any arguments or blocks.
-It must be used with the [`tls`][tls] block.
+It must be used with the [`tls`](#tls) block.
 
 ### `sasl_plain`
 
@@ -115,7 +115,7 @@ The following arguments are supported:
 
 | Name       | Type     | Description          | Default | Required |
 |------------|----------|----------------------|---------|----------|
-| `password` | `string` | The password to use. |         | yes      |
+| `password` | `secret` | The password to use. |         | yes      |
 | `username` | `string` | The username to use. |         | yes      |
 
 ### `sasl_xauth2`
@@ -126,7 +126,7 @@ The following arguments are supported:
 
 | Name       | Type     | Description               | Default | Required |
 |------------|----------|---------------------------|---------|----------|
-| `bearer`   | `string` | The bearer in plain text. |         | yes      |
+| `bearer`   | `secret` | The bearer in plain text. |         | yes      |
 | `username` | `string` | The username to use.      |         | yes      |
 
 ### `debug_metrics`

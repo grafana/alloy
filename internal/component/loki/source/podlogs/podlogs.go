@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
-	"time"
 
 	kubeclient "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -108,9 +107,8 @@ func New(o component.Options, args Arguments) (*Component, error) {
 	if err != nil && !os.IsExist(err) {
 		return nil, err
 	}
-	positionsFile, err := positions.New(o.SLogger, positions.Config{
-		SyncPeriod:    10 * time.Second,
-		PositionsFile: filepath.Join(o.DataPath, "positions.yml"),
+	positionsFile, err := positions.New(o.Logger, positions.Config{
+		Path: filepath.Join(o.DataPath, "positions.yml"),
 	})
 	if err != nil {
 		return nil, err
@@ -122,9 +120,9 @@ func New(o component.Options, args Arguments) (*Component, error) {
 	}
 
 	var (
-		tailer     = kubetail.NewManager(o.SLogger, nil)
-		reconciler = newReconciler(o.SLogger, tailer, data.(cluster.Cluster))
-		controller = newController(o.SLogger, reconciler)
+		tailer     = kubetail.NewManager(o.Logger, nil)
+		reconciler = newReconciler(o.Logger, tailer, data.(cluster.Cluster))
+		controller = newController(o.Logger, reconciler)
 	)
 
 	c := &Component{
@@ -170,7 +168,7 @@ func (c *Component) Run(ctx context.Context) error {
 		// We cancel consume loop after controller exit.
 		defer cancel()
 		if err := c.controller.Run(ctx); err != nil {
-			c.opts.SLogger.Error("controller exited with error", "err", err)
+			c.opts.Logger.Error("controller exited with error", "err", err)
 		}
 	})
 
@@ -219,7 +217,7 @@ func (c *Component) updateTailer(args Arguments) error {
 		return nil
 	}
 
-	cfg, err := args.Client.BuildRESTConfig(c.opts.SLogger)
+	cfg, err := args.Client.BuildRESTConfig(c.opts.Logger)
 	if err != nil {
 		return fmt.Errorf("building Kubernetes config: %w", err)
 	}
@@ -294,7 +292,7 @@ func (c *Component) updateController(args Arguments) error {
 		return nil
 	}
 
-	cfg, err := args.Client.BuildRESTConfig(c.opts.SLogger)
+	cfg, err := args.Client.BuildRESTConfig(c.opts.Logger)
 	if err != nil {
 		return fmt.Errorf("building Kubernetes config: %w", err)
 	}

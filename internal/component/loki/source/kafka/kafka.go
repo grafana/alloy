@@ -37,6 +37,7 @@ type Arguments struct {
 	GroupID              string              `alloy:"group_id,attr,optional"`
 	Assignor             string              `alloy:"assignor,attr,optional"`
 	Version              string              `alloy:"version,attr,optional"`
+	RackID               string              `alloy:"rack_id,attr,optional"`
 	Authentication       KafkaAuthentication `alloy:"authentication,block,optional"`
 	UseIncomingTimestamp bool                `alloy:"use_incoming_timestamp,attr,optional"`
 	Labels               map[string]string   `alloy:"labels,attr,optional"`
@@ -121,10 +122,10 @@ func (c *Component) Run(ctx context.Context) error {
 			c.mut.Lock()
 			defer c.mut.Unlock()
 
-			c.opts.SLogger.Info("loki.source.kafka component shutting down, stopping target")
+			c.opts.Logger.Info("loki.source.kafka component shutting down, stopping target")
 			if c.target != nil {
 				if err := c.target.Stop(); err != nil {
-					c.opts.SLogger.Error("error while stopping kafka target", "err", err)
+					c.opts.Logger.Error("error while stopping kafka target", "err", err)
 				}
 			}
 		})
@@ -145,14 +146,14 @@ func (c *Component) Update(args component.Arguments) error {
 	if c.target != nil {
 		err := c.target.Stop()
 		if err != nil {
-			c.opts.SLogger.Error("error while stopping kafka target", "err", err)
+			c.opts.Logger.Error("error while stopping kafka target", "err", err)
 		}
 	}
 
 	entryHandler := loki.NewEntryHandler(c.handler.Chan(), func() {})
-	t, err := kt.NewSyncer(c.opts.SLogger, newArgs.Convert(), entryHandler, &kt.KafkaTargetMessageParser{})
+	t, err := kt.NewSyncer(c.opts.Logger, newArgs.Convert(), entryHandler, &kt.KafkaTargetMessageParser{})
 	if err != nil {
-		c.opts.SLogger.Error("failed to create kafka client with provided config", "err", err)
+		c.opts.Logger.Error("failed to create kafka client with provided config", "err", err)
 		return err
 	}
 
@@ -177,6 +178,7 @@ func (args *Arguments) Convert() kt.Config {
 			Topics:               args.Topics,
 			Version:              args.Version,
 			Assignor:             args.Assignor,
+			RackID:               args.RackID,
 			Authentication:       args.Authentication.Convert(),
 		},
 		RelabelConfigs: alloy_relabel.ComponentToPromRelabelConfigs(args.RelabelRules),

@@ -2,10 +2,12 @@ package createrc
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/google/go-github/v57/github"
 	"github.com/spf13/cobra"
@@ -18,6 +20,12 @@ const (
 	mainBranch          = "main"
 	releaseBranchPrefix = "release/v"
 	backportLabelPrefix = "backport/v"
+
+	// release-please names PR head branches "release-please--branches--<branch>",
+	// appending "--components--<name>" for component modules.
+	releasePleaseBranchPrefix = "release-please--branches--"
+	releasePleaseComponentSep = "--components--"
+	releasePleaseManifestPath = ".release-please-manifest.json"
 )
 
 type flags struct {
@@ -53,7 +61,9 @@ func Command() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "create-rc",
-		Short: "Create a release candidate tag and draft prerelease from the open release-please PR",
+		Short: "Create a release candidate tag and draft prerelease for the main Alloy module",
+		Long: "Creates the RC from the root Alloy module's release-please PR. Component packages " +
+			"such as syntax may share that PR but are tagged separately and ignored for RCs.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return run(cmd.Context(), flags)
 		},
@@ -110,9 +120,17 @@ func resolveRCInfo(ctx context.Context, client *gh.Client, branch string) (rcInf
 	fmt.Printf("Base branch: %s\n", pr.GetBase().GetRef())
 	fmt.Printf("Head branch: %s\n", pr.GetHead().GetRef())
 
-	ver, err := extractVersionFromTitle(pr.GetTitle())
+	baseManifest, err := getReleasePleaseManifest(ctx, client, pr.GetBase().GetSHA())
 	if err != nil {
-		return rcInfo{}, fmt.Errorf("extracting version from PR title: %w", err)
+		return rcInfo{}, fmt.Errorf("reading release-please manifest from base: %w", err)
+	}
+	headManifest, err := getReleasePleaseManifest(ctx, client, pr.GetHead().GetSHA())
+	if err != nil {
+		return rcInfo{}, fmt.Errorf("reading release-please manifest from head: %w", err)
+	}
+	ver, err := findRootReleaseVersion(baseManifest, headManifest)
+	if err != nil {
+		return rcInfo{}, fmt.Errorf("determining root release version: %w", err)
 	}
 	fmt.Printf("Target version: %s\n", ver)
 
@@ -159,13 +177,11 @@ func printRCDryRun(info rcInfo) {
 }
 
 func createRCRelease(ctx context.Context, client *gh.Client, info rcInfo) error {
-	// Draft releases don't create tags until published. Tag creation is what triggers artifacts to
-	// build and get attached to releases. So we create a tag here like how release-please does with
-	// force-tag-creation.
+	// Draft releases don't create tags until published. Create a lightweight tag (same as
+	// release-please force-tag-creation) so artifact workflows run and can attach to the draft.
 	if err := client.CreateTag(ctx, gh.CreateTagParams{
-		Tag:     info.RCTag,
-		SHA:     info.BranchSHA,
-		Message: fmt.Sprintf("Release candidate %s", info.RCTag),
+		Tag: info.RCTag,
+		SHA: info.BranchSHA,
 	}); err != nil {
 		return fmt.Errorf("creating tag: %w", err)
 	}
@@ -224,37 +240,79 @@ func findReleasePleasePR(ctx context.Context, client *gh.Client, baseBranch stri
 	}
 
 	fmt.Printf("Found %d open PRs targeting %s\n", len(prs), baseBranch)
-
-	// Look for PR with "autorelease: pending" label (handle both with/without space after colon)
 	for _, pr := range prs {
 		fmt.Printf("  PR #%d: %q has %d labels\n", pr.GetNumber(), pr.GetTitle(), len(pr.Labels))
 		for _, label := range pr.Labels {
+			fmt.Printf("    - label: %q\n", label.GetName())
+		}
+	}
+
+	return selectMainModuleReleasePR(prs, baseBranch)
+}
+
+// selectMainModuleReleasePR picks the main Alloy release-please PR. With a single
+// combined release PR, the head branch has no "--components--" segment. We still
+// skip any leftover component-only branches. prs are already filtered to
+// baseBranch by the caller.
+func selectMainModuleReleasePR(prs []*github.PullRequest, baseBranch string) (*github.PullRequest, error) {
+	for _, pr := range prs {
+		head := pr.GetHead().GetRef()
+		if !strings.HasPrefix(head, releasePleaseBranchPrefix) || strings.Contains(head, releasePleaseComponentSep) {
+			continue
+		}
+		for _, label := range pr.Labels {
 			labelName := label.GetName()
-			fmt.Printf("    - label: %q\n", labelName)
 			if labelName == "autorelease: pending" || labelName == "autorelease:pending" {
 				return pr, nil
 			}
 		}
 	}
 
-	// Fallback: look for PR with release-please title pattern
-	titlePattern := regexp.MustCompile(fmt.Sprintf(`^chore\(%s\): Release`, regexp.QuoteMeta(baseBranch)))
-	for _, pr := range prs {
-		if titlePattern.MatchString(pr.GetTitle()) {
-			return pr, nil
-		}
-	}
-
-	return nil, fmt.Errorf("no release-please PR found for branch %s (looked for 'autorelease: pending' or 'autorelease:pending' label or release-please title pattern)", baseBranch)
+	return nil, fmt.Errorf("no main-module release-please PR found for branch %s (looked for a %q head branch with an 'autorelease: pending' label)", baseBranch, releasePleaseBranchPrefix+baseBranch)
 }
 
-func extractVersionFromTitle(title string) (string, error) {
-	pattern := regexp.MustCompile(`Release\s+(\d+\.\d+\.\d+)`)
-	matches := pattern.FindStringSubmatch(title)
-	if len(matches) < 2 {
-		return "", fmt.Errorf("could not extract version from title: %s", title)
+func getReleasePleaseManifest(ctx context.Context, client *gh.Client, ref string) ([]byte, error) {
+	file, _, _, err := client.API().Repositories.GetContents(
+		ctx,
+		client.Owner(),
+		client.Repo(),
+		releasePleaseManifestPath,
+		&github.RepositoryContentGetOptions{Ref: ref},
+	)
+	if err != nil {
+		return nil, err
 	}
-	return matches[1], nil
+	if file == nil {
+		return nil, fmt.Errorf("%s is not a file", releasePleaseManifestPath)
+	}
+	content, err := file.GetContent()
+	if err != nil {
+		return nil, err
+	}
+	return []byte(content), nil
+}
+
+func findRootReleaseVersion(baseManifest, headManifest []byte) (string, error) {
+	var baseVersions, headVersions map[string]string
+	if err := json.Unmarshal(baseManifest, &baseVersions); err != nil {
+		return "", fmt.Errorf("parsing base manifest: %w", err)
+	}
+	if err := json.Unmarshal(headManifest, &headVersions); err != nil {
+		return "", fmt.Errorf("parsing head manifest: %w", err)
+	}
+
+	baseVersion, ok := baseVersions["."]
+	if !ok || baseVersion == "" {
+		return "", fmt.Errorf("base manifest has no root package version")
+	}
+	headVersion, ok := headVersions["."]
+	if !ok || headVersion == "" {
+		return "", fmt.Errorf("head manifest has no root package version")
+	}
+	if baseVersion == headVersion {
+		return "", fmt.Errorf("release PR does not update the root package")
+	}
+	return headVersion, nil
 }
 
 func findNextRCNumber(ctx context.Context, client *gh.Client, ver string) (int, error) {

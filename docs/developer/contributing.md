@@ -2,11 +2,23 @@
 
 Grafana Alloy uses GitHub to manage reviews of pull requests.
 
-If you're planning to do a large amount of work, you should discuss your ideas in an
-[issue][new-issue]. This will help you avoid unnecessary work and surely give you and us a good deal
-of inspiration.
+## Issue or pull request?
 
-For trivial fixes or improvements, pull requests can be opened immediately without an issue.
+Open a pull request directly only when the change is one of the following:
+
+- A typo, broken link, or other documentation fix.
+- A dependency update.
+- A bug fix that doesn't change configuration or documented behavior.
+- An implementation of an issue where a maintainer has agreed on the approach.
+
+Maintainers may still ask you to open an issue if a pull request needs more discussion.
+
+For anything not on that list, open an [issue][new-issue] first so maintainers and the community
+can discuss the approach before anyone spends time implementing or reviewing it. You're welcome to
+link a draft pull request or proof-of-concept branch from the issue.
+
+For larger features and bugs with more than one potential solution, a maintainer may ask you to
+write a [proposal][proposal-process].
 
 ## Before Contributing
 
@@ -16,6 +28,14 @@ For trivial fixes or improvements, pull requests can be opened immediately witho
     Environments][best-practices]
   - The [Uber Go Style Guide][uber-style-guide]
 - Sign our [CLA][], otherwise we're not able to accept contributions.
+- If you use generative AI tools, review our [Generative AI Contribution Policy](./genai.md).
+
+### Signed commits
+
+All Grafana Labs repositories [require signed commits](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-signed-commits).
+To learn how to enable commit verification, refer to [about commit signature verification](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification) and refer to this page to learn about [checking your commit signature verification status](https://docs.github.com/en/authentication/troubleshooting-commit-signature-verification/checking-your-commit-and-tag-signature-verification-status).
+
+**NOTE** Unsigned commits and pull requests will be rejected and closed. This includes pull requests that have been authored by Agents.
 
 ## Steps to Contribute
 
@@ -109,8 +129,7 @@ Compiling Alloy on Linux requires extra dependencies:
 
 Compiling Alloy on Windows requires extra dependencies:
 
-- [tdm-gcc](https://jmeubank.github.io/tdm-gcc/download/) full 64-bit install for compiling C
-  dependencies.
+- A 64-bit [mingw-w64](https://www.mingw-w64.org/) gcc toolchain for compiling C dependencies. The [WinLibs](https://winlibs.com/) build is recommended (it is also what CI uses, installed via `choco install mingw`).
 
 ## Pull Request Checklist
 
@@ -135,7 +154,7 @@ Slack channel [#alloy](https://slack.grafana.com).
 #### PR titles (and by extension CHANGELOG entries) should:
 
 1. Adhere to [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/) style and use one
-   of the ["types" defined in our linting workflow](../../.github/workflows/lint-pr-title.yml#L43).
+   of the ["types" defined in our linting workflow](../../.github/workflows/release-lint-pr-title.yml).
 2. Read as a complete sentence in the imperative, present tense (e.g. "Change", not "Changes" or
    "Changed").
 3. Have a "description" which starts with an uppercase letter.
@@ -183,7 +202,16 @@ When a maintainer goes to merge your PR, the prompt they get will contain the PR
 commit's title and all of the individual commit details as the squashed commit's body.
 
 You can find the list of all Conventional Commit "types" we allow
-[here](../../.github/workflows/lint-pr-title.yml#L43).
+[here](../../.github/workflows/release-lint-pr-title.yml).
+
+## (Maintainers) Editing issues and pull requests
+
+To shorten review turnaround and keep contributions moving, maintainers may do the following without
+prior notice:
+
+- Edit or rewrite the description of an issue.
+- Close a pull request and open a new one with an alternative implementation.
+- Push minor changes directly to a pull request.
 
 ## (Maintainers) Merging a PR
 
@@ -267,7 +295,8 @@ If upstream is unresponsive, consider choosing a different dependency or making 
 creating a new Go module with the same source).
 
 [new-issue]: https://github.com/grafana/alloy/issues/new
-[code-review-comments]: https://code.google.com/p/go-wiki/wiki/CodeReviewComments
+[proposal-process]: ../design/README.md
+[code-review-comments]: https://go.dev/wiki/CodeReviewComments
 [best-practices]: https://peter.bourgon.org/go-in-production/#formatting-and-style
 [uber-style-guide]: https://github.com/uber-go/guide/blob/master/style.md
 [CLA]: https://cla-assistant.io/grafana/alloy

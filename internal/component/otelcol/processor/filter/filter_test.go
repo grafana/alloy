@@ -25,7 +25,7 @@ func TestArguments_UnmarshalAlloy(t *testing.T) {
 			output {}
 			`,
 			expected: map[string]any{
-				"error_mode": "propagate",
+				"error_mode": "ignore",
 			},
 		},
 		{
@@ -207,7 +207,7 @@ func TestArguments_UnmarshalAlloy(t *testing.T) {
 			}
 			output {}
 			`,
-			errMsg: `unable to parse OTTL condition "UnknowFunction(\"http.method\")": undefined function "UnknowFunction"`,
+			errMsg: `undefined function "UnknowFunction"`,
 		},
 	}
 

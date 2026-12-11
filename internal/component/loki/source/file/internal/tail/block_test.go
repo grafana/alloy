@@ -13,42 +13,6 @@ import (
 	"github.com/grafana/alloy/internal/component/loki/source/file/internal/tail/fileext"
 )
 
-func TestBlockUntilExists(t *testing.T) {
-	watcherConfig := WatcherConfig{
-		MinPollFrequency: 5 * time.Millisecond,
-		MaxPollFrequency: 5 * time.Millisecond,
-	}
-
-	t.Run("should block until file exists", func(t *testing.T) {
-		filename := filepath.Join(t.TempDir(), "eventually")
-
-		go func() {
-			time.Sleep(10 * time.Millisecond)
-			createFileWithPath(t, filename, "")
-		}()
-
-		err := blockUntilExists(context.Background(), &Config{
-			Filename:      filename,
-			WatcherConfig: watcherConfig,
-		})
-		require.NoError(t, err)
-	})
-
-	t.Run("should exit when context is canceled", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		go func() {
-			time.Sleep(10 * time.Millisecond)
-			cancel()
-		}()
-
-		err := blockUntilExists(ctx, &Config{
-			Filename:      filepath.Join(t.TempDir(), "never"),
-			WatcherConfig: watcherConfig,
-		})
-		require.ErrorIs(t, err, context.Canceled)
-	})
-}
-
 func TestBlockUntilEvent(t *testing.T) {
 	watcherConfig := WatcherConfig{
 		MinPollFrequency: 5 * time.Millisecond,
@@ -65,11 +29,10 @@ func TestBlockUntilEvent(t *testing.T) {
 			require.NoError(t, err)
 		}()
 
-		event, err := blockUntilEvent(context.Background(), f, 0, &Config{
+		event := blockUntilEvent(context.Background(), f, 0, &Config{
 			Filename:      f.Name(),
 			WatcherConfig: watcherConfig,
 		})
-		require.NoError(t, err)
 		require.Equal(t, eventModified, event)
 	})
 
@@ -82,11 +45,10 @@ func TestBlockUntilEvent(t *testing.T) {
 			require.NoError(t, os.Chtimes(f.Name(), time.Now(), time.Now()))
 		}()
 
-		event, err := blockUntilEvent(context.Background(), f, 0, &Config{
+		event := blockUntilEvent(context.Background(), f, 0, &Config{
 			Filename:      f.Name(),
 			WatcherConfig: watcherConfig,
 		})
-		require.NoError(t, err)
 		require.Equal(t, eventModified, event)
 	})
 
@@ -104,11 +66,10 @@ func TestBlockUntilEvent(t *testing.T) {
 			removeFile(t, f.Name())
 		}()
 
-		event, err := blockUntilEvent(context.Background(), f, 0, &Config{
+		event := blockUntilEvent(context.Background(), f, 0, &Config{
 			Filename:      f.Name(),
 			WatcherConfig: watcherConfig,
 		})
-		require.NoError(t, err)
 		require.Equal(t, eventDeleted, event)
 	})
 
@@ -123,11 +84,10 @@ func TestBlockUntilEvent(t *testing.T) {
 
 		removeFile(t, f.Name())
 
-		event, err := blockUntilEvent(context.Background(), f, 0, &Config{
+		event := blockUntilEvent(context.Background(), f, 0, &Config{
 			Filename:      f.Name(),
 			WatcherConfig: watcherConfig,
 		})
-		require.NoError(t, err)
 		require.Equal(t, eventDeleted, event)
 	})
 
@@ -143,11 +103,10 @@ func TestBlockUntilEvent(t *testing.T) {
 			require.NoError(t, f.Truncate(0))
 		}()
 
-		event, err := blockUntilEvent(context.Background(), f, offset, &Config{
+		event := blockUntilEvent(context.Background(), f, offset, &Config{
 			Filename:      f.Name(),
 			WatcherConfig: watcherConfig,
 		})
-		require.NoError(t, err)
 		require.Equal(t, eventTruncated, event)
 	})
 
@@ -161,12 +120,11 @@ func TestBlockUntilEvent(t *testing.T) {
 			cancel()
 		}()
 
-		event, err := blockUntilEvent(ctx, f, 0, &Config{
+		event := blockUntilEvent(ctx, f, 0, &Config{
 			Filename:      f.Name(),
 			WatcherConfig: watcherConfig,
 		})
-		require.ErrorIs(t, err, context.Canceled)
-		require.Equal(t, eventNone, event)
+		require.Equal(t, eventCanceled, event)
 	})
 }
 
@@ -182,8 +140,4 @@ func createFileWithContent(t *testing.T, name, content string) *os.File {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	require.NoError(t, err)
 	return f
-}
-
-func createFileWithPath(t *testing.T, path, content string) {
-	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 }

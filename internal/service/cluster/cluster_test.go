@@ -3,16 +3,16 @@ package cluster
 import (
 	"fmt"
 	"math/rand"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/grafana/ckit/peer"
 	"github.com/grafana/ckit/shard"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
+
+	"github.com/grafana/alloy/internal/util"
 )
 
 func TestGetPeers(t *testing.T) {
@@ -49,7 +49,7 @@ func TestGetPeers(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			s := &Service{
-				log:     log.NewLogfmtLogger(os.Stdout),
+				log:     util.TestAlloyLogger(t).Slog(),
 				opts:    test.opts,
 				randGen: rand.New(rand.NewSource(1)),
 			}
@@ -150,7 +150,7 @@ func TestReadyToAdmitTraffic(t *testing.T) {
 			peers := buildPeers(tt.peerCount)
 
 			notifyChangeCallbackCalled := atomic.NewBool(false)
-			s := newTestService(Options{
+			s := newTestService(t, Options{
 				EnableClustering:       tt.enableClustering,
 				MinimumClusterSize:     tt.minimumClusterSize,
 				MinimumSizeWaitTimeout: tt.waitTimeout,
@@ -176,13 +176,14 @@ func TestAdmitTrafficSequence_WithDeadline(t *testing.T) {
 	clusterSizeWaitTimeout := time.Second
 
 	notifyChangeCallsCount := atomic.NewInt32(0)
-	s := newTestService(Options{
+	s := newTestService(t, Options{
 		EnableClustering:       true,
 		MinimumClusterSize:     minimumClusterSize,
 		MinimumSizeWaitTimeout: clusterSizeWaitTimeout,
 	}, buildPeers(1), func() {
 		notifyChangeCallsCount.Inc()
 	})
+	defer s.alloyCluster.shutdown()
 
 	assert.False(t, s.alloyCluster.Ready()) // starts as not ready
 	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
@@ -191,34 +192,52 @@ func TestAdmitTrafficSequence_WithDeadline(t *testing.T) {
 	assert.True(t, s.alloyCluster.Ready())
 	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
 
-	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize - 1)}) // we dip back under the minimum = not ready
-	assert.False(t, s.alloyCluster.Ready())
+	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize - 1)}) // we dip back under the minimum = still ready
+	assert.True(t, s.alloyCluster.Ready())
 	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
 
-	time.Sleep(time.Second) // deadline passes though, so we are ready to admit traffic again
-	require.Eventually(t, func() bool {
-		return s.alloyCluster.Ready()
-	}, 3*time.Second, time.Millisecond)
-	assert.Equal(t, int32(1), notifyChangeCallsCount.Load()) // deadline pass mus trigger notify change callback
-
-	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize + 1)}) // we reach the minimum, should continue to be ready
+	time.Sleep(clusterSizeWaitTimeout + 200*time.Millisecond) // the deadline timer must not fire once ready
 	assert.True(t, s.alloyCluster.Ready())
-	assert.Equal(t, int32(1), notifyChangeCallsCount.Load())
+	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
 
-	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize - 5)}) // we dip back under the minimum = not ready, deadline should have reset
-	assert.False(t, s.alloyCluster.Ready())
-	assert.Equal(t, int32(1), notifyChangeCallsCount.Load())
+	updatePeers(s, &mockSharder{peers: buildPeers(1)}) // even a drastic drop doesn't make us not ready
+	assert.True(t, s.alloyCluster.Ready())
+	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
+}
 
-	time.Sleep(time.Second) // deadline passes again, so we are ready to admit traffic again
+func TestAdmitTrafficSequence_DeadlinePassedBeforeMinimumReached(t *testing.T) {
+	t.Parallel()
+	minimumClusterSize := 10
+	clusterSizeWaitTimeout := 500 * time.Millisecond
+
+	notifyChangeCallsCount := atomic.NewInt32(0)
+	s := newTestService(t, Options{
+		EnableClustering:       true,
+		MinimumClusterSize:     minimumClusterSize,
+		MinimumSizeWaitTimeout: clusterSizeWaitTimeout,
+	}, buildPeers(1), func() {
+		notifyChangeCallsCount.Inc()
+	})
+	defer s.alloyCluster.shutdown()
+
+	assert.False(t, s.alloyCluster.Ready()) // starts as not ready
+
 	require.Eventually(t, func() bool {
 		return s.alloyCluster.Ready()
-	}, 3*time.Second, time.Millisecond)
-	assert.Equal(t, int32(2), notifyChangeCallsCount.Load())
+	}, 3*time.Second, time.Millisecond) // deadline passes, so we are ready to admit traffic
+	assert.Equal(t, int32(1), notifyChangeCallsCount.Load()) // deadline pass must trigger notify change callback
 
 	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize)}) // we reach the minimum, should continue to be ready
 	assert.True(t, s.alloyCluster.Ready())
-	assert.Equal(t, int32(2), notifyChangeCallsCount.Load())
-	s.alloyCluster.shutdown()
+	assert.Equal(t, int32(1), notifyChangeCallsCount.Load())
+
+	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize - 5)}) // we dip back under the minimum = still ready
+	assert.True(t, s.alloyCluster.Ready())
+	assert.Equal(t, int32(1), notifyChangeCallsCount.Load())
+
+	time.Sleep(clusterSizeWaitTimeout + 200*time.Millisecond) // no new deadline is started, nothing changes
+	assert.True(t, s.alloyCluster.Ready())
+	assert.Equal(t, int32(1), notifyChangeCallsCount.Load())
 }
 
 func TestAdmitTrafficSequence_NoDeadline(t *testing.T) {
@@ -226,44 +245,36 @@ func TestAdmitTrafficSequence_NoDeadline(t *testing.T) {
 	minimumClusterSize := 10
 
 	notifyChangeCallsCount := atomic.NewInt32(0)
-	s := newTestService(Options{
+	s := newTestService(t, Options{
 		EnableClustering:   true,
 		MinimumClusterSize: minimumClusterSize,
 	}, buildPeers(1), func() {
 		notifyChangeCallsCount.Inc()
 	})
+	defer s.alloyCluster.shutdown()
 
 	assert.False(t, s.alloyCluster.Ready()) // starts as not ready
+	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
+
+	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize - 1)}) // growing, but not yet at the minimum
+	assert.False(t, s.alloyCluster.Ready())
 	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
 
 	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize)}) // we reach the minimum, should be ready now!
 	assert.True(t, s.alloyCluster.Ready())
 	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
 
-	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize - 1)}) // we dip back under the minimum = not ready
-	assert.False(t, s.alloyCluster.Ready())
-	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
-
-	time.Sleep(time.Second) // even though time passes by, there is no deadline, and we're still not ready
-	assert.False(t, s.alloyCluster.Ready())
-	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
-
-	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize + 1)}) // we reach the minimum, should be ready
+	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize - 1)}) // we dip back under the minimum = still ready
 	assert.True(t, s.alloyCluster.Ready())
 	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
 
-	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize - 5)}) // we dip back under the minimum = not ready
-	assert.False(t, s.alloyCluster.Ready())
-	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
-
-	time.Sleep(time.Second) // time passes, but nothing will change
-	assert.False(t, s.alloyCluster.Ready())
-	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
-
-	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize)}) // we reach the minimum, should become ready
+	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize - 5)}) // dip further = still ready
 	assert.True(t, s.alloyCluster.Ready())
 	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
-	s.alloyCluster.shutdown()
+
+	updatePeers(s, &mockSharder{peers: buildPeers(minimumClusterSize + 1)}) // grow again = still ready
+	assert.True(t, s.alloyCluster.Ready())
+	assert.Equal(t, int32(0), notifyChangeCallsCount.Load())
 }
 
 func updatePeers(service *Service, sharder *mockSharder) {
@@ -302,10 +313,10 @@ func buildPeers(count int) []peer.Peer {
 	return peers
 }
 
-func newTestService(opts Options, peers []peer.Peer, callback func()) *Service {
-	logger := log.NewLogfmtLogger(os.Stdout)
+func newTestService(t *testing.T, opts Options, peers []peer.Peer, callback func()) *Service {
+	logger := util.TestAlloyLogger(t).Slog()
 	sharder := &mockSharder{peers: peers}
-	ac := newAlloyCluster(sharder, callback, opts, log.With(logger, "subcomponent", "alloy_cluster"))
+	ac := newAlloyCluster(sharder, callback, opts, logger.With("subcomponent", "alloy_cluster"))
 	return &Service{
 		log:          logger,
 		opts:         opts,

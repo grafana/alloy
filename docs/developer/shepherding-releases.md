@@ -51,8 +51,9 @@ out the section below on modifying a PR's changelog entry after it's been merged
      release artifacts, and attach them to the release.
    - The first RC automatically creates the `backport/vX.Y` label, so PRs can be labeled for
      backporting during the RC validation phase.
-2. Once everything is attached, add any relevant changelog details to the RC draft release and
-   publish it from either the CLI or github.com. For example:
+2. Once everything is attached, including the SBOM (`alloy-<VERSION>-rc.0.spdx.json`), add any
+   relevant changelog details to the RC draft release and publish it from either the CLI or
+   github.com. For example:
    ```sh
    gh release edit <VERSION>-rc.0 --draft=false --repo grafana/alloy
    ```
@@ -65,11 +66,21 @@ out the section below on modifying a PR's changelog entry after it's been merged
 
 ### 3. Validate the RC on internal deployments
 
-1. Deploy the RC to internal clusters following the
-   [Argo Workflows documentation](https://github.com/grafana/alloy-internal/tree/main/Argo-Workflows)
-   in the internal repo.
-2. Validate performance metrics are consistent with the prior version.
-3. Validate components are healthy.
+Publishing the RC starts the [Argo Workflows](https://argo-workflows.grafana.net/workflows/alloy-cd)
+rollout automatically. You don't need to submit a workflow by hand.
+
+1. The rollout opens a PR against `deployment_tools` for each wave and assigns whoever started the
+   release pipeline as the reviewer. Watch for those review requests.
+2. Approve and merge each wave's PR to advance the rollout. The workflow blocks on these PRs, so the
+   rollout stalls until you act and eventually fails when it times out.
+3. Validate performance metrics are consistent with the prior version.
+4. Validate components are healthy.
+
+> **NOTE:** Only submit a workflow by hand from the
+> [Argo Workflows UI](https://argo-workflows.grafana.net/workflows/alloy-cd) to retry a failed
+> rollout or for a special case, following the
+> [Argo Workflows documentation](https://github.com/grafana/alloy-internal/tree/main/Argo-Workflows)
+> in the internal repo.
 
 ### 4. (Optional) Add critical fixes to the release
 
@@ -93,16 +104,26 @@ cut a new RC and repeat step 3.
 2. This will trigger workflows to create a draft release on GitHub, build the release artifacts, and
    attach them to the release.
 3. Once everything is attached, publish the release either from the CLI or from the Releases page on
-   github.com.
+   github.com. Wait for the `Publish Alloy release artifacts` workflow run to finish first, and confirm
+   that the SBOM (`alloy-<VERSION>.spdx.json`) is attached. Uploads fail if the release is already
+   published.
 4. This will automatically create the corresponding `release/vX.Y` branch (and `backport/vX.Y` label
    if it wasn't already created during the RC phase).
 
-### 6. Update Helm Chart
+### 6. Verify the Helm chart release
 
-1. Create a PR against `main` to update the helm chart code.
-2. Update `Chart.yaml` with the new helm version and app version.
-3. Update `CHANGELOG.md` with a new section for the helm version.
-4. Run `make docs rebuild-tests` from the `operations/helm` directory.
+The release-please PR automatically updates the Helm chart version, sets `appVersion` to the Alloy
+version, updates the Helm changelog, and regenerates Helm documentation and tests. Publishing the
+stable Alloy release then publishes the chart from the same tag.
+
+Confirm that the `Release Helm chart` workflow completes successfully. If it needs to be recovered,
+run that workflow manually with the existing stable Alloy release tag.
+
+Confirm that the OCI chart is publicly accessible, using the chart version from `Chart.yaml`:
+
+```sh
+helm show chart oci://ghcr.io/grafana/helm-charts/alloy --version <CHART_VERSION>
+```
 
 ### 7. Update Homebrew
 
@@ -138,6 +159,15 @@ channels:
 
 > **Note:** The internal Alloy channel is automatically notified via GitHub Workflow.
 
+### 9. Shepherd the rollout to production
+
+Publishing the final release starts the rollout automatically, exactly as it did for the RC in
+step 3. Approve and merge each wave's `deployment_tools` PR until the last wave is merged.
+
+> **NOTE:** Pushing the release through to the final wave is the shepherd's responsibility. A
+> rollout left part-finished doesn't fail loudly; it leaves clusters on mixed versions until someone
+> notices, and the workflow fails when it times out.
+
 ## Cutting a new PATCH release
 
 The process for this is exactly the same as a minor release with a few notable exceptions:
@@ -150,6 +180,22 @@ The process for this is exactly the same as a minor release with a few notable e
    truly goofed and backported a feature instead of a fix, revert it and update changelog entries as
    necessary.
 4. Patch releases typically do not have RCs.
+5. Helm automation applies only to release branches created after this process was introduced.
+   Older release branches retain their existing chart state.
+
+## Publishing fails with a tag rule violation
+
+Publishing a draft can fail with:
+
+```
+Cannot create ref due to creations being restricted.
+Published releases must have a valid tag
+```
+
+The draft has lost its tag and is trying to publish against its `untagged-<hash>` placeholder. A tag
+ruleset blocks that, so the release stays a draft and nothing has become permanent.
+
+To recover, edit the draft, select the correct tag from the tag dropdown, and publish again.
 
 ## Modifying a PR's CHANGELOG entry post-merge
 

@@ -3,12 +3,20 @@ package collector
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/blang/semver/v4"
+	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
@@ -44,6 +52,52 @@ func validatePlan(t *testing.T, expect, actual database_observability.ExplainPla
 	})
 }
 
+func Test_ExplainPlans_buildSearchPathStatement(t *testing.T) {
+	t.Run("falls back to public only when registry is nil", func(t *testing.T) {
+		ep := &ExplainPlans{}
+		assert.Equal(t, `SET SESSION search_path TO "public"`, ep.buildSearchPathStatement("testdb"))
+	})
+
+	t.Run("falls back to public only when database is unknown to the registry", func(t *testing.T) {
+		reg := NewTableRegistry()
+		reg.SetTablesForDatabase("otherdb", []*tableInfo{
+			{database: "otherdb", schema: "public", tableName: "users"},
+		})
+		ep := &ExplainPlans{tableRegistry: reg}
+		assert.Equal(t, `SET SESSION search_path TO "public"`, ep.buildSearchPathStatement("testdb"))
+	})
+
+	t.Run("includes all schemas with public last", func(t *testing.T) {
+		reg := NewTableRegistry()
+		reg.SetTablesForDatabase("testdb", []*tableInfo{
+			{database: "testdb", schema: "catalog", tableName: "products"},
+			{database: "testdb", schema: "auth", tableName: "users"},
+			{database: "testdb", schema: "public", tableName: "databasechangelog"},
+		})
+		ep := &ExplainPlans{tableRegistry: reg}
+		// Non-public schemas are sorted alphabetically; public is always appended last.
+		assert.Equal(t, `SET SESSION search_path TO "auth", "catalog", "public"`, ep.buildSearchPathStatement("testdb"))
+	})
+
+	t.Run("appends public when the database has no public schema", func(t *testing.T) {
+		reg := NewTableRegistry()
+		reg.SetTablesForDatabase("testdb", []*tableInfo{
+			{database: "testdb", schema: "catalog", tableName: "products"},
+		})
+		ep := &ExplainPlans{tableRegistry: reg}
+		assert.Equal(t, `SET SESSION search_path TO "catalog", "public"`, ep.buildSearchPathStatement("testdb"))
+	})
+
+	t.Run("escapes embedded double quotes in schema names", func(t *testing.T) {
+		reg := NewTableRegistry()
+		reg.SetTablesForDatabase("testdb", []*tableInfo{
+			{database: "testdb", schema: `we"ird`, tableName: "t"},
+		})
+		ep := &ExplainPlans{tableRegistry: reg}
+		assert.Equal(t, `SET SESSION search_path TO "we""ird", "public"`, ep.buildSearchPathStatement("testdb"))
+	})
+}
+
 type mockDbConnectionFactory struct {
 	Mock               *sqlmock.Sqlmock
 	InstantiationCount int
@@ -64,6 +118,50 @@ func (m *mockDbConnectionFactory) NewDBConnection(dsn string) (*sql.DB, error) {
 	return m.db, nil
 }
 
+// expectDebugExplainPlan registers the statements the collector runs for the verbose plan, for
+// the query with id 123456, between the regular EXPLAIN and the DEALLOCATE: pruning off, the
+// cached plans dropped, and the verbose EXPLAIN. args is the argument list of the regular EXPLAIN,
+// for example "(null)", or empty without parameters.
+func expectDebugExplainPlan(mock sqlmock.Sqlmock, args string, planJSON []byte) {
+	mock.ExpectExec("SET enable_partition_pruning = off").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("DISCARD PLANS").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) EXECUTE explain_plan_123456" + args).
+		WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(planJSON))
+}
+
+// newVerbosePlanTestCollector returns a collector with one query to explain, backed by db.
+func newVerbosePlanTestCollector(t *testing.T, db *sql.DB, mock sqlmock.Sqlmock, lokiClient loki.EntryHandler, logger *slog.Logger, queryText string, logVerbosePlans bool) *ExplainPlans {
+	t.Helper()
+
+	version, err := semver.ParseTolerant("17.0")
+	require.NoError(t, err)
+	factory := &mockDbConnectionFactory{db: db, Mock: &mock}
+
+	return &ExplainPlans{
+		dbConnection:        db,
+		dbDSN:               "postgres://user:pass@host:1234/database",
+		dbConnectionFactory: factory.NewDBConnection,
+		dbVersion:           version,
+		queryCache: map[string]*queryInfo{
+			explainPlanQueryKey("testdb", "123456"): {
+				datname:    "testdb",
+				queryId:    "123456",
+				queryText:  queryText,
+				calls:      int64(10),
+				callsReset: time.Now(),
+			},
+		},
+		queryDenylist:      map[string]struct{}{},
+		finishedQueryCache: map[string]processedQueryInfo{},
+		excludeDatabases:   []string{},
+		perScrapeRatio:     1.0,
+		logVerbosePlans:    logVerbosePlans,
+		logger:             logger,
+		currentBatchSize:   1,
+		entryHandler:       lokiClient,
+	}
+}
+
 func TestExplainPlanOutput(t *testing.T) {
 	currentTime := time.Now().Format(time.RFC3339)
 	tests := []struct {
@@ -78,8 +176,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "complex_aggregation_with_case",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -196,8 +292,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "complex_join_with_aggregate_subquery",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -342,8 +436,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "complex_query_with_multiple_conditions",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -530,8 +622,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "complex_subquery_in_select_clause",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -593,8 +683,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "conditional_aggregation_with_case",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -654,8 +742,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "correlated_subquery",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -781,8 +867,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "date_manipulation_with_conditions",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -798,7 +882,7 @@ func TestExplainPlanOutput(t *testing.T) {
 							Operation: database_observability.ExplainPlanOutputOperation("Parallel Seq Scan"),
 							Details: database_observability.ExplainPlanNodeDetails{
 								Alias:         stringPtr("e"),
-								Condition:     stringPtr("((hire_date < ?::date) AND (EXTRACT(month FROM hire_date) = EXTRACT(month FROM CURRENT_DATE)))"),
+								Condition:     stringPtr("((hire_date < ?::date) AND (EXTRACT(? FROM hire_date) = EXTRACT(? FROM CURRENT_DATE)))"),
 								EstimatedRows: 486,
 								EstimatedCost: floatPtr(6476.12),
 							},
@@ -813,8 +897,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "derived_table_with_aggregates",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -1037,8 +1119,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "distinct_with_multiple_joins",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -1155,8 +1235,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "group_by_with_having",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -1246,8 +1324,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "join_and_order",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -1344,8 +1420,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "multiple_aggregate_functions_with_having",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -1436,8 +1510,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "multiple_joins_with_date_functions",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -1489,7 +1561,7 @@ func TestExplainPlanOutput(t *testing.T) {
 														Alias:         stringPtr("e"),
 														EstimatedRows: 882,
 														EstimatedCost: floatPtr(5151.27),
-														Condition:     stringPtr("(EXTRACT(year FROM hire_date) = ?::numeric)"),
+														Condition:     stringPtr("(EXTRACT(? FROM hire_date) = ?::numeric)"),
 													},
 												},
 											},
@@ -1525,8 +1597,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "nested_subqueries_with_exists",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -1613,8 +1683,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "self_join_with_date_comparison",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -1730,8 +1798,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "string_functions_with_grouping",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -1791,8 +1857,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "subquery_with_aggregate",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -1886,8 +1950,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "union_with_different_conditions",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -2012,8 +2074,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "window_functions_with_partitioning",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -2148,8 +2208,6 @@ func TestExplainPlanOutput(t *testing.T) {
 			fname:         "window_functions",
 			result: &database_observability.ExplainPlanOutput{
 				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "PostgreSQL",
-					DatabaseVersion:  "14.1",
 					QueryIdentifier:  "1234567890",
 					GeneratedAt:      currentTime,
 					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
@@ -2286,6 +2344,8 @@ func TestNewExplainPlan(t *testing.T) {
 		assert.NotNil(t, explainPlan.queryCache)
 		assert.NotNil(t, explainPlan.queryDenylist)
 		assert.NotNil(t, explainPlan.finishedQueryCache)
+		assert.NotNil(t, explainPlan.lastEmittedAt)
+		assert.NotNil(t, explainPlan.now)
 		assert.NotNil(t, explainPlan.running)
 		assert.False(t, explainPlan.running.Load())
 	})
@@ -2319,6 +2379,168 @@ func TestNewExplainPlan(t *testing.T) {
 	})
 }
 
+func TestExplainPlansThrottling(t *testing.T) {
+	base := time.Date(2026, time.July, 31, 12, 0, 0, 0, time.UTC)
+
+	t.Run("all emitted results start the throttle", func(t *testing.T) {
+		lokiClient := loki.NewCollectingHandler()
+		defer lokiClient.Stop()
+
+		c, err := NewExplainPlan(ExplainPlansArguments{
+			Logger:       logging.NewSlogNop(),
+			EntryHandler: lokiClient,
+			DBVersion:    "17.0",
+		})
+		require.NoError(t, err)
+		c.now = func() time.Time { return base }
+
+		results := []database_observability.ExplainProcessingResult{
+			database_observability.ExplainProcessingResultSuccess,
+			database_observability.ExplainProcessingResultSkipped,
+			database_observability.ExplainProcessingResultError,
+		}
+		for i, result := range results {
+			queryID := fmt.Sprintf("%d", i)
+			require.NoError(t, c.sendExplainPlansOutput(
+				"testdb",
+				queryID,
+				base.Format(time.RFC3339),
+				result,
+				"",
+				nil,
+			))
+			require.Equal(t, base, c.lastEmittedAt[explainPlanQueryKey("testdb", queryID)])
+		}
+
+		lokiClient.Stop()
+		require.Len(t, lokiClient.Received(), len(results))
+	})
+
+	t.Run("skips explain within interval and retries after interval", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		lokiClient := loki.NewCollectingHandler()
+		defer lokiClient.Stop()
+
+		c, err := NewExplainPlan(ExplainPlansArguments{
+			DB:             db,
+			DSN:            "postgres://user:pass@host:1234/database",
+			Logger:         logging.NewSlogNop(),
+			PerScrapeRatio: 1,
+			EntryHandler:   lokiClient,
+			DBVersion:      "17.0",
+		})
+		require.NoError(t, err)
+
+		dbConnFactory := &mockDbConnectionFactory{
+			db:   db,
+			Mock: &mock,
+		}
+		c.dbConnectionFactory = dbConnFactory.NewDBConnection
+		fakeNow := base
+		c.now = func() time.Time { return fakeNow }
+
+		queryID := "123456"
+		key := explainPlanQueryKey("testdb", queryID)
+		require.NoError(t, c.sendExplainPlansOutput(
+			"testdb",
+			queryID,
+			base.Format(time.RFC3339),
+			database_observability.ExplainProcessingResultSuccess,
+			"",
+			nil,
+		))
+		require.Equal(t, base, c.lastEmittedAt[key])
+		c.finishedQueryCache[key] = processedQueryInfo{calls: 10, callsReset: base}
+
+		fakeNow = base.Add(time.Minute)
+		mock.ExpectQuery(fmt.Sprintf(selectQueriesForExplainPlanTemplate, "s.stats_since", exclusionClause, "")).
+			WillReturnRows(sqlmock.NewRows([]string{"datname", "queryid", "query", "calls", "stats_since"}).
+				AddRow("testdb", queryID, "select * from some_table", int64(11), base).
+				AddRow("otherdb", "654321", "select * from other_table", int64(1), base))
+
+		require.NoError(t, c.populateQueryCache(t.Context()))
+		require.NotContains(t, c.queryCache, key)
+		require.Contains(t, c.queryCache, explainPlanQueryKey("otherdb", "654321"))
+		require.Equal(t, int64(11), c.finishedQueryCache[key].calls)
+		require.Equal(t, 1, c.currentBatchSize)
+		require.Equal(t, 0, dbConnFactory.InstantiationCount)
+		require.Equal(t, base, c.lastEmittedAt[key])
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		delete(c.queryCache, explainPlanQueryKey("otherdb", "654321"))
+		fakeNow = base.Add(database_observability.EmitInterval + time.Minute)
+		mock.ExpectQuery(fmt.Sprintf(selectQueriesForExplainPlanTemplate, "s.stats_since", exclusionClause, "")).
+			WillReturnRows(sqlmock.NewRows([]string{"datname", "queryid", "query", "calls", "stats_since"}).
+				AddRow("testdb", queryID, "select * from some_table", int64(12), base))
+
+		require.NoError(t, c.populateQueryCache(t.Context()))
+		require.Contains(t, c.queryCache, key)
+		require.Equal(t, 1, c.currentBatchSize)
+
+		mock.ExpectExec(`SET SESSION search_path TO "public"`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("PREPARE explain_plan_123456 AS select * from some_table").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456").
+			WillReturnRows(sqlmock.NewRows([]string{"json"}).
+				AddRow([]byte(`[{"Plan":{"Node Type":"Seq Scan","Alias":"some_table","Total Cost":1,"Plan Rows":1}}]`)))
+		mock.ExpectExec("DEALLOCATE explain_plan_123456").WillReturnResult(sqlmock.NewResult(0, 1))
+
+		require.NoError(t, c.fetchExplainPlans(t.Context()))
+		require.Equal(t, fakeNow, c.lastEmittedAt[key])
+		require.Equal(t, 1, dbConnFactory.InstantiationCount)
+		require.NoError(t, mock.ExpectationsWereMet())
+		lokiClient.Stop()
+		require.Len(t, lokiClient.Received(), 2)
+	})
+
+	t.Run("throttles denylist output and prunes absent queries", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		lokiClient := loki.NewCollectingHandler()
+		defer lokiClient.Stop()
+
+		c, err := NewExplainPlan(ExplainPlansArguments{
+			DB:             db,
+			Logger:         logging.NewSlogNop(),
+			PerScrapeRatio: 1,
+			EntryHandler:   lokiClient,
+			DBVersion:      "17.0",
+		})
+		require.NoError(t, err)
+		c.now = func() time.Time { return base }
+
+		key := explainPlanQueryKey("testdb", "123456")
+		c.queryDenylist[key] = struct{}{}
+		require.NoError(t, c.sendExplainPlansOutput(
+			"testdb",
+			"123456",
+			base.Format(time.RFC3339),
+			database_observability.ExplainProcessingResultSkipped,
+			"query denylisted",
+			nil,
+		))
+		c.lastEmittedAt["absent999"] = base
+
+		mock.ExpectQuery(fmt.Sprintf(selectQueriesForExplainPlanTemplate, "s.stats_since", exclusionClause, "")).
+			WillReturnRows(sqlmock.NewRows([]string{"datname", "queryid", "query", "calls", "stats_since"}).
+				AddRow("testdb", "123456", "select * from some_table", int64(10), base))
+
+		require.NoError(t, c.populateQueryCache(t.Context()))
+		require.Empty(t, c.queryCache)
+		require.Contains(t, c.lastEmittedAt, key)
+		require.NotContains(t, c.lastEmittedAt, "absent999")
+		require.Equal(t, base, c.lastEmittedAt[key])
+		require.NoError(t, mock.ExpectationsWereMet())
+		lokiClient.Stop()
+		require.Len(t, lokiClient.Received(), 1)
+	})
+}
+
 func TestExplainPlan_Name(t *testing.T) {
 	explainPlan := &ExplainPlans{}
 	assert.Equal(t, ExplainPlanCollector, explainPlan.Name())
@@ -2348,8 +2570,7 @@ func TestNewQueryInfo(t *testing.T) {
 	assert.Equal(t, queryText, qi.queryText)
 	assert.Equal(t, calls, qi.calls)
 	assert.Equal(t, callsReset, qi.callsReset)
-	assert.Equal(t, datname+queryId, qi.uniqueKey)
-	assert.Equal(t, 0, qi.failureCount)
+	assert.Equal(t, "testdb:123456789", qi.uniqueKey)
 }
 
 func TestPlanNode_TotalCost(t *testing.T) {
@@ -2518,6 +2739,88 @@ func TestPostgresPreparedStatementParamCount(t *testing.T) {
 	}
 }
 
+func TestIsUnrecoverablePostgresSQLError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{
+			name: "missing custom configuration parameter",
+			err: fmt.Errorf(
+				"failed to run explain plan: %w",
+				&pq.Error{
+					Code:    pqerror.UndefinedObject,
+					Message: `unrecognized configuration parameter "request.account_scope"`,
+				},
+			),
+			want: true,
+		},
+		{
+			name: "different undefined object",
+			err: &pq.Error{
+				Code:    pqerror.UndefinedObject,
+				Message: `type "missing_type" does not exist`,
+			},
+			want: false,
+		},
+		{
+			name: "same message with different SQLSTATE",
+			err: &pq.Error{
+				Code:    pqerror.InternalError,
+				Message: `unrecognized configuration parameter "request.account_scope"`,
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isUnrecoverablePostgresSQLError(tt.err))
+		})
+	}
+}
+
+func TestExplainPlanDenylistsMissingCustomConfigurationParameter(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	queryID := "123456"
+	key := explainPlanQueryKey("testdb", queryID)
+	query := "SELECT * FROM account_records WHERE account_id = $1"
+	factory := &mockDbConnectionFactory{
+		db:   db,
+		Mock: &mock,
+	}
+	explainPlan := &ExplainPlans{
+		dbDSN:               "postgres://user:pass@host:1234/database",
+		dbConnectionFactory: factory.NewDBConnection,
+		queryCache: map[string]*queryInfo{
+			key: newQueryInfo("testdb", queryID, query, 1, time.Now()),
+		},
+		queryDenylist:      make(map[string]struct{}),
+		finishedQueryCache: make(map[string]processedQueryInfo),
+		currentBatchSize:   1,
+		logger:             logging.NewSlogNop(),
+	}
+
+	mock.ExpectExec(`SET SESSION search_path TO "public"`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("PREPARE explain_plan_123456 AS " + query).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null)").WillReturnError(&pq.Error{
+		Code:    pqerror.UndefinedObject,
+		Message: `unrecognized configuration parameter "request.account_scope"`,
+	})
+	mock.ExpectExec("DEALLOCATE explain_plan_123456").WillReturnResult(sqlmock.NewResult(0, 1))
+
+	require.NoError(t, explainPlan.fetchExplainPlans(t.Context()))
+	assert.Contains(t, explainPlan.queryDenylist, key)
+	assert.NotContains(t, explainPlan.finishedQueryCache, key)
+	assert.Equal(t, 1, factory.InstantiationCount)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestExplainPlan_PopulateQueryCache(t *testing.T) {
 	lokiClient := loki.NewCollectingHandler()
 	defer lokiClient.Stop()
@@ -2540,8 +2843,8 @@ func TestExplainPlan_PopulateQueryCache(t *testing.T) {
 				dbConnection:       db,
 				dbVersion:          pre17ver,
 				queryCache:         make(map[string]*queryInfo),
-				queryDenylist:      make(map[string]*queryInfo),
-				finishedQueryCache: make(map[string]*queryInfo),
+				queryDenylist:      make(map[string]struct{}),
+				finishedQueryCache: make(map[string]processedQueryInfo),
 				excludeDatabases:   []string{},
 				perScrapeRatio:     1.0,
 				logger:             logger,
@@ -2565,7 +2868,7 @@ func TestExplainPlan_PopulateQueryCache(t *testing.T) {
 			assert.Len(t, explainPlan.queryCache, 1)
 			assert.Equal(t, 1, explainPlan.currentBatchSize)
 
-			qi := explainPlan.queryCache["testdb123456"]
+			qi := explainPlan.queryCache[explainPlanQueryKey("testdb", "123456")]
 			assert.Equal(t, resetTime, qi.callsReset)
 
 			assert.NoError(t, mock.ExpectationsWereMet())
@@ -2580,8 +2883,8 @@ func TestExplainPlan_PopulateQueryCache(t *testing.T) {
 				dbConnection:       db,
 				dbVersion:          post17ver,
 				queryCache:         make(map[string]*queryInfo),
-				queryDenylist:      make(map[string]*queryInfo),
-				finishedQueryCache: make(map[string]*queryInfo),
+				queryDenylist:      make(map[string]struct{}),
+				finishedQueryCache: make(map[string]processedQueryInfo),
 				excludeDatabases:   []string{"information_schema"},
 				perScrapeRatio:     0.5,
 				logger:             logger,
@@ -2602,8 +2905,8 @@ func TestExplainPlan_PopulateQueryCache(t *testing.T) {
 			assert.Len(t, explainPlan.queryCache, 2)
 			assert.Equal(t, 1, explainPlan.currentBatchSize)
 
-			assert.Contains(t, explainPlan.queryCache, "testdb123456")
-			assert.Contains(t, explainPlan.queryCache, "testdb2345678")
+			assert.Contains(t, explainPlan.queryCache, explainPlanQueryKey("testdb", "123456"))
+			assert.Contains(t, explainPlan.queryCache, explainPlanQueryKey("testdb2", "345678"))
 
 			assert.NoError(t, mock.ExpectationsWereMet())
 		})
@@ -2621,8 +2924,8 @@ func TestExplainPlan_PopulateQueryCache(t *testing.T) {
 				logger:       logger,
 				entryHandler: lokiClient,
 				queryCache:   make(map[string]*queryInfo),
-				finishedQueryCache: map[string]*queryInfo{
-					"testdb123456": newQueryInfo("testdb", "123456", "SELECT * FROM users WHERE id = $1", int64(10), time.Now()),
+				finishedQueryCache: map[string]processedQueryInfo{
+					explainPlanQueryKey("testdb", "123456"): {calls: int64(10), callsReset: time.Now()},
 				},
 			}
 
@@ -2647,8 +2950,8 @@ func TestExplainPlan_PopulateQueryCache(t *testing.T) {
 				logger:       logger,
 				entryHandler: lokiClient,
 				queryCache:   make(map[string]*queryInfo),
-				finishedQueryCache: map[string]*queryInfo{
-					"testdb123456": newQueryInfo("testdb", "123456", "SELECT * FROM users WHERE id = $1", int64(10), time.Now().Add(-time.Hour)),
+				finishedQueryCache: map[string]processedQueryInfo{
+					explainPlanQueryKey("testdb", "123456"): {calls: int64(10), callsReset: time.Now().Add(-time.Hour)},
 				},
 			}
 
@@ -2674,8 +2977,8 @@ func TestExplainPlan_PopulateQueryCache(t *testing.T) {
 				logger:       logger,
 				entryHandler: lokiClient,
 				queryCache:   make(map[string]*queryInfo),
-				finishedQueryCache: map[string]*queryInfo{
-					"testdb123456": newQueryInfo("testdb", "123456", "SELECT * FROM users WHERE id = $1", int64(10), time.Now()),
+				finishedQueryCache: map[string]processedQueryInfo{
+					explainPlanQueryKey("testdb", "123456"): {calls: int64(10), callsReset: time.Now()},
 				},
 			}
 
@@ -2751,6 +3054,41 @@ func TestPlanNode_ToExplainPlanOutputNode(t *testing.T) {
 	assert.Equal(t, database_observability.ExplainPlanJoinAlgorithmHash, *result.Details.JoinAlgorithm)
 }
 
+func TestExplainPlanBatchSizeLimitsProcessing(t *testing.T) {
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	c, err := NewExplainPlan(ExplainPlansArguments{
+		Logger:         logging.NewSlogNop(),
+		ScrapeInterval: time.Second,
+		PerScrapeRatio: 1,
+		EntryHandler:   lokiClient,
+		DBVersion:      "17.0",
+	})
+	require.NoError(t, err)
+
+	c.queryCache = map[string]*queryInfo{
+		explainPlanQueryKey("db", "1"): newQueryInfo("db", "1", "select * from table_1 where ...", 1, time.Now()),
+		explainPlanQueryKey("db", "2"): newQueryInfo("db", "2", "select * from table_2 where ...", 1, time.Now()),
+		explainPlanQueryKey("db", "3"): newQueryInfo("db", "3", "select * from table_3 where ...", 1, time.Now()),
+		explainPlanQueryKey("db", "4"): newQueryInfo("db", "4", "select * from table_4 where ...", 1, time.Now()),
+	}
+	c.currentBatchSize = 2
+
+	require.NoError(t, c.fetchExplainPlans(t.Context()))
+	require.Len(t, c.queryCache, 2, "batch size limit should leave unprocessed items in cache")
+	require.Len(t, c.finishedQueryCache, 2)
+	require.Empty(t, c.queryDenylist)
+	require.Eventually(
+		t,
+		func() bool { return len(lokiClient.Received()) == 2 },
+		5*time.Second,
+		10*time.Millisecond,
+		"expected exactly 2 Loki entries, got %d",
+		len(lokiClient.Received()),
+	)
+}
+
 func TestExplainPlanFetchExplainPlans(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 	require.NoError(t, err)
@@ -2767,8 +3105,8 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 		dbDSN:               "postgres://user:pass@host:1234/database",
 		dbVersion:           post17ver,
 		queryCache:          make(map[string]*queryInfo),
-		queryDenylist:       make(map[string]*queryInfo),
-		finishedQueryCache:  make(map[string]*queryInfo),
+		queryDenylist:       make(map[string]struct{}),
+		finishedQueryCache:  make(map[string]processedQueryInfo),
 		excludeDatabases:    []string{},
 		perScrapeRatio:      1.0,
 		logger:              logger,
@@ -2787,6 +3125,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 		// Should succeed but not process any queries since they require actual DB connections
 		require.NoError(t, err)
 		require.Equal(t, 1, len(explainPlan.finishedQueryCache))
+		require.Empty(t, explainPlan.lastEmittedAt, "a failure without explain_plan_output must remain unthrottled")
 
 		assert.NoError(t, mock.ExpectationsWereMet())
 	})
@@ -2812,15 +3151,15 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 				dbDSN:               "postgres://user:pass@host:1234/database",
 				dbVersion:           post17ver,
 				queryCache: map[string]*queryInfo{
-					"testdb123456": {
+					explainPlanQueryKey("testdb", "123456"): {
 						queryId:    "123456",
 						queryText:  "SELECT * FROM users WHERE ...",
 						calls:      int64(10),
 						callsReset: time.Now(),
 					},
 				},
-				queryDenylist:      map[string]*queryInfo{},
-				finishedQueryCache: map[string]*queryInfo{},
+				queryDenylist:      map[string]struct{}{},
+				finishedQueryCache: map[string]processedQueryInfo{},
 				excludeDatabases:   []string{},
 				perScrapeRatio:     1.0,
 				logger:             slogger,
@@ -2855,45 +3194,45 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 				dbDSN:               "postgres://user:pass@host:1234/database",
 				dbVersion:           post17ver,
 				queryCache: map[string]*queryInfo{
-					"testdb123456": {
+					explainPlanQueryKey("testdb", "123456"): {
 						queryId:    "123456",
 						queryText:  "update some_table set col = 1 where id = 1",
 						calls:      int64(10),
 						callsReset: time.Now(),
 					},
-					"testdb123457": {
+					explainPlanQueryKey("testdb", "123457"): {
 						queryId:    "123457",
 						queryText:  "delete from some_table",
 						calls:      int64(10),
 						callsReset: time.Now(),
 					},
-					"testdb123458": {
+					explainPlanQueryKey("testdb", "123458"): {
 						queryId:    "123458",
 						queryText:  "insert into some_table (col) values (1)",
 						calls:      int64(10),
 						callsReset: time.Now(),
 					},
-					"testdb123459": {
+					explainPlanQueryKey("testdb", "123459"): {
 						queryId:    "123459",
 						queryText:  "show search_path",
 						calls:      int64(10),
 						callsReset: time.Now(),
 					},
-					"testdb123460": {
+					explainPlanQueryKey("testdb", "123460"): {
 						queryId:    "123460",
 						queryText:  "call refresh_summary()",
 						calls:      int64(10),
 						callsReset: time.Now(),
 					},
-					"testdb123461": {
+					explainPlanQueryKey("testdb", "123461"): {
 						queryId:    "123461",
 						queryText:  "do 'begin perform 1; end'",
 						calls:      int64(10),
 						callsReset: time.Now(),
 					},
 				},
-				queryDenylist:      map[string]*queryInfo{},
-				finishedQueryCache: map[string]*queryInfo{},
+				queryDenylist:      map[string]struct{}{},
+				finishedQueryCache: map[string]processedQueryInfo{},
 				excludeDatabases:   []string{},
 				perScrapeRatio:     1.0,
 				logger:             slogger,
@@ -2937,7 +3276,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 				dbConnectionFactory: dbConnFactory.NewDBConnection,
 				dbVersion:           post17ver,
 				queryCache: map[string]*queryInfo{
-					"testdb123456": {
+					explainPlanQueryKey("testdb", "123456"): {
 						datname:    "testdb",
 						queryId:    "123456",
 						queryText:  "select * from some_table where id = $1",
@@ -2945,8 +3284,8 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 						callsReset: time.Now(),
 					},
 				},
-				queryDenylist:      map[string]*queryInfo{},
-				finishedQueryCache: map[string]*queryInfo{},
+				queryDenylist:      map[string]struct{}{},
+				finishedQueryCache: map[string]processedQueryInfo{},
 				excludeDatabases:   []string{},
 				perScrapeRatio:     1.0,
 				logger:             slogger,
@@ -2961,7 +3300,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 			require.Equal(t, "complex_aggregation_with_case.json", jsonFile.Name)
 			jsonData := jsonFile.Data
 
-			mock.ExpectExec("SET SESSION search_path TO \"testdb\", public").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("PREPARE explain_plan_123456 AS select * from some_table where id = $1").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null)").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(jsonData))
@@ -2986,6 +3325,404 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 			require.NotContains(t, logBuffer.String(), "error")
 		})
 
+		t.Run("logs the plan at debug level with only SQL expressions redacted", func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+
+			lokiClient.Clear()
+			logBuffer.Reset()
+			dbConnFactory := &mockDbConnectionFactory{
+				db:                 db,
+				Mock:               &mock,
+				InstantiationCount: 0,
+			}
+			explainPlan = &ExplainPlans{
+				dbConnection:        db,
+				dbDSN:               "postgres://user:pass@host:1234/database",
+				dbConnectionFactory: dbConnFactory.NewDBConnection,
+				dbVersion:           post17ver,
+				queryCache: map[string]*queryInfo{
+					explainPlanQueryKey("testdb", "123456"): {
+						datname:    "testdb",
+						queryId:    "123456",
+						queryText:  "select * from some_table where id = $1",
+						calls:      int64(10),
+						callsReset: time.Now(),
+					},
+				},
+				queryDenylist:      map[string]struct{}{},
+				finishedQueryCache: map[string]processedQueryInfo{},
+				excludeDatabases:   []string{},
+				perScrapeRatio:     1.0,
+				logger:             slogger,
+				currentBatchSize:   1,
+				entryHandler:       lokiClient,
+			}
+
+			archive, err := txtar.ParseFile("./testdata/explain_plan/complex_aggregation_with_case.txtar")
+			require.NoError(t, err)
+			require.Equal(t, 1, len(archive.Files))
+			jsonData := archive.Files[0].Data
+
+			mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("PREPARE explain_plan_123456 AS select * from some_table where id = $1").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null)").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(jsonData))
+			mock.ExpectExec("DEALLOCATE explain_plan_123456").WillReturnResult(sqlmock.NewResult(0, 1))
+
+			require.NoError(t, explainPlan.fetchExplainPlans(t.Context()))
+			assert.NoError(t, mock.ExpectationsWereMet())
+
+			// logfmt quotes the value when it contains "=", which base64 padding does.
+			match := regexp.MustCompile(`db_native_explain_plan="?([A-Za-z0-9+/=]+)"?`).FindStringSubmatch(logBuffer.String())
+			require.Len(t, match, 2, "no db native explain plan debug line in: %s", logBuffer.String())
+
+			logged, err := base64.StdEncoding.DecodeString(match[1])
+			require.NoError(t, err)
+			require.True(t, json.Valid(logged), "logged plan is not valid JSON: %s", logged)
+
+			// Costs and structure are kept; literals in expressions are not.
+			require.Contains(t, string(logged), `"Node Type":"Aggregate"`)
+			require.Contains(t, string(logged), `"Total Cost":15789.54`)
+			require.Contains(t, string(logged), `"Plan Rows":9,"Plan Width":122`)
+			require.NotContains(t, string(logged), "9999-01-01")
+		})
+
+		t.Run("logs an error and no plan when the plan cannot be redacted", func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+
+			lokiClient.Clear()
+			logBuffer.Reset()
+			dbConnFactory := &mockDbConnectionFactory{
+				db:                 db,
+				Mock:               &mock,
+				InstantiationCount: 0,
+			}
+			explainPlan = &ExplainPlans{
+				dbConnection:        db,
+				dbDSN:               "postgres://user:pass@host:1234/database",
+				dbConnectionFactory: dbConnFactory.NewDBConnection,
+				dbVersion:           post17ver,
+				queryCache: map[string]*queryInfo{
+					explainPlanQueryKey("testdb", "123456"): {
+						datname:    "testdb",
+						queryId:    "123456",
+						queryText:  "select * from some_table where id = $1",
+						calls:      int64(10),
+						callsReset: time.Now(),
+					},
+				},
+				queryDenylist:      map[string]struct{}{},
+				finishedQueryCache: map[string]processedQueryInfo{},
+				excludeDatabases:   []string{},
+				perScrapeRatio:     1.0,
+				logger:             slogger,
+				currentBatchSize:   1,
+				entryHandler:       lokiClient,
+			}
+
+			mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("PREPARE explain_plan_123456 AS select * from some_table where id = $1").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null)").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow([]byte("not json")))
+			mock.ExpectExec("DEALLOCATE explain_plan_123456").WillReturnResult(sqlmock.NewResult(0, 1))
+
+			require.NoError(t, explainPlan.fetchExplainPlans(t.Context()))
+			assert.NoError(t, mock.ExpectationsWereMet())
+
+			require.Contains(t, logBuffer.String(), "failed to redact explain plan json for the debug log")
+			require.NotContains(t, logBuffer.String(), "db_native_explain_plan")
+		})
+
+		t.Run("logs an unpruned plan with the schema, output columns, and settings when verbose plans are on", func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+
+			lokiClient.Clear()
+			logBuffer.Reset()
+			explainPlan = newVerbosePlanTestCollector(t, db, mock, lokiClient, slogger, "select * from events where ts >= $1", true)
+
+			// With every parameter bound to NULL the executor prunes all partitions, so the regular
+			// plan is an Append without children.
+			prunedPlan := []byte(`[{"Plan":{"Node Type":"Append","Parallel Aware":false,"Startup Cost":0.00,"Total Cost":10.00,` +
+				`"Plan Rows":1000,"Plan Width":0,"Subplans Removed":2}}]`)
+			// The settings hold the three the collector sets itself, which are left out of the log,
+			// and one the database owner set.
+			unprunedPlan := []byte(`[{"Plan":{"Node Type":"Append","Parallel Aware":false,"Startup Cost":0.00,"Total Cost":10.00,` +
+				`"Plan Rows":1000,"Plan Width":8,"Subplans Removed":0,"Output":["events.id","'secret'::text"],"Plans":[` +
+				`{"Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"events_p0","Schema":"public","Alias":"events_1",` +
+				`"Startup Cost":0.00,"Total Cost":5.00,"Plan Rows":500,"Plan Width":8,"Filter":"(ts >= $1)"},` +
+				`{"Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"events_p1","Schema":"public","Alias":"events_2",` +
+				`"Startup Cost":0.00,"Total Cost":5.00,"Plan Rows":500,"Plan Width":8,"Filter":"(ts >= $1)"}]},` +
+				`"Settings":{"search_path":"\"tenant_a\", \"tenant_b\", public","work_mem":"64kB",` +
+				`"plan_cache_mode":"force_generic_plan","enable_partition_pruning":"off"}}]`)
+
+			mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("PREPARE explain_plan_123456 AS select * from events where ts >= $1").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null)").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(prunedPlan))
+			expectDebugExplainPlan(mock, "(null)", unprunedPlan)
+			mock.ExpectExec("DEALLOCATE explain_plan_123456").WillReturnResult(sqlmock.NewResult(0, 1))
+
+			require.NoError(t, explainPlan.fetchExplainPlans(t.Context()))
+			assert.NoError(t, mock.ExpectationsWereMet())
+
+			logs := logBuffer.String()
+			require.Contains(t, logs, "partition_pruning=off")
+
+			// The regular plan is still logged as before, pruned.
+			regular := regexp.MustCompile(`db_native_explain_plan="?([A-Za-z0-9+/=]+)"?`).FindStringSubmatch(logs)
+			require.Len(t, regular, 2, "no db native explain plan debug line in: %s", logs)
+			regularJSON, err := base64.StdEncoding.DecodeString(regular[1])
+			require.NoError(t, err)
+			require.Contains(t, string(regularJSON), `"Subplans Removed":2`)
+			require.NotContains(t, string(regularJSON), "events_p0")
+
+			verbose := regexp.MustCompile(`db_native_explain_plan_verbose="?([A-Za-z0-9+/=]+)"?`).FindStringSubmatch(logs)
+			require.Len(t, verbose, 2, "no verbose db native explain plan debug line in: %s", logs)
+			verboseJSON, err := base64.StdEncoding.DecodeString(verbose[1])
+			require.NoError(t, err)
+			require.True(t, json.Valid(verboseJSON), "logged plan is not valid JSON: %s", verboseJSON)
+
+			// Every partition and its schema are there, the output columns are redacted like any
+			// expression, and only the settings of the database are kept, as returned.
+			require.Contains(t, string(verboseJSON), `"Relation Name":"events_p0"`)
+			require.Contains(t, string(verboseJSON), `"Relation Name":"events_p1"`)
+			require.Contains(t, string(verboseJSON), `"Schema":"public"`)
+			require.Contains(t, string(verboseJSON), `"Output":["events.id","?::text"]`)
+			require.Contains(t, string(verboseJSON), `"Settings":{"work_mem":"64kB"}`)
+			require.NotContains(t, string(verboseJSON), "secret")
+			require.NotContains(t, string(verboseJSON), "tenant_a", "the search_path lists every schema of the database")
+
+			// The plan sent to Loki comes from the regular plan, not the verbose one.
+			require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 10*time.Millisecond)
+			require.NotContains(t, logs, "error")
+		})
+
+		t.Run("keeps the regular plan when the verbose plan cannot be fetched", func(t *testing.T) {
+			steps := []struct {
+				name   string
+				expect func(mock sqlmock.Sqlmock)
+			}{
+				{
+					name: "turning partition pruning off fails",
+					expect: func(mock sqlmock.Sqlmock) {
+						mock.ExpectExec("SET enable_partition_pruning = off").WillReturnError(errors.New("permission denied to set parameter"))
+					},
+				},
+				{
+					name: "dropping the cached plans fails",
+					expect: func(mock sqlmock.Sqlmock) {
+						mock.ExpectExec("SET enable_partition_pruning = off").WillReturnResult(sqlmock.NewResult(0, 1))
+						mock.ExpectExec("DISCARD PLANS").WillReturnError(errors.New("connection reset by peer"))
+					},
+				},
+				{
+					name: "the verbose explain fails",
+					expect: func(mock sqlmock.Sqlmock) {
+						mock.ExpectExec("SET enable_partition_pruning = off").WillReturnResult(sqlmock.NewResult(0, 1))
+						mock.ExpectExec("DISCARD PLANS").WillReturnResult(sqlmock.NewResult(0, 1))
+						mock.ExpectQuery("EXPLAIN (FORMAT JSON, VERBOSE, SETTINGS) EXECUTE explain_plan_123456(null)").
+							WillReturnError(errors.New("canceling statement due to statement timeout"))
+					},
+				},
+			}
+
+			for _, step := range steps {
+				t.Run(step.name, func(t *testing.T) {
+					db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+					require.NoError(t, err)
+					defer db.Close()
+
+					lokiClient.Clear()
+					logBuffer.Reset()
+					explainPlan = newVerbosePlanTestCollector(t, db, mock, lokiClient, slogger, "select * from some_table where id = $1", true)
+
+					archive, err := txtar.ParseFile("./testdata/explain_plan/complex_aggregation_with_case.txtar")
+					require.NoError(t, err)
+					require.Equal(t, 1, len(archive.Files))
+
+					mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
+					mock.ExpectExec("PREPARE explain_plan_123456 AS select * from some_table where id = $1").WillReturnResult(sqlmock.NewResult(0, 1))
+					mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
+					mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null)").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(archive.Files[0].Data))
+					step.expect(mock)
+					mock.ExpectExec("DEALLOCATE explain_plan_123456").WillReturnResult(sqlmock.NewResult(0, 1))
+
+					require.NoError(t, explainPlan.fetchExplainPlans(t.Context()))
+					assert.NoError(t, mock.ExpectationsWereMet())
+
+					logs := logBuffer.String()
+					require.Contains(t, logs, "failed to fetch verbose explain plan json bytes")
+					require.Contains(t, logs, "db_native_explain_plan=")
+					require.NotContains(t, logs, "db_native_explain_plan_verbose")
+					require.NotContains(t, logs, "level=error")
+
+					// The failure leaves the plan sent to Loki as it would have been.
+					require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 10*time.Millisecond)
+					entry, err := database_observability.ExtractExplainPlanOutputFromLogMsg(lokiClient.Received()[0])
+					require.NoError(t, err)
+					require.Equal(t, database_observability.ExplainProcessingResultSuccess, entry.Metadata.ProcessingResult)
+				})
+			}
+		})
+
+		t.Run("does not run the verbose plan statements unless verbose plans are on and the log level is debug", func(t *testing.T) {
+			for _, tc := range []struct {
+				name            string
+				logVerbosePlans bool
+				infoLevel       bool
+			}{
+				{name: "debug level, verbose plans off", logVerbosePlans: false, infoLevel: false},
+				{name: "info level, verbose plans on", logVerbosePlans: true, infoLevel: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+					require.NoError(t, err)
+					defer db.Close()
+					// A statement that is not expected is not an error of the test: it is reported as
+					// an unmet expectation below, so the order does not matter.
+					mock.MatchExpectationsInOrder(false)
+
+					logger := slogger
+					if tc.infoLevel {
+						infoLogger, err := logging.New(&syncbuffer.Buffer{}, logging.Options{Level: logging.LevelInfo, Format: logging.FormatLogfmt})
+						require.NoError(t, err)
+						logger = infoLogger.Slog()
+					}
+
+					lokiClient.Clear()
+					logBuffer.Reset()
+					explainPlan = newVerbosePlanTestCollector(t, db, mock, lokiClient, logger, "select * from some_table where id = $1", tc.logVerbosePlans)
+
+					archive, err := txtar.ParseFile("./testdata/explain_plan/complex_aggregation_with_case.txtar")
+					require.NoError(t, err)
+					require.Equal(t, 1, len(archive.Files))
+
+					mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
+					mock.ExpectExec("PREPARE explain_plan_123456 AS select * from some_table where id = $1").WillReturnResult(sqlmock.NewResult(0, 1))
+					mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
+					mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null)").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(archive.Files[0].Data))
+					mock.ExpectExec("DEALLOCATE explain_plan_123456").WillReturnResult(sqlmock.NewResult(0, 1))
+					expectDebugExplainPlan(mock, "(null)", archive.Files[0].Data)
+
+					require.NoError(t, explainPlan.fetchExplainPlans(t.Context()))
+					require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 10*time.Millisecond)
+
+					// The regular statements ran, and the verbose plan ones are what is left: sqlmock
+					// reports the first expectation that was not met, which is the SET.
+					err = mock.ExpectationsWereMet()
+					require.Error(t, err)
+					require.Contains(t, err.Error(), "SET enable_partition_pruning = off")
+					require.NotContains(t, err.Error(), "PREPARE explain_plan_123456")
+					require.NotContains(t, err.Error(), "DEALLOCATE")
+					require.NotContains(t, logBuffer.String(), "db_native_explain_plan_verbose")
+				})
+			}
+		})
+
+		t.Run("does not log a verbose plan that is too large for a log entry", func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+
+			lokiClient.Clear()
+			logBuffer.Reset()
+			explainPlan = newVerbosePlanTestCollector(t, db, mock, lokiClient, slogger, "select * from some_table where id = $1", true)
+
+			archive, err := txtar.ParseFile("./testdata/explain_plan/complex_aggregation_with_case.txtar")
+			require.NoError(t, err)
+			require.Equal(t, 1, len(archive.Files))
+
+			// A table with 3,000 partitions, which is more than a log entry can hold.
+			children := make([]string, 0, 3000)
+			for i := range 3000 {
+				children = append(children, fmt.Sprintf(`{"Node Type":"Seq Scan","Parent Relationship":"Member","Relation Name":"events_p%d",`+
+					`"Schema":"public","Alias":"events_%d","Startup Cost":0.00,"Total Cost":5.00,"Plan Rows":500,"Plan Width":8}`, i, i))
+			}
+			hugePlan := []byte(`[{"Plan":{"Node Type":"Append","Plan Rows":1000,"Plan Width":8,"Plans":[` + strings.Join(children, ",") + `]}}]`)
+
+			mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("PREPARE explain_plan_123456 AS select * from some_table where id = $1").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null)").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(archive.Files[0].Data))
+			expectDebugExplainPlan(mock, "(null)", hugePlan)
+			mock.ExpectExec("DEALLOCATE explain_plan_123456").WillReturnResult(sqlmock.NewResult(0, 1))
+
+			require.NoError(t, explainPlan.fetchExplainPlans(t.Context()))
+			assert.NoError(t, mock.ExpectationsWereMet())
+
+			logs := logBuffer.String()
+			require.Contains(t, logs, "verbose explain plan is too large to log")
+			require.Contains(t, logs, "db_native_explain_plan=")
+			require.NotContains(t, logs, "db_native_explain_plan_verbose")
+			require.NotContains(t, logs, "level=error")
+			require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 10*time.Millisecond)
+		})
+
+		t.Run("does not redact or log the plan when debug logging is off", func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+
+			infoBuffer := syncbuffer.Buffer{}
+			infoLogger, err := logging.New(&infoBuffer, logging.Options{
+				Level:  logging.LevelInfo,
+				Format: logging.FormatLogfmt,
+			})
+			require.NoError(t, err)
+
+			lokiClient.Clear()
+			dbConnFactory := &mockDbConnectionFactory{
+				db:                 db,
+				Mock:               &mock,
+				InstantiationCount: 0,
+			}
+			explainPlan = &ExplainPlans{
+				dbConnection:        db,
+				dbDSN:               "postgres://user:pass@host:1234/database",
+				dbConnectionFactory: dbConnFactory.NewDBConnection,
+				dbVersion:           post17ver,
+				queryCache: map[string]*queryInfo{
+					explainPlanQueryKey("testdb", "123456"): {
+						datname:    "testdb",
+						queryId:    "123456",
+						queryText:  "select * from some_table where id = $1",
+						calls:      int64(10),
+						callsReset: time.Now(),
+					},
+				},
+				queryDenylist:      map[string]struct{}{},
+				finishedQueryCache: map[string]processedQueryInfo{},
+				excludeDatabases:   []string{},
+				perScrapeRatio:     1.0,
+				logger:             infoLogger.Slog(),
+				currentBatchSize:   1,
+				entryHandler:       lokiClient,
+			}
+
+			archive, err := txtar.ParseFile("./testdata/explain_plan/complex_aggregation_with_case.txtar")
+			require.NoError(t, err)
+			require.Equal(t, 1, len(archive.Files))
+
+			mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("PREPARE explain_plan_123456 AS select * from some_table where id = $1").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null)").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(archive.Files[0].Data))
+			mock.ExpectExec("DEALLOCATE explain_plan_123456").WillReturnResult(sqlmock.NewResult(0, 1))
+
+			require.NoError(t, explainPlan.fetchExplainPlans(t.Context()))
+			assert.NoError(t, mock.ExpectationsWereMet())
+
+			require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 10*time.Millisecond)
+			require.NotContains(t, infoBuffer.String(), "db_native_explain_plan")
+			require.NotContains(t, infoBuffer.String(), "error")
+		})
+
 		t.Run("passes queries beginning in with", func(t *testing.T) {
 			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 			require.NoError(t, err)
@@ -3004,7 +3741,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 				dbConnectionFactory: dbConnFactory.NewDBConnection,
 				dbVersion:           post17ver,
 				queryCache: map[string]*queryInfo{
-					"testdb123456": {
+					explainPlanQueryKey("testdb", "123456"): {
 						datname:    "testdb",
 						queryId:    "123456",
 						queryText:  "with cte as (select * from some_table where id = $1) select * from cte",
@@ -3012,8 +3749,8 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 						callsReset: time.Now(),
 					},
 				},
-				queryDenylist:      map[string]*queryInfo{},
-				finishedQueryCache: map[string]*queryInfo{},
+				queryDenylist:      map[string]struct{}{},
+				finishedQueryCache: map[string]processedQueryInfo{},
 				excludeDatabases:   []string{},
 				perScrapeRatio:     1.0,
 				logger:             slogger,
@@ -3028,7 +3765,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 			require.Equal(t, "complex_aggregation_with_case.json", jsonFile.Name)
 			jsonData := jsonFile.Data
 
-			mock.ExpectExec("SET SESSION search_path TO \"testdb\", public").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("PREPARE explain_plan_123456 AS with cte as (select * from some_table where id = $1) select * from cte").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null)").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(jsonData))
@@ -3072,7 +3809,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 				dbConnectionFactory: dbConnFactory.NewDBConnection,
 				dbVersion:           post17ver,
 				queryCache: map[string]*queryInfo{
-					"testdb123456": {
+					explainPlanQueryKey("testdb", "123456"): {
 						datname:    "testdb",
 						queryId:    "123456",
 						queryText:  dupParamQuery,
@@ -3080,8 +3817,8 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 						callsReset: time.Now(),
 					},
 				},
-				queryDenylist:      map[string]*queryInfo{},
-				finishedQueryCache: map[string]*queryInfo{},
+				queryDenylist:      map[string]struct{}{},
+				finishedQueryCache: map[string]processedQueryInfo{},
 				excludeDatabases:   []string{},
 				perScrapeRatio:     1.0,
 				logger:             slogger,
@@ -3096,7 +3833,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 			require.Equal(t, "complex_aggregation_with_case.json", jsonFile.Name)
 			jsonData := jsonFile.Data
 
-			mock.ExpectExec("SET SESSION search_path TO \"testdb\", public").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("PREPARE explain_plan_123456 AS " + dupParamQuery).WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456(null,null,null)").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(jsonData))
@@ -3140,7 +3877,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 				dbConnectionFactory: dbConnFactory.NewDBConnection,
 				dbVersion:           post17ver,
 				queryCache: map[string]*queryInfo{
-					"testdb123456": {
+					explainPlanQueryKey("testdb", "123456"): {
 						datname:    "testdb",
 						queryId:    "123456",
 						queryText:  "select * from some_table",
@@ -3148,8 +3885,8 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 						callsReset: time.Now(),
 					},
 				},
-				queryDenylist:      map[string]*queryInfo{},
-				finishedQueryCache: map[string]*queryInfo{},
+				queryDenylist:      map[string]struct{}{},
+				finishedQueryCache: map[string]processedQueryInfo{},
 				excludeDatabases:   []string{},
 				perScrapeRatio:     1.0,
 				logger:             slogger,
@@ -3164,7 +3901,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 			require.Equal(t, "complex_aggregation_with_case.json", jsonFile.Name)
 			jsonData := jsonFile.Data
 
-			mock.ExpectExec("SET SESSION search_path TO \"testdb\", public").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("SET SESSION search_path TO \"public\"").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("PREPARE explain_plan_123456 AS select * from some_table").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("SET plan_cache_mode = force_generic_plan").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectQuery("EXPLAIN (FORMAT JSON) EXECUTE explain_plan_123456").WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow(jsonData))
@@ -3217,8 +3954,8 @@ func TestExplainPlans_ExcludeDatabases_NoLogSent(t *testing.T) {
 		dbConnection:       db,
 		dbVersion:          post17ver,
 		queryCache:         make(map[string]*queryInfo),
-		queryDenylist:      make(map[string]*queryInfo),
-		finishedQueryCache: make(map[string]*queryInfo),
+		queryDenylist:      make(map[string]struct{}),
+		finishedQueryCache: make(map[string]processedQueryInfo),
 		excludeDatabases:   []string{"excluded_db"},
 		perScrapeRatio:     1.0,
 		logger:             logger.Slog(),
@@ -3239,7 +3976,7 @@ func TestExplainPlans_ExcludeDatabases_NoLogSent(t *testing.T) {
 
 	// Verify only included_db query is in the cache
 	assert.Len(t, explainPlan.queryCache, 1)
-	assert.Contains(t, explainPlan.queryCache, "included_db222222")
+	assert.Contains(t, explainPlan.queryCache, explainPlanQueryKey("included_db", "222222"))
 
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
@@ -3266,8 +4003,8 @@ func TestExplainPlans_ExcludeUsers(t *testing.T) {
 		dbConnection:       db,
 		dbVersion:          post17ver,
 		queryCache:         make(map[string]*queryInfo),
-		queryDenylist:      make(map[string]*queryInfo),
-		finishedQueryCache: make(map[string]*queryInfo),
+		queryDenylist:      make(map[string]struct{}),
+		finishedQueryCache: make(map[string]processedQueryInfo),
 		excludeUsers:       []string{"excluded_user"},
 		perScrapeRatio:     1.0,
 		logger:             logger.Slog(),
@@ -3286,7 +4023,51 @@ func TestExplainPlans_ExcludeUsers(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Len(t, explainPlan.queryCache, 1)
-	assert.Contains(t, explainPlan.queryCache, "testdb111111")
+	assert.Contains(t, explainPlan.queryCache, explainPlanQueryKey("testdb", "111111"))
 
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestExplainPlans_IncludeDatabasesAndUsers(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	logBuffer := syncbuffer.Buffer{}
+	logger, err := logging.New(&logBuffer, logging.Options{
+		Level:  logging.LevelDebug,
+		Format: logging.FormatLogfmt,
+	})
+	require.NoError(t, err)
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	explainPlan := &ExplainPlans{
+		dbConnection:       db,
+		dbVersion:          semver.MustParse("17.0.0"),
+		queryCache:         make(map[string]*queryInfo),
+		queryDenylist:      make(map[string]struct{}),
+		finishedQueryCache: make(map[string]processedQueryInfo),
+		includeDatabases:   []string{"included_db"},
+		includeUsers:       []string{"included_user"},
+		perScrapeRatio:     1.0,
+		logger:             logger.Slog(),
+		entryHandler:       lokiClient,
+	}
+
+	expectedDatabasesClause := buildDatabaseFilterClause(nil, []string{"included_db"}, "d.datname")
+	expectedUsersClause := buildUserFilterClause(nil, []string{"included_user"}, "pg_get_userbyid(s.userid)")
+	expectedQuery := fmt.Sprintf(selectQueriesForExplainPlanTemplate, "s.stats_since", expectedDatabasesClause, expectedUsersClause)
+
+	rows := sqlmock.NewRows([]string{"datname", "queryid", "query", "calls", "stats_since"}).
+		AddRow("included_db", "111111", "SELECT * FROM test_table", int64(5), time.Now())
+
+	mock.ExpectQuery(expectedQuery).WillReturnRows(rows)
+
+	require.NoError(t, explainPlan.populateQueryCache(context.Background()))
+	assert.Len(t, explainPlan.queryCache, 1)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }

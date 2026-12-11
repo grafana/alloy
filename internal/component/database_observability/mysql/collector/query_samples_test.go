@@ -18,6 +18,7 @@ import (
 	"go.uber.org/goleak"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/database_observability"
 	"github.com/grafana/alloy/internal/component/database_observability/mysql/collector/parser"
 	"github.com/grafana/alloy/internal/runtime/logging"
 	"github.com/grafana/alloy/internal/util"
@@ -63,6 +64,9 @@ func TestQuerySamples(t *testing.T) {
 				nil,
 				nil,
 				nil,
+				nil,
+				nil,
+				nil,
 				"some_user",
 				"some_host",
 				"10000000",
@@ -70,10 +74,10 @@ func TestQuerySamples(t *testing.T) {
 				"457",
 			}},
 			logsLabels: []model.LabelSet{
-				{"op": OP_QUERY_SAMPLE},
+				{"op": database_observability.OP_QUERY_SAMPLE},
 			},
 			logsLines: []string{
-				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
+				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
 			},
 		},
 		{
@@ -103,6 +107,9 @@ func TestQuerySamples(t *testing.T) {
 				nil,
 				nil,
 				nil,
+				nil,
+				nil,
+				nil,
 				"some_user",
 				"some_host",
 				"10000000",
@@ -110,10 +117,10 @@ func TestQuerySamples(t *testing.T) {
 				"457",
 			}},
 			logsLabels: []model.LabelSet{
-				{"op": OP_QUERY_SAMPLE},
+				{"op": database_observability.OP_QUERY_SAMPLE},
 			},
 			logsLines: []string{
-				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\" traceparent=\"00-00bd5199fe2a4c8506368b55ef212cf1-d49c5e2fb232379b-01\"",
+				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\" traceparent=\"00-00bd5199fe2a4c8506368b55ef212cf1-d49c5e2fb232379b-01\"",
 			},
 		},
 		{
@@ -143,6 +150,9 @@ func TestQuerySamples(t *testing.T) {
 				nil,
 				nil,
 				nil,
+				nil,
+				nil,
+				nil,
 				"some_user",
 				"some_host",
 				"10000000",
@@ -150,10 +160,10 @@ func TestQuerySamples(t *testing.T) {
 				"457",
 			}},
 			logsLabels: []model.LabelSet{
-				{"op": OP_QUERY_SAMPLE},
+				{"op": database_observability.OP_QUERY_SAMPLE},
 			},
 			logsLines: []string{
-				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
+				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
 			},
 		},
 		{
@@ -183,6 +193,9 @@ func TestQuerySamples(t *testing.T) {
 				nil,
 				nil,
 				nil,
+				nil,
+				nil,
+				nil,
 				"some_user",
 				"some_host",
 				"10000000",
@@ -190,10 +203,10 @@ func TestQuerySamples(t *testing.T) {
 				"457",
 			}},
 			logsLabels: []model.LabelSet{
-				{"op": OP_QUERY_SAMPLE},
+				{"op": database_observability.OP_QUERY_SAMPLE},
 			},
 			logsLines: []string{
-				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
+				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
 			},
 		},
 		{
@@ -211,6 +224,9 @@ func TestQuerySamples(t *testing.T) {
 				"5",
 				"0",
 				"0",
+				nil,
+				nil,
+				nil,
 				nil,
 				nil,
 				nil,
@@ -253,6 +269,9 @@ func TestQuerySamples(t *testing.T) {
 				nil,
 				nil,
 				nil,
+				nil,
+				nil,
+				nil,
 				"some_user",
 				"some_host",
 				"10000000",
@@ -260,12 +279,55 @@ func TestQuerySamples(t *testing.T) {
 				"457",
 			}},
 			logsLabels: []model.LabelSet{
-				{"op": OP_QUERY_SAMPLE},
-				{"op": OP_QUERY_SAMPLE},
+				{"op": database_observability.OP_QUERY_SAMPLE},
+				{"op": database_observability.OP_QUERY_SAMPLE},
 			},
 			logsLines: []string{
-				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
-				"level=\"info\" schema=\"some_other_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"891\" event_id=\"124\" end_event_id=\"235\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
+				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
+				"level=\"info\" schema=\"some_other_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"891\" event_id=\"124\" end_event_id=\"235\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
+			},
+		},
+		{
+			name: "query with error code and sqlstate",
+			rows: [][]driver.Value{{
+				"some_schema",
+				"890",
+				"123",
+				"234",
+				"some_digest",
+				"insert into users (email) values (?)",
+				"70000000",
+				"20000000",
+				"5",
+				"5",
+				"0",
+				"1",     // errors
+				"1062",  // mysql_errno
+				"23000", // returned_sqlstate
+				nil,     // message_text (redaction gating is covered in TestQuerySamples_DisableQueryRedaction)
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+				nil,
+				"some_user",
+				"some_host",
+				"10000000",
+				"456",
+				"457",
+			}},
+			logsLabels: []model.LabelSet{
+				{"op": database_observability.OP_QUERY_SAMPLE},
+			},
+			logsLines: []string{
+				"level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"1\" mysql_errno=\"1062\" returned_sqlstate=\"23000\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"",
 			},
 		},
 	}
@@ -305,6 +367,7 @@ func TestQuerySamples(t *testing.T) {
 						"1", // corresponds to initial timerBookmark
 					),
 				)
+			expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 
 			mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -315,9 +378,10 @@ func TestQuerySamples(t *testing.T) {
 					1,
 				))
 
+			expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 			mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 				1e12, // initial timerBookmark
-				1e12,
+				2e12,
 			).RowsWillBeClosed().
 				WillReturnRows(
 					sqlmock.NewRows([]string{
@@ -333,6 +397,9 @@ func TestQuerySamples(t *testing.T) {
 						"statements.ROWS_SENT",
 						"statements.ROWS_AFFECTED",
 						"statements.ERRORS",
+						"statements.MYSQL_ERRNO",
+						"statements.RETURNED_SQLSTATE",
+						"statements.MESSAGE_TEXT",
 						"waits.event_id",
 						"waits.end_event_id",
 						"waits.event_name",
@@ -407,10 +474,12 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -426,6 +495,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -457,6 +529,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						"5",
 						"0",
 						"0",
+						nil,
+						nil,
+						nil,
 						"124",
 						"124",
 						"wait/io/file/innodb/innodb_data_file",
@@ -496,9 +571,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"124\" wait_end_event_id=\"124\" wait_event_name=\"wait/io/file/innodb/innodb_data_file\" wait_object_name=\"wait_object_name\" wait_object_type=\"wait_object_type\" wait_time=\"0.100000ms\"", lokiEntries[1].Line)
 	})
 
@@ -520,10 +595,12 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -539,6 +616,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -570,6 +650,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						"5",
 						"0",
 						"0",
+						nil,
+						nil,
+						nil,
 						"124",
 						"124",
 						"wait/io/file/innodb/innodb_data_file",
@@ -611,8 +694,8 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 
 		lokiEntries := lokiClient.Received()
 		require.Len(t, lokiEntries, 1)
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
 	})
 
 	t.Run("query sample and multiple wait events are collected", func(t *testing.T) {
@@ -633,10 +716,12 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -652,6 +737,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -683,6 +771,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						"5",
 						"0",
 						"0",
+						nil,
+						nil,
+						nil,
 						"124",
 						"125",
 						"wait/lock/table/sql/handler",
@@ -714,6 +805,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						"5",
 						"0",
 						"0",
+						nil,
+						nil,
+						nil,
 						"126",
 						"126",
 						"wait/lock/table/sql/handler",
@@ -745,6 +839,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						"5",
 						"0",
 						"0",
+						nil,
+						nil,
+						nil,
 						"127",
 						"127",
 						"wait/io/table/sql/handler",
@@ -776,6 +873,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						"5",
 						"0",
 						"0",
+						nil,
+						nil,
+						nil,
 						"128",
 						"128",
 						"wait/io/table/sql/handler",
@@ -815,15 +915,15 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"124\" wait_end_event_id=\"125\" wait_event_name=\"wait/lock/table/sql/handler\" wait_object_name=\"books\" wait_object_type=\"TABLE\" wait_time=\"0.000150ms\"", lokiEntries[1].Line)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[2].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[2].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"126\" wait_end_event_id=\"126\" wait_event_name=\"wait/lock/table/sql/handler\" wait_object_name=\"categories\" wait_object_type=\"TABLE\" wait_time=\"0.000350ms\"", lokiEntries[2].Line)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[3].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[3].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"127\" wait_end_event_id=\"127\" wait_event_name=\"wait/io/table/sql/handler\" wait_object_name=\"books\" wait_object_type=\"TABLE\" wait_time=\"0.000500ms\"", lokiEntries[3].Line)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[4].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[4].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"128\" wait_end_event_id=\"128\" wait_event_name=\"wait/io/table/sql/handler\" wait_object_name=\"categories\" wait_object_type=\"TABLE\" wait_time=\"0.000700ms\"", lokiEntries[4].Line)
 	})
 
@@ -845,10 +945,12 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -864,6 +966,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -895,6 +1000,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						"5",
 						"0",
 						"0",
+						nil,
+						nil,
+						nil,
 						"124",
 						"125",
 						"wait/lock/table/sql/handler",
@@ -938,6 +1046,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						nil,
 						nil,
 						nil,
+						nil,
+						nil,
+						nil,
 						"some_user",
 						"some_host",
 						"10000000",
@@ -965,12 +1076,12 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"124\" wait_end_event_id=\"125\" wait_event_name=\"wait/lock/table/sql/handler\" wait_object_name=\"books\" wait_object_type=\"TABLE\" wait_time=\"0.000150ms\"", lokiEntries[1].Line)
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[2].Labels)
-		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"126\" end_event_id=\"234\" digest=\"another_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[2].Line)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[2].Labels)
+		assert.Equal(t, "level=\"info\" schema=\"books_store\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"126\" end_event_id=\"234\" digest=\"another_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[2].Line)
 	})
 
 	t.Run("wait event with disabled sql redaction", func(t *testing.T) {
@@ -999,6 +1110,7 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"1",
 				),
 			)
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
 			sqlmock.NewRows([]string{
@@ -1009,9 +1121,10 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 				1,
 			))
 
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12, // initial timerBookmark
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -1027,6 +1140,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -1057,6 +1173,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"5",
 					"0",
 					"0",
+					nil,
+					nil,
+					nil,
 					"124",
 					"125",
 					"wait/io/file/innodb/innodb_data_file",
@@ -1095,9 +1214,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\" sql_text=\"select * from some_table where id = 1\"", lokiEntries[0].Line)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\" sql_text=\"select * from some_table where id = 1\"", lokiEntries[0].Line)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"124\" wait_end_event_id=\"125\" wait_event_name=\"wait/io/file/innodb/innodb_data_file\" wait_object_name=\"wait_object_name\" wait_object_type=\"wait_object_type\" wait_time=\"0.100000ms\"", lokiEntries[1].Line)
 	})
 
@@ -1120,10 +1239,12 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "AND waits.timer_wait >= 1000000000", "AND nested_waits.timer_wait >= 1000000000", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -1139,6 +1260,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -1170,6 +1294,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						"5",
 						"0",
 						"0",
+						nil,
+						nil,
+						nil,
 						nil, // no wait joined (filtered by SQL)
 						nil,
 						nil,
@@ -1210,7 +1337,7 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 
 		lokiEntries := lokiClient.Received()
 		require.Len(t, lokiEntries, 1)
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
 	})
 
 	t.Run("wait event at or above wait_min_duration is collected", func(t *testing.T) {
@@ -1232,10 +1359,12 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "AND waits.timer_wait >= 1000000000", "AND nested_waits.timer_wait >= 1000000000", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -1251,6 +1380,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -1282,6 +1414,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						"5",
 						"0",
 						"0",
+						nil,
+						nil,
+						nil,
 						"124",
 						"124",
 						"wait/io/file/innodb/innodb_data_file",
@@ -1321,8 +1456,8 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"124\" wait_end_event_id=\"124\" wait_event_name=\"wait/io/file/innodb/innodb_data_file\" wait_object_name=\"wait_object_name\" wait_object_type=\"wait_object_type\" wait_time=\"1.000000ms\"", lokiEntries[1].Line)
 	})
 
@@ -1346,10 +1481,12 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -1365,6 +1502,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -1395,6 +1535,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"5",
 					"0",
 					"0",
+					nil,
+					nil,
+					nil,
 					"200",                                  // WAIT_EVENT_ID (outer table handler)
 					"201",                                  // WAIT_END_EVENT_ID
 					"wait/io/table/sql/handler",            // WAIT_EVENT_NAME (the handler wrapper)
@@ -1433,8 +1576,8 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"210\" wait_end_event_id=\"211\" wait_event_name=\"wait/io/file/innodb/innodb_data_file\" wait_object_name=\"ibdata1\" wait_object_type=\"FILE\" wait_time=\"0.500000ms\"", lokiEntries[1].Line)
 	})
 
@@ -1457,10 +1600,12 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -1476,6 +1621,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -1506,6 +1654,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"5",
 					"0",
 					"0",
+					nil,
+					nil,
+					nil,
 					"200",                                  // WAIT_EVENT_ID (outer table handler)
 					"201",                                  // WAIT_END_EVENT_ID
 					"wait/io/table/sql/handler",            // WAIT_EVENT_NAME (the handler wrapper)
@@ -1544,8 +1695,8 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT_V2}, lokiEntries[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, lokiEntries[1].Labels)
 		// Pins that wait_event_type is derived from the substituted (nested) name,
 		// not the outer wrapper.
 		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"210\" wait_end_event_id=\"211\" wait_event_name=\"wait/io/file/innodb/innodb_data_file\" wait_event_type=\"IO Wait\" wait_object_name=\"ibdata1\" wait_object_type=\"FILE\" wait_time=\"0.500000ms\"", lokiEntries[1].Line)
@@ -1575,10 +1726,12 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "AND waits.timer_wait >= 1000000000", "AND nested_waits.timer_wait >= 1000000000", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -1594,6 +1747,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -1624,6 +1780,9 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 					"5",
 					"0",
 					"0",
+					nil,
+					nil,
+					nil,
 					"200",                       // WAIT_EVENT_ID (outer table handler)
 					"201",                       // WAIT_END_EVENT_ID
 					"wait/io/table/sql/handler", // WAIT_EVENT_NAME (the handler wrapper)
@@ -1662,8 +1821,8 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"200\" wait_end_event_id=\"201\" wait_event_name=\"wait/io/table/sql/handler\" wait_object_name=\"books\" wait_object_type=\"TABLE\" wait_time=\"50.000000ms\"", lokiEntries[1].Line)
 	})
 }
@@ -1688,10 +1847,12 @@ func TestQuerySamples_SampleMinDuration(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "AND statements.TIMER_WAIT >= 1000000000", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -1707,6 +1868,9 @@ func TestQuerySamples_SampleMinDuration(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -1765,10 +1929,12 @@ func TestQuerySamples_SampleMinDuration(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "AND statements.TIMER_WAIT >= 1000000000", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -1784,6 +1950,9 @@ func TestQuerySamples_SampleMinDuration(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -1826,6 +1995,9 @@ func TestQuerySamples_SampleMinDuration(t *testing.T) {
 					nil,
 					nil,
 					nil,
+					nil,
+					nil,
+					nil,
 					"some_user",
 					"some_host",
 					"10000000",
@@ -1853,7 +2025,7 @@ func TestQuerySamples_SampleMinDuration(t *testing.T) {
 
 		lokiEntries := lokiClient.Received()
 		require.Len(t, lokiEntries, 1)
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
 	})
 }
 
@@ -1886,6 +2058,7 @@ func TestQuerySamples_DisableQueryRedaction(t *testing.T) {
 				}).AddRow(
 					"1",
 				))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
 			sqlmock.NewRows([]string{
@@ -1896,7 +2069,8 @@ func TestQuerySamples_DisableQueryRedaction(t *testing.T) {
 				1,
 			))
 
-		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(1e12, 1e12).RowsWillBeClosed().
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
+		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(1e12, 2e12).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
 					"statements.CURRENT_SCHEMA",
@@ -1911,6 +2085,9 @@ func TestQuerySamples_DisableQueryRedaction(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -1953,6 +2130,9 @@ func TestQuerySamples_DisableQueryRedaction(t *testing.T) {
 					nil,
 					nil,
 					nil,
+					nil,
+					nil,
+					nil,
 					"some_user",
 					"some_host",
 					"10000000",
@@ -1979,8 +2159,8 @@ func TestQuerySamples_DisableQueryRedaction(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		require.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\" sql_text=\"select * from some_table where id = 1\"", lokiEntries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\" sql_text=\"select * from some_table where id = 1\"", lokiEntries[0].Line)
 	})
 
 	t.Run("does not collect sql text when disabled", func(t *testing.T) {
@@ -2010,6 +2190,7 @@ func TestQuerySamples_DisableQueryRedaction(t *testing.T) {
 				}).AddRow(
 					"1",
 				))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
 			sqlmock.NewRows([]string{
@@ -2020,7 +2201,8 @@ func TestQuerySamples_DisableQueryRedaction(t *testing.T) {
 				1,
 			))
 
-		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(1e12, 1e12).RowsWillBeClosed().
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
+		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(1e12, 2e12).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
 					"statements.CURRENT_SCHEMA",
@@ -2035,6 +2217,9 @@ func TestQuerySamples_DisableQueryRedaction(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -2077,6 +2262,9 @@ func TestQuerySamples_DisableQueryRedaction(t *testing.T) {
 					nil,
 					nil,
 					nil,
+					nil,
+					nil,
+					nil,
 					"some_user",
 					"some_host",
 					"10000000",
@@ -2103,8 +2291,185 @@ func TestQuerySamples_DisableQueryRedaction(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		require.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
+	})
+
+	// erroredRow represents a statement that failed with a duplicate-key error,
+	// used to verify that the error message text is only emitted when query
+	// redaction is disabled.
+	const erroredSQLText = "insert into users (email) values ('jdoe@example.com') /* \"quoted\" C:\\tmp\\file\nnext line */"
+	const errorMessageText = "Duplicate entry 'jdoe@example.com' for key 'users.email': \"quoted\"\nC:\\tmp\\file"
+	erroredRow := []driver.Value{
+		"some_schema",
+		"890",
+		"123",
+		"234",
+		"some_digest",
+		erroredSQLText,
+		"70000000",
+		"20000000",
+		"5",
+		"5",
+		"0",
+		"1",     // errors
+		"1062",  // mysql_errno
+		"23000", // returned_sqlstate
+		errorMessageText,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		"some_user",
+		"some_host",
+		"10000000",
+		"456",
+		"457",
+	}
+
+	querySampleColumns := []string{
+		"statements.CURRENT_SCHEMA",
+		"statements.THREAD_ID",
+		"statements.EVENT_ID",
+		"statements.END_EVENT_ID",
+		"statements.DIGEST",
+		"statements.SQL_TEXT",
+		"statements.TIMER_END",
+		"statements.TIMER_WAIT",
+		"statements.ROWS_EXAMINED",
+		"statements.ROWS_SENT",
+		"statements.ROWS_AFFECTED",
+		"statements.ERRORS",
+		"statements.MYSQL_ERRNO",
+		"statements.RETURNED_SQLSTATE",
+		"statements.MESSAGE_TEXT",
+		"waits.event_id",
+		"waits.end_event_id",
+		"waits.event_name",
+		"waits.object_name",
+		"waits.object_type",
+		"waits.timer_wait",
+		"nested_waits.event_id",
+		"nested_waits.end_event_id",
+		"nested_waits.event_name",
+		"nested_waits.object_name",
+		"nested_waits.object_type",
+		"nested_waits.timer_wait",
+		"threads.PROCESSLIST_USER",
+		"threads.PROCESSLIST_HOST",
+		"statements.CPU_TIME",
+		"statements.MAX_CONTROLLED_MEMORY",
+		"statements.MAX_TOTAL_MEMORY",
+	}
+
+	t.Run("redacts error message text by default", func(t *testing.T) {
+		t.Parallel()
+
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		lokiClient := loki.NewCollectingHandler()
+
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			DB:                    db,
+			EngineVersion:         latestCompatibleVersion,
+			CollectInterval:       time.Second,
+			EntryHandler:          lokiClient,
+			Logger:                util.TestAlloyLogger(t).Slog(),
+			DisableQueryRedaction: false,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, collector)
+
+		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().
+			WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
+		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().
+			WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
+		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(1e12, 2e12).RowsWillBeClosed().
+			WillReturnRows(sqlmock.NewRows(querySampleColumns).AddRow(erroredRow...))
+
+		err = collector.Start(t.Context())
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			return len(lokiClient.Received()) == 1
+		}, 5*time.Second, 100*time.Millisecond)
+
+		collector.Stop()
+		lokiClient.Stop()
+
+		require.Eventually(t, func() bool {
+			return collector.Stopped()
+		}, 5*time.Second, 100*time.Millisecond)
+
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		lokiEntries := lokiClient.Received()
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"1\" mysql_errno=\"1062\" returned_sqlstate=\"23000\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
+		// message_text can leak literal values, so it must not appear when redaction is enabled.
+		assert.NotContains(t, lokiEntries[0].Line, "message_text=")
+	})
+
+	t.Run("emits error message text when query redaction is disabled", func(t *testing.T) {
+		t.Parallel()
+
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		lokiClient := loki.NewCollectingHandler()
+
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			DB:                    db,
+			EngineVersion:         latestCompatibleVersion,
+			CollectInterval:       time.Second,
+			EntryHandler:          lokiClient,
+			Logger:                util.TestAlloyLogger(t).Slog(),
+			DisableQueryRedaction: true,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, collector)
+
+		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().
+			WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
+		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().
+			WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
+		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(1e12, 2e12).RowsWillBeClosed().
+			WillReturnRows(sqlmock.NewRows(querySampleColumns).AddRow(erroredRow...))
+
+		err = collector.Start(t.Context())
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			return len(lokiClient.Received()) == 1
+		}, 5*time.Second, 100*time.Millisecond)
+
+		collector.Stop()
+		lokiClient.Stop()
+
+		require.Eventually(t, func() bool {
+			return collector.Stopped()
+		}, 5*time.Second, 100*time.Millisecond)
+
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		lokiEntries := lokiClient.Received()
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		require.Equal(t, `level="info" schema="some_schema" user="some_user" client_host="some_host" thread_id="890" event_id="123" end_event_id="234" digest="some_digest" rows_examined="5" rows_sent="5" rows_affected="0" errors="1" mysql_errno="1062" returned_sqlstate="23000" max_controlled_memory="456b" max_total_memory="457b" cpu_time="0.010000ms" elapsed_time="0.020000ms" elapsed_time_ms="0.020000ms" sql_text="insert into users (email) values ('jdoe@example.com') /* \"quoted\" C:\\tmp\\file\nnext line */" message_text="Duplicate entry 'jdoe@example.com' for key 'users.email': \"quoted\"\nC:\\tmp\\file"`, lokiEntries[0].Line)
 	})
 }
 
@@ -2136,6 +2501,9 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 				"statements.ROWS_SENT",
 				"statements.ROWS_AFFECTED",
 				"statements.ERRORS",
+				"statements.MYSQL_ERRNO",
+				"statements.RETURNED_SQLSTATE",
+				"statements.MESSAGE_TEXT",
 				"waits.event_id",
 				"waits.end_event_id",
 				"waits.event_name",
@@ -2151,7 +2519,7 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 				"threads.PROCESSLIST_USER",
 				"threads.PROCESSLIST_HOST",
 			},
-			expectedLogOutput: `level="info" schema="test_schema" user="some_user" client_host="some_host" thread_id="890" event_id="123" end_event_id="234" digest="some_digest" rows_examined="5" rows_sent="5" rows_affected="0" errors="0" max_controlled_memory="0b" max_total_memory="0b" cpu_time="0.000000ms" elapsed_time="0.020000ms" elapsed_time_ms="0.020000ms"`,
+			expectedLogOutput: `level="info" schema="test_schema" user="some_user" client_host="some_host" thread_id="890" event_id="123" end_event_id="234" digest="some_digest" rows_examined="5" rows_sent="5" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="0.000000ms" elapsed_time="0.020000ms" elapsed_time_ms="0.020000ms"`,
 			scanValues: []driver.Value{
 				"test_schema",
 				"890",
@@ -2165,6 +2533,9 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 				"5",
 				"0",
 				"0",
+				nil,
+				nil,
+				nil,
 				nil,
 				nil,
 				nil,
@@ -2198,6 +2569,9 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 				"statements.ROWS_SENT",
 				"statements.ROWS_AFFECTED",
 				"statements.ERRORS",
+				"statements.MYSQL_ERRNO",
+				"statements.RETURNED_SQLSTATE",
+				"statements.MESSAGE_TEXT",
 				"waits.event_id",
 				"waits.end_event_id",
 				"waits.event_name",
@@ -2214,7 +2588,7 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 				"threads.PROCESSLIST_HOST",
 				"statements.CPU_TIME",
 			},
-			expectedLogOutput: `level="info" schema="test_schema" user="some_user" client_host="some_host" thread_id="890" event_id="123" end_event_id="234" digest="some_digest" rows_examined="5" rows_sent="5" rows_affected="0" errors="0" max_controlled_memory="0b" max_total_memory="0b" cpu_time="0.010000ms" elapsed_time="0.020000ms" elapsed_time_ms="0.020000ms"`,
+			expectedLogOutput: `level="info" schema="test_schema" user="some_user" client_host="some_host" thread_id="890" event_id="123" end_event_id="234" digest="some_digest" rows_examined="5" rows_sent="5" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="0.010000ms" elapsed_time="0.020000ms" elapsed_time_ms="0.020000ms"`,
 			scanValues: []driver.Value{
 				"test_schema",
 				"890",
@@ -2228,6 +2602,9 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 				"5",
 				"0",
 				"0",
+				nil,
+				nil,
+				nil,
 				nil,
 				nil,
 				nil,
@@ -2262,6 +2639,9 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 				"statements.ROWS_SENT",
 				"statements.ROWS_AFFECTED",
 				"statements.ERRORS",
+				"statements.MYSQL_ERRNO",
+				"statements.RETURNED_SQLSTATE",
+				"statements.MESSAGE_TEXT",
 				"waits.event_id",
 				"waits.end_event_id",
 				"waits.event_name",
@@ -2280,7 +2660,7 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 				"statements.MAX_CONTROLLED_MEMORY",
 				"statements.MAX_TOTAL_MEMORY",
 			},
-			expectedLogOutput: `level="info" schema="test_schema" user="some_user" client_host="some_host" thread_id="890" event_id="123" end_event_id="234" digest="some_digest" rows_examined="5" rows_sent="5" rows_affected="0" errors="0" max_controlled_memory="1024b" max_total_memory="2048b" cpu_time="0.010000ms" elapsed_time="0.020000ms" elapsed_time_ms="0.020000ms"`,
+			expectedLogOutput: `level="info" schema="test_schema" user="some_user" client_host="some_host" thread_id="890" event_id="123" end_event_id="234" digest="some_digest" rows_examined="5" rows_sent="5" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="1024b" max_total_memory="2048b" cpu_time="0.010000ms" elapsed_time="0.020000ms" elapsed_time_ms="0.020000ms"`,
 			scanValues: []driver.Value{
 				"test_schema",
 				"890",
@@ -2294,6 +2674,9 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 				"5",
 				"0",
 				"0",
+				nil,
+				nil,
+				nil,
 				nil,
 				nil,
 				nil,
@@ -2343,6 +2726,7 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 						"1",
 					),
 				)
+			expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 
 			mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -2353,7 +2737,8 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 					1,
 				))
 
-			mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, tc.expectedFields, "", "", exclusionClause, "", endOfTimeline)).WithArgs(1e12, 1e12).RowsWillBeClosed().
+			expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
+			mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, tc.expectedFields, "", "", exclusionClause, "", endOfTimeline)).WithArgs(1e12, 2e12).RowsWillBeClosed().
 				WillReturnRows(
 					sqlmock.NewRows(tc.expectedColumns).AddRow(tc.scanValues...),
 				)
@@ -2376,7 +2761,7 @@ func TestQuerySamplesMySQLVersions(t *testing.T) {
 			require.NoError(t, err)
 
 			lokiEntries := lokiClient.Received()
-			require.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+			require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
 			require.Equal(t, tc.expectedLogOutput, lokiEntries[0].Line)
 		})
 	}
@@ -2411,6 +2796,7 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 				}).AddRow(
 					"1",
 				))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
 			sqlmock.NewRows([]string{
@@ -2421,9 +2807,10 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 				1,
 			))
 
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -2441,9 +2828,11 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 				1,
 			))
 
+		// the first poll's window moved the bookmark even though its rows failed to scan
+		expectLatestTimerEnd(mock, 2e12, 11e12, 3e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
-			1e12,
-			1e12,
+			2e12,
+			3e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -2459,6 +2848,9 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -2489,6 +2881,9 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 					"5",
 					"0",
 					"0",
+					nil,
+					nil,
+					nil,
 					nil,
 					nil,
 					nil,
@@ -2527,8 +2922,8 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		require.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
 	})
 
 	t.Run("result set iteration error", func(t *testing.T) {
@@ -2557,6 +2952,7 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 				}).AddRow(
 					"1",
 				))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
 			sqlmock.NewRows([]string{
@@ -2567,6 +2963,7 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 				2,
 			))
 
+		expectLatestTimerEnd(mock, 1e12, 12e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(1e12, 2e12).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -2582,6 +2979,9 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -2612,6 +3012,9 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 					"5",
 					"0",
 					"0",
+					nil,
+					nil,
+					nil,
 					nil,
 					nil,
 					nil,
@@ -2654,6 +3057,9 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 					nil,
 					nil,
 					nil,
+					nil,
+					nil,
+					nil,
 					"some_user",
 					"some_host",
 					"10000000",
@@ -2680,8 +3086,8 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		require.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
 	})
 
 	t.Run("connection error recovery", func(t *testing.T) {
@@ -2710,6 +3116,7 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 				}).AddRow(
 					"1",
 				))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
 			sqlmock.NewRows([]string{
@@ -2720,6 +3127,7 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 				2,
 			))
 
+		expectLatestTimerEnd(mock, 1e12, 12e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
 			2e12,
@@ -2734,6 +3142,7 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 				2,
 			))
 
+		expectLatestTimerEnd(mock, 1e12, 12e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
 			2e12,
@@ -2752,6 +3161,9 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -2794,6 +3206,9 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 					nil,
 					nil,
 					nil,
+					nil,
+					nil,
+					nil,
 					"some_user",
 					"some_host",
 					"10000000",
@@ -2820,13 +3235,13 @@ func TestQuerySamples_SQLDriverErrors(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
-		require.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+		require.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
 	})
 }
 
 func TestQuerySamples_initializeTimer(t *testing.T) {
-	t.Run("selects uptime, sets timerBookmark", func(t *testing.T) {
+	t.Run("selects uptime, sets timerBookmark to the latest timer value", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
 		defer db.Close()
@@ -2836,16 +3251,24 @@ func TestQuerySamples_initializeTimer(t *testing.T) {
 		}).AddRow(
 			5,
 		))
+		expectLatestTimerEnd(mock,
+			float64(0), // a margin before uptime, at most the server start
+			15e12,      // ceiling: uptime plus margin
+			4.6e12,
+		)
 
 		c, err := NewQuerySamples(QuerySamplesArguments{DB: db, Logger: util.TestAlloyLogger(t).Slog()})
 		require.NoError(t, err)
 
 		require.NoError(t, c.initializeBookmark(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
 
-		assert.Equal(t, 5e12, c.timerBookmark)
+		assert.Equal(t, 4.6e12, c.timerBookmark)
+		assert.Equal(t, 0, c.timerBookmarkOverflows)
+		assert.EqualValues(t, 5, c.lastUptime)
 	})
 
-	t.Run("sets timerBookmark as uptime modulo overflows (uptime is comprised of 1 overflow)", func(t *testing.T) {
+	t.Run("sets timerBookmark as the latest timer value modulo overflows (uptime is comprised of 1 overflow)", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
 		defer db.Close()
@@ -2853,15 +3276,103 @@ func TestQuerySamples_initializeTimer(t *testing.T) {
 		mock.ExpectQuery(selectUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{
 			"uptime",
 		}).AddRow(
-			picosecondsToSeconds(math.MaxUint64) + 5,
+			picosecondsToSeconds(math.MaxUint64) + 15,
 		))
+		expectLatestTimerEnd(mock,
+			5e12,  // a margin before uptime, modulo overflows
+			25e12, // ceiling: uptime plus margin, modulo overflows
+			15.3e12,
+		)
 
 		c, err := NewQuerySamples(QuerySamplesArguments{DB: db, Logger: util.TestAlloyLogger(t).Slog()})
 		require.NoError(t, err)
 
 		require.NoError(t, c.initializeBookmark(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
 
-		assert.Equal(t, 5e12, c.timerBookmark)
+		assert.Equal(t, 15.3e12, c.timerBookmark)
+		assert.Equal(t, 1, c.timerBookmarkOverflows)
+	})
+
+	t.Run("uptime shows that the timer has just overflowed: timerBookmark is the latest timer value after the overflow", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		overflowSeconds := picosecondsToSeconds(math.MaxUint64)
+
+		mock.ExpectQuery(selectUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow(overflowSeconds + 5))
+		expectLatestTimerEndAcrossOverflow(mock,
+			15e12, // ceiling: uptime plus margin, after the overflow
+			secondsToPicoseconds(overflowSeconds-5), // a margin before uptime, before the overflow
+			3.2e12,
+		)
+
+		c, err := NewQuerySamples(QuerySamplesArguments{DB: db, Logger: util.TestAlloyLogger(t).Slog()})
+		require.NoError(t, err)
+
+		require.NoError(t, c.initializeBookmark(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		assert.Equal(t, 3.2e12, c.timerBookmark)
+		assert.Equal(t, 1, c.timerBookmarkOverflows)
+	})
+
+	t.Run("uptime is close to an overflow: timerBookmark is the latest timer value before the overflow", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		overflow := float64(math.MaxUint64)
+		overflowSeconds := picosecondsToSeconds(overflow)
+
+		mock.ExpectQuery(selectUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow(overflowSeconds - 3))
+		expectLatestTimerEnd(mock,
+			secondsToPicoseconds(overflowSeconds-13), // a margin before uptime
+			overflow, // ceiling: the overflow, as the timer may not have reached it
+			overflow-1e12,
+		)
+
+		c, err := NewQuerySamples(QuerySamplesArguments{DB: db, Logger: util.TestAlloyLogger(t).Slog()})
+		require.NoError(t, err)
+
+		require.NoError(t, c.initializeBookmark(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		assert.Equal(t, overflow-1e12, c.timerBookmark)
+		assert.Equal(t, 0, c.timerBookmarkOverflows)
+	})
+
+	t.Run("no statement ended recently: timerBookmark is a margin before uptime", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		mock.ExpectQuery(selectUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow(100))
+		expectLatestTimerEnd(mock, 90e12, 110e12, nil)
+
+		c, err := NewQuerySamples(QuerySamplesArguments{DB: db, Logger: util.TestAlloyLogger(t).Slog()})
+		require.NoError(t, err)
+
+		require.NoError(t, c.initializeBookmark(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		assert.Equal(t, 90e12, c.timerBookmark)
+		assert.Equal(t, 0, c.timerBookmarkOverflows)
+	})
+
+	t.Run("returns error when the latest timer query fails", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		mock.ExpectQuery(selectUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow(100))
+		mock.ExpectQuery(selectLatestTimerEnd).WithArgs(90e12, 110e12).WillReturnError(fmt.Errorf("some error"))
+
+		c, err := NewQuerySamples(QuerySamplesArguments{DB: db, Logger: util.TestAlloyLogger(t).Slog()})
+		require.NoError(t, err)
+
+		require.EqualError(t, c.initializeBookmark(t.Context()), "failed to fetch latest statement timer: some error")
 	})
 }
 
@@ -2880,9 +3391,10 @@ func TestQuerySamples_logs_query_start_as_timestamp(t *testing.T) {
 				10,
 			),
 		)
+		expectLatestTimerEnd(mock, float64(0), 20e12, 10e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			float64(0), // initial timerBookmark
-			10e12,      // uptime of 10 seconds in picoseconds
+			10e12,      // latest timer value
 		).WillReturnRows(sqlmock.NewRows([]string{
 			"statements.CURRENT_SCHEMA",
 			"statements.THREAD_ID",
@@ -2896,6 +3408,9 @@ func TestQuerySamples_logs_query_start_as_timestamp(t *testing.T) {
 			"statements.ROWS_SENT",
 			"statements.ROWS_AFFECTED",
 			"statements.ERRORS",
+			"statements.MYSQL_ERRNO",
+			"statements.RETURNED_SQLSTATE",
+			"statements.MESSAGE_TEXT",
 			"waits.event_id",
 			"waits.end_event_id",
 			"waits.event_name",
@@ -2927,6 +3442,9 @@ func TestQuerySamples_logs_query_start_as_timestamp(t *testing.T) {
 				100,
 				0,
 				0,
+				nil,
+				nil,
+				nil,
 				"124",
 				"125",
 				"wait/io/file/innodb/innodb_data_file",
@@ -2964,9 +3482,9 @@ func TestQuerySamples_logs_query_start_as_timestamp(t *testing.T) {
 		}, 5*time.Second, 100*time.Millisecond)
 		require.Len(t, lokiClient.Received(), 2)
 
-		assert.Equal(t, model.LabelSet{"op": OP_QUERY_SAMPLE}, lokiClient.Received()[0].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiClient.Received()[0].Labels)
 		assert.Equal(t, time.Unix(3, 0), lokiClient.Received()[0].Timestamp) // timer_end - elapsed time = timer_start
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiClient.Received()[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiClient.Received()[1].Labels)
 		assert.Equal(t, time.Unix(3, 0), lokiClient.Received()[1].Timestamp) // timer_end - elapsed time = timer_start
 	})
 
@@ -2985,9 +3503,10 @@ func TestQuerySamples_logs_query_start_as_timestamp(t *testing.T) {
 			),
 		)
 
+		expectLatestTimerEnd(mock, float64(0), 20e12, 10e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			float64(0), // initial timerBookmark
-			10e12,      // uptime of 10 seconds in picoseconds
+			10e12,      // latest timer value
 		).WillReturnRows(sqlmock.NewRows([]string{
 			"statements.CURRENT_SCHEMA",
 			"statements.THREAD_ID",
@@ -3001,6 +3520,9 @@ func TestQuerySamples_logs_query_start_as_timestamp(t *testing.T) {
 			"statements.ROWS_SENT",
 			"statements.ROWS_AFFECTED",
 			"statements.ERRORS",
+			"statements.MYSQL_ERRNO",
+			"statements.RETURNED_SQLSTATE",
+			"statements.MESSAGE_TEXT",
 			"waits.event_id",
 			"waits.end_event_id",
 			"waits.event_name",
@@ -3032,6 +3554,9 @@ func TestQuerySamples_logs_query_start_as_timestamp(t *testing.T) {
 				"5",
 				"0",
 				"0",
+				nil,
+				nil,
+				nil,
 				"100",
 				"101",
 				"wait/io/file/x",
@@ -3067,13 +3592,13 @@ func TestQuerySamples_logs_query_start_as_timestamp(t *testing.T) {
 
 		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 100*time.Millisecond)
 
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT_V2}, lokiClient.Received()[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, lokiClient.Received()[1].Labels)
 		assert.Equal(t, time.Unix(3, 0), lokiClient.Received()[1].Timestamp) // timer_end - elapsed time = timer_start
 	})
 }
 
 func TestQuerySamples_handles_timer_overflows(t *testing.T) {
-	t.Run("selects query sample summary: first run uses initialized timerBookmark and uptime limit", func(t *testing.T) {
+	t.Run("selects query sample summary: first run uses initialized timerBookmark and the latest timer value as limit", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
 		defer db.Close()
@@ -3087,9 +3612,14 @@ func TestQuerySamples_handles_timer_overflows(t *testing.T) {
 				5,
 			),
 		)
+		expectLatestTimerEnd(mock,
+			1e12,  // initial timerBookmark
+			15e12, // ceiling: uptime plus margin, in picoseconds
+			5.3e12,
+		)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
-			1e12, // initial timerBookmark
-			5e12, // uptime of 5 seconds in picoseconds (modulo 0 overflows)
+			1e12,   // initial timerBookmark
+			5.3e12, // latest timer value
 		).WillReturnRows(sqlmock.NewRows([]string{
 			"statements.CURRENT_SCHEMA",
 			"statements.THREAD_ID",
@@ -3103,6 +3633,9 @@ func TestQuerySamples_handles_timer_overflows(t *testing.T) {
 			"statements.ROWS_SENT",
 			"statements.ROWS_AFFECTED",
 			"statements.ERRORS",
+			"statements.MYSQL_ERRNO",
+			"statements.RETURNED_SQLSTATE",
+			"statements.MESSAGE_TEXT",
 			"waits.event_id",
 			"waits.end_event_id",
 			"waits.event_name",
@@ -3134,6 +3667,9 @@ func TestQuerySamples_handles_timer_overflows(t *testing.T) {
 				100,           // rows_sent
 				0,             // rows_affected
 				0,             // errors
+				nil,           // mysql_errno
+				nil,           // returned_sqlstate
+				nil,           // message_text
 				nil,           // WAIT_EVENT_ID
 				nil,           // WAIT_END_EVENT_ID
 				nil,           // WAIT_EVENT_NAME
@@ -3166,8 +3702,8 @@ func TestQuerySamples_handles_timer_overflows(t *testing.T) {
 
 		require.NoError(t, c.fetchQuerySamples(t.Context()))
 
-		assert.Equal(t, 5e12, c.timerBookmark) // timerBookmark is updated to the uptime in picoseconds
-		assert.EqualValues(t, 5, c.lastUptime) // lastUptime is updated to the uptime in seconds
+		assert.Equal(t, 5.3e12, c.timerBookmark) // timerBookmark is updated to the latest timer value
+		assert.EqualValues(t, 5, c.lastUptime)   // lastUptime is updated to the uptime in seconds
 
 		lokiClient.Stop()
 
@@ -3176,9 +3712,9 @@ func TestQuerySamples_handles_timer_overflows(t *testing.T) {
 		}, 5*time.Second, 100*time.Millisecond)
 		require.Len(t, lokiClient.Received(), 1)
 		assert.Equal(t, model.LabelSet{
-			"op": OP_QUERY_SAMPLE,
+			"op": database_observability.OP_QUERY_SAMPLE,
 		}, lokiClient.Received()[0].Labels)
-		assert.Equal(t, "level=\"info\" schema=\"test_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some digest\" rows_examined=\"1000\" rows_sent=\"100\" rows_affected=\"0\" errors=\"0\" max_controlled_memory=\"1048576b\" max_total_memory=\"2097152b\" cpu_time=\"0.000556ms\" elapsed_time=\"2000.000000ms\" elapsed_time_ms=\"2000.000000ms\"", lokiClient.Received()[0].Line)
+		assert.Equal(t, "level=\"info\" schema=\"test_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some digest\" rows_examined=\"1000\" rows_sent=\"100\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"1048576b\" max_total_memory=\"2097152b\" cpu_time=\"0.000556ms\" elapsed_time=\"2000.000000ms\" elapsed_time_ms=\"2000.000000ms\"", lokiClient.Received()[0].Line)
 	})
 
 	t.Run("asserts that expected query text is used in the constants", func(t *testing.T) {
@@ -3199,9 +3735,16 @@ func TestQuerySamples_handles_timer_overflows(t *testing.T) {
 				5,
 			),
 		)
+		mock.ExpectQuery(`
+			SELECT MAX(TIMER_END)
+			FROM performance_schema.events_statements_current
+			WHERE TIMER_END > ? AND TIMER_END <= ?`).WithArgs(
+			1e12,  // initial timerBookmark
+			15e12, // ceiling
+		).WillReturnRows(sqlmock.NewRows([]string{"MAX(TIMER_END)"}).AddRow(5e12))
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12, // initial timerBookmark
-			5e12, // uptime of 5 seconds in picoseconds (modulo 0 overflows)
+			5e12, // latest timer value
 		).WillReturnRows(sqlmock.NewRows([]string{
 			"current_schema",
 			"thread_id",
@@ -3245,222 +3788,326 @@ func TestQuerySamples_handles_timer_overflows(t *testing.T) {
 		require.NoError(t, c.fetchQuerySamples(t.Context()))
 	})
 
-	t.Run("overflow has just happened: select with beginningAndEndOfTimeline clause, uptimeLimit is modulo overflows", func(t *testing.T) {
+	t.Run("timer overflows: select with beginningAndEndOfTimeline clause, up to the latest timer value after the overflow", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
 		defer db.Close()
 
+		overflow := float64(math.MaxUint64)
+		overflowSeconds := picosecondsToSeconds(overflow)
+		serverStart := 1000.0
+
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
-			sqlmock.NewRows([]string{
-				"now",
-				"uptime",
-			}).AddRow(
-				picosecondsToSeconds(math.MaxUint64)+15,
-				picosecondsToSeconds(math.MaxUint64)+10,
-			),
+			sqlmock.NewRows([]string{"now", "uptime"}).AddRow(serverStart+overflowSeconds+2, overflowSeconds+2),
 		)
-		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", beginningAndEndOfTimeline)).WithArgs( // asserts that beginningAndEndOfTimeline clause is used
-			3e12,
-			10e12, // uptimeLimit is calculated as uptime "modulo" overflows: (uptime - 1 overflow) in picoseconds
-		).WillReturnRows(sqlmock.NewRows([]string{
-			"current_schema",
-			"thread_id",
-			"event_id",
-			"end_event_id",
-			"digest",
-			"sql_text",
-			"timer_end",
-			"timer_wait",
-			"rows_examined",
-			"rows_sent",
-			"rows_affected",
-			"waits.event_id",
-			"waits.end_event_id",
-			"waits.event_name",
-			"waits.object_name",
-			"waits.object_type",
-			"waits.timer_wait",
-			"nested_waits.event_id",
-			"nested_waits.end_event_id",
-			"nested_waits.event_name",
-			"nested_waits.object_name",
-			"nested_waits.object_type",
-			"nested_waits.timer_wait",
-			"threads.PROCESSLIST_USER",
-			"threads.PROCESSLIST_HOST",
-			"cpu_time",
-			"max_controlled_memory",
-			"max_total_memory",
-		}))
-		c := &QuerySamples{
-			dbConnection:  db,
-			engineVersion: latestCompatibleVersion,
-			timerBookmark: 3e12,
-		}
-
-		require.NoError(t, c.fetchQuerySamples(t.Context()))
-
-		assert.EqualValues(t, picosecondsToSeconds(math.MaxUint64)+10, c.lastUptime)
-		assert.Equal(t, 10e12, c.timerBookmark)
-	})
-
-	t.Run("overflow just happened, next query reverts back to endOfTimeline clause", func(t *testing.T) {
-		// Below is the first query after an overflow just happened. The special beginningAndEndOfTimeline clause is used.
-		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-		require.NoError(t, err)
-		defer db.Close()
-		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
-			sqlmock.NewRows([]string{
-				"now",
-				"uptime",
-			}).AddRow(
-				picosecondsToSeconds(math.MaxUint64)+15,
-				picosecondsToSeconds(math.MaxUint64)+10,
-			),
+		expectLatestTimerEndAcrossOverflow(mock,
+			12e12,         // ceiling: uptime plus margin, after the overflow
+			overflow-2e12, // timerBookmark, before the overflow
+			0.8e12,
 		)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", beginningAndEndOfTimeline)).WithArgs(
-			3e12,
-			10e12,
-		).WillReturnRows(sqlmock.NewRows([]string{
-			"timer_end",
-			"thread_id",
-			"event_id",
-			"end_event_id",
-			"current_schema",
-			"digest",
-			"sql_text",
-			"timer_wait",
-			"rows_examined",
-			"rows_sent",
-			"rows_affected",
-			"waits.event_id",
-			"waits.end_event_id",
-			"waits.event_name",
-			"waits.object_name",
-			"waits.object_type",
-			"waits.timer_wait",
-			"nested_waits.event_id",
-			"nested_waits.end_event_id",
-			"nested_waits.event_name",
-			"nested_waits.object_name",
-			"nested_waits.object_type",
-			"nested_waits.timer_wait",
-			"threads.PROCESSLIST_USER",
-			"threads.PROCESSLIST_HOST",
-			"cpu_time",
-			"max_controlled_memory",
-			"max_total_memory",
-		}))
+			overflow-2e12,
+			0.8e12,
+		).RowsWillBeClosed().WillReturnRows(querySamplesRows(
+			overflow-1e12, // ended before the overflow
+			0.5e12,        // ended after the overflow
+		))
+
+		lokiClient := loki.NewCollectingHandler()
 		c := &QuerySamples{
 			dbConnection:  db,
 			engineVersion: latestCompatibleVersion,
-			timerBookmark: 3e12,
+			entryHandler:  lokiClient,
+			logger:        util.TestAlloyLogger(t).Slog(),
+			timerBookmark: overflow - 2e12,
+			lastUptime:    overflowSeconds - 1,
 		}
-		require.NoError(t, c.fetchQuerySamples(t.Context()))
 
-		// Below, we want to assert that the subsequent query reverts back to the endOfTimeline clause.
+		require.NoError(t, c.fetchQuerySamples(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		assert.Equal(t, 0.8e12, c.timerBookmark)
+		assert.Equal(t, 1, c.timerBookmarkOverflows)
+		assert.Equal(t, overflowSeconds+2, c.lastUptime)
+
+		lokiClient.Stop()
+		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 100*time.Millisecond)
+		entries := lokiClient.Received()
+		// Each statement's timestamp counts the overflows before it: 1.5 seconds apart, not an overflow apart.
+		assert.InDelta(t, float64(1500*time.Millisecond), float64(entries[1].Timestamp.Sub(entries[0].Timestamp)), float64(time.Millisecond))
+		assert.InDelta(t, (serverStart+overflowSeconds+0.5)*1e9-1e6, float64(entries[1].Timestamp.UnixNano()), 1e6)
+	})
+
+	t.Run("timer has overflowed, next query reverts back to endOfTimeline clause", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		overflowSeconds := picosecondsToSeconds(float64(math.MaxUint64))
+
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
-			sqlmock.NewRows([]string{
-				"now",
-				"uptime",
-			}).AddRow(
-				picosecondsToSeconds(math.MaxUint64)+18,
-				picosecondsToSeconds(math.MaxUint64)+13,
-			),
+			sqlmock.NewRows([]string{"now", "uptime"}).AddRow(overflowSeconds+1003, overflowSeconds+3),
 		)
-		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs( // asserts revert to endOfTimeline clause
-			10e12, // asserts timerBookmark has been updated to the previous uptimeLimit
-			13e12, // asserts uptimeLimit is now updated to the current uptime "modulo" overflows
-		).WillReturnRows(sqlmock.NewRows([]string{
-			"timer_end",
-			"event_id",
-			"thread_id",
-			"current_schema",
-			"digest",
-			"sql_text",
-			"timer_wait",
-			"rows_examined",
-			"rows_sent",
-			"rows_affected",
-			"waits.event_id",
-			"waits.end_event_id",
-			"waits.event_name",
-			"waits.object_name",
-			"waits.object_type",
-			"waits.timer_wait",
-			"nested_waits.event_id",
-			"nested_waits.end_event_id",
-			"nested_waits.event_name",
-			"nested_waits.object_name",
-			"nested_waits.object_type",
-			"nested_waits.timer_wait",
-			"threads.PROCESSLIST_USER",
-			"threads.PROCESSLIST_HOST",
-			"cpu_time",
-			"max_controlled_memory",
-			"max_total_memory",
-		}))
-		require.NoError(t, c.fetchQuerySamples(t.Context()))
+		expectLatestTimerEnd(mock,
+			0.8e12, // timerBookmark, after the overflow
+			13e12,  // ceiling: uptime plus margin, after the overflow
+			2.9e12,
+		)
+		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
+			0.8e12,
+			2.9e12,
+		).RowsWillBeClosed().WillReturnRows(querySamplesRows())
 
-		assert.Equal(t, picosecondsToSeconds(math.MaxUint64)+13, c.lastUptime)
-		assert.Equal(t, 13e12, c.timerBookmark)
+		c := &QuerySamples{
+			dbConnection:           db,
+			engineVersion:          latestCompatibleVersion,
+			logger:                 util.TestAlloyLogger(t).Slog(),
+			timerBookmark:          0.8e12,
+			timerBookmarkOverflows: 1,
+			lastUptime:             overflowSeconds + 1,
+		}
+
+		require.NoError(t, c.fetchQuerySamples(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		assert.Equal(t, 2.9e12, c.timerBookmark)
+		assert.Equal(t, 1, c.timerBookmarkOverflows)
+	})
+
+	t.Run("uptime reaches an overflow the timer may not have: the window stops at the overflow", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		overflow := float64(math.MaxUint64)
+		overflowSeconds := picosecondsToSeconds(overflow)
+		serverStart := 1000.0
+
+		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
+			sqlmock.NewRows([]string{"now", "uptime"}).AddRow(serverStart+overflowSeconds, overflowSeconds),
+		)
+		expectLatestTimerEnd(mock,
+			overflow-3e12, // timerBookmark
+			overflow,      // ceiling: the overflow, as the timer may not have reached it
+			overflow-0.4e12,
+		)
+		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
+			overflow-3e12,
+			overflow-0.4e12,
+		).RowsWillBeClosed().WillReturnRows(querySamplesRows(overflow - 1e12))
+
+		lokiClient := loki.NewCollectingHandler()
+		c := &QuerySamples{
+			dbConnection:  db,
+			engineVersion: latestCompatibleVersion,
+			entryHandler:  lokiClient,
+			logger:        util.TestAlloyLogger(t).Slog(),
+			timerBookmark: overflow - 3e12,
+			lastUptime:    overflowSeconds - 1,
+		}
+
+		require.NoError(t, c.fetchQuerySamples(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		assert.Equal(t, overflow-0.4e12, c.timerBookmark)
+		assert.Equal(t, 0, c.timerBookmarkOverflows)
+
+		lokiClient.Stop()
+		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 100*time.Millisecond)
+		// The statement ended before the overflow, so its timestamp doesn't count it.
+		assert.InDelta(t, (serverStart+overflowSeconds-1)*1e9-1e6, float64(lokiClient.Received()[0].Timestamp.UnixNano()), 1e6)
 	})
 
 	t.Run("server restarts, timer bookmark is reset", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
 		defer db.Close()
+
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
-			sqlmock.NewRows([]string{
-				"now",
-				"uptime",
-			}).AddRow(
-				picosecondsToSeconds(math.MaxUint64)+15,
-				10,
-			),
+			sqlmock.NewRows([]string{"now", "uptime"}).AddRow(picosecondsToSeconds(math.MaxUint64)+15, 10),
+		)
+		expectLatestTimerEnd(mock,
+			float64(0), // timerBookmark is reset
+			20e12,      // ceiling: uptime plus margin
+			9.7e12,
 		)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			float64(0),
-			10e12,
-		).WillReturnRows(sqlmock.NewRows([]string{
-			"timer_end",
-			"event_id",
-			"thread_id",
-			"current_schema",
-			"digest",
-			"sql_text",
-			"timer_wait",
-			"rows_examined",
-			"rows_sent",
-			"rows_affected",
-			"waits.event_id",
-			"waits.end_event_id",
-			"waits.event_name",
-			"waits.object_name",
-			"waits.object_type",
-			"waits.timer_wait",
-			"nested_waits.event_id",
-			"nested_waits.end_event_id",
-			"nested_waits.event_name",
-			"nested_waits.object_name",
-			"nested_waits.object_type",
-			"nested_waits.timer_wait",
-			"threads.PROCESSLIST_USER",
-			"threads.PROCESSLIST_HOST",
-			"cpu_time",
-			"max_controlled_memory",
-			"max_total_memory",
-		}))
+			9.7e12,
+		).RowsWillBeClosed().WillReturnRows(querySamplesRows())
+
+		c := &QuerySamples{
+			dbConnection:           db,
+			engineVersion:          latestCompatibleVersion,
+			logger:                 util.TestAlloyLogger(t).Slog(),
+			timerBookmark:          3e12,
+			timerBookmarkOverflows: 1,
+			lastUptime:             picosecondsToSeconds(math.MaxUint64) + 11,
+		}
+		require.NoError(t, c.fetchQuerySamples(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		assert.EqualValues(t, 10, c.lastUptime)
+		assert.Equal(t, 9.7e12, c.timerBookmark)
+		assert.Equal(t, 0, c.timerBookmarkOverflows)
+	})
+
+	t.Run("server restarts and no statement has ended since: the reset bookmark is kept", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
+			sqlmock.NewRows([]string{"now", "uptime"}).AddRow(picosecondsToSeconds(math.MaxUint64)+15, 10),
+		)
+		expectLatestTimerEnd(mock,
+			float64(0), // timerBookmark is reset
+			20e12,      // ceiling: uptime plus margin
+			nil,
+		)
+
+		c := &QuerySamples{
+			dbConnection:           db,
+			engineVersion:          latestCompatibleVersion,
+			logger:                 util.TestAlloyLogger(t).Slog(),
+			timerBookmark:          3e12,
+			timerBookmarkOverflows: 1,
+			lastUptime:             picosecondsToSeconds(math.MaxUint64) + 11,
+		}
+		require.NoError(t, c.fetchQuerySamples(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		assert.EqualValues(t, 10, c.lastUptime)
+		assert.Equal(t, float64(0), c.timerBookmark)
+		assert.Equal(t, 0, c.timerBookmarkOverflows)
+	})
+
+	t.Run("no statement has ended since the bookmark: samples are not selected and the bookmark is kept", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
+			sqlmock.NewRows([]string{"now", "uptime"}).AddRow(10, 6),
+		)
+		expectLatestTimerEnd(mock, 5e12, 16e12, nil)
+
+		c := &QuerySamples{
+			dbConnection:  db,
+			engineVersion: latestCompatibleVersion,
+			logger:        util.TestAlloyLogger(t).Slog(),
+			timerBookmark: 5e12,
+			lastUptime:    5,
+		}
+		require.NoError(t, c.fetchQuerySamples(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		assert.Equal(t, 5e12, c.timerBookmark)
+		assert.EqualValues(t, 6, c.lastUptime)
+	})
+
+	t.Run("statement that ends after a poll is collected by the next poll", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		// The timer is behind UPTIME: at uptime 10 it reads 9.6s. A window ending at UPTIME would end at 10s,
+		// after the poll, before a statement that ends at 9.8s is in the table, and the next window would
+		// start after that statement.
+		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
+			sqlmock.NewRows([]string{"now", "uptime"}).AddRow(1010, 10),
+		)
+		expectLatestTimerEnd(mock, 9e12, 20e12, 9.6e12)
+		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
+			9e12,
+			9.6e12,
+		).RowsWillBeClosed().WillReturnRows(querySamplesRows())
+
+		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
+			sqlmock.NewRows([]string{"now", "uptime"}).AddRow(1011, 11),
+		)
+		expectLatestTimerEnd(mock, 9.6e12, 21e12, 10.6e12)
+		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
+			9.6e12, // the next window starts where the previous one ended
+			10.6e12,
+		).RowsWillBeClosed().WillReturnRows(querySamplesRows(9.8e12))
+
+		lokiClient := loki.NewCollectingHandler()
+		c := &QuerySamples{
+			dbConnection:  db,
+			engineVersion: latestCompatibleVersion,
+			entryHandler:  lokiClient,
+			logger:        util.TestAlloyLogger(t).Slog(),
+			timerBookmark: 9e12,
+			lastUptime:    9,
+		}
+
+		require.NoError(t, c.fetchQuerySamples(t.Context()))
+		require.NoError(t, c.fetchQuerySamples(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		lokiClient.Stop()
+		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 100*time.Millisecond)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiClient.Received()[0].Labels)
+	})
+
+	t.Run("statement that ended just before a poll is collected by that poll", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		// The timer is ahead of UPTIME: at uptime 10 it reads 10.4s. A window ending at UPTIME would end at 10s
+		// and leave out a statement that ended at 10.2s, whose rows are gone by the next poll if its client
+		// disconnects.
+		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
+			sqlmock.NewRows([]string{"now", "uptime"}).AddRow(1010, 10),
+		)
+		expectLatestTimerEnd(mock, 9e12, 20e12, 10.4e12)
+		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
+			9e12,
+			10.4e12,
+		).RowsWillBeClosed().WillReturnRows(querySamplesRows(10.2e12))
+
+		lokiClient := loki.NewCollectingHandler()
+		c := &QuerySamples{
+			dbConnection:  db,
+			engineVersion: latestCompatibleVersion,
+			entryHandler:  lokiClient,
+			logger:        util.TestAlloyLogger(t).Slog(),
+			timerBookmark: 9e12,
+			lastUptime:    9,
+		}
+
+		require.NoError(t, c.fetchQuerySamples(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+		assert.Equal(t, 10.4e12, c.timerBookmark)
+
+		lokiClient.Stop()
+		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 100*time.Millisecond)
+	})
+
+	t.Run("bookmarks are not updated if the latest timer query fails", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(
+			sqlmock.NewRows([]string{"now", "uptime"}).AddRow(1101, 101),
+		)
+		mock.ExpectQuery(selectLatestTimerEnd).WithArgs(3e12, 111e12).WillReturnError(fmt.Errorf("some error"))
+
 		c := &QuerySamples{
 			dbConnection:  db,
 			engineVersion: latestCompatibleVersion,
 			timerBookmark: 3e12,
-			lastUptime:    11,
+			lastUptime:    100,
 		}
-		require.NoError(t, c.fetchQuerySamples(t.Context()))
 
-		assert.EqualValues(t, 10, c.lastUptime)
-		assert.Equal(t, 10e12, c.timerBookmark)
+		require.EqualError(t, c.fetchQuerySamples(t.Context()), "failed to fetch latest statement timer: some error")
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		assert.EqualValues(t, 100, c.lastUptime)
+		assert.Equal(t, 3e12, c.timerBookmark)
 	})
 
 	t.Run("bookmarks are not updated if selectNowAndUptime query fails", func(t *testing.T) {
@@ -3539,6 +4186,7 @@ func TestQuerySamples_handles_timer_overflows(t *testing.T) {
 		defer db.Close()
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(picosecondsToSeconds(math.MaxUint64)+15, 10))
 
+		expectLatestTimerEnd(mock, 3e12, 20e12, 10e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, "", "", "", exclusionClause, "", endOfTimeline)).WithArgs(3e12, 10e12).WillReturnError(fmt.Errorf("some error"))
 
 		c := &QuerySamples{
@@ -3556,6 +4204,7 @@ func TestQuerySamples_handles_timer_overflows(t *testing.T) {
 		require.NoError(t, err)
 		defer db.Close()
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(picosecondsToSeconds(math.MaxUint64)+15, 10))
+		expectLatestTimerEnd(mock, 2e12, 20e12, 10e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			2e12,
 			10e12,
@@ -3633,51 +4282,216 @@ func TestQuerySamples_handles_timer_overflows(t *testing.T) {
 	})
 }
 
-func TestQuerySamples_calculateTimerClauseAndLimit(t *testing.T) {
+// expectLatestTimerEnd expects the query for the latest statement timer value in (bookmark, ceiling], and
+// returns latest from it.
+func expectLatestTimerEnd(mock sqlmock.Sqlmock, bookmark, ceiling float64, latest any) {
+	mock.ExpectQuery(selectLatestTimerEnd).WithArgs(bookmark, ceiling).RowsWillBeClosed().
+		WillReturnRows(sqlmock.NewRows([]string{"MAX(TIMER_END)"}).AddRow(latest))
+}
+
+// expectLatestTimerEndAcrossOverflow is expectLatestTimerEnd for selectLatestTimerEndAcrossOverflow, which takes
+// the ceiling before the bookmark.
+func expectLatestTimerEndAcrossOverflow(mock sqlmock.Sqlmock, ceiling, bookmark float64, latest any) {
+	mock.ExpectQuery(selectLatestTimerEndAcrossOverflow).WithArgs(ceiling, bookmark).RowsWillBeClosed().
+		WillReturnRows(sqlmock.NewRows([]string{"latest"}).AddRow(latest))
+}
+
+// querySamplesRows returns rows of the query samples query, one statement per TIMER_END value, each lasting 1ms.
+func querySamplesRows(timerEnds ...float64) *sqlmock.Rows {
+	rows := sqlmock.NewRows([]string{
+		"statements.CURRENT_SCHEMA",
+		"statements.THREAD_ID",
+		"statements.EVENT_ID",
+		"statements.END_EVENT_ID",
+		"statements.DIGEST",
+		"statements.SQL_TEXT",
+		"statements.TIMER_END",
+		"statements.TIMER_WAIT",
+		"statements.ROWS_EXAMINED",
+		"statements.ROWS_SENT",
+		"statements.ROWS_AFFECTED",
+		"statements.ERRORS",
+		"statements.MYSQL_ERRNO",
+		"statements.RETURNED_SQLSTATE",
+		"statements.MESSAGE_TEXT",
+		"waits.event_id",
+		"waits.end_event_id",
+		"waits.event_name",
+		"waits.object_name",
+		"waits.object_type",
+		"waits.timer_wait",
+		"nested_waits.event_id",
+		"nested_waits.end_event_id",
+		"nested_waits.event_name",
+		"nested_waits.object_name",
+		"nested_waits.object_type",
+		"nested_waits.timer_wait",
+		"threads.PROCESSLIST_USER",
+		"threads.PROCESSLIST_HOST",
+		"statements.CPU_TIME",
+		"statements.MAX_CONTROLLED_MEMORY",
+		"statements.MAX_TOTAL_MEMORY",
+	})
+	for i, timerEnd := range timerEnds {
+		rows.AddRow(
+			"test_schema", 890, 100+i, 101+i, "some digest", nil, timerEnd, 1e9, 1, 1, 0, 0, nil, nil, nil,
+			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+			"some_user", "some_host", 0, 0, 0,
+		)
+	}
+	return rows
+}
+
+func TestQuerySamples_determineTimerWindow(t *testing.T) {
+	overflow := float64(math.MaxUint64)
+	overflowSeconds := picosecondsToSeconds(overflow)
+
 	tests := map[string]struct {
-		lastUptime          float64
-		uptime              float64
-		expectedTimerClause string
-		expectedLimit       float64
+		bookmark          float64
+		bookmarkOverflows int
+		uptime            float64
+		acrossOverflow    bool    // whether the query for a window that may span an overflow is expected
+		ceiling           float64 // expected ceiling argument
+		latest            any     // the latest timer value the query returns
+		expected          *timerWindow
 	}{
-		"no overflows yet": {
-			lastUptime:          99,
-			uptime:              1000,
-			expectedTimerClause: endOfTimeline,
-			expectedLimit:       secondsToPicoseconds(1000),
+		"window ends at the latest timer value, not at uptime": {
+			bookmark: 99e12,
+			uptime:   100,
+			ceiling:  110e12,
+			latest:   100.4e12,
+			expected: &timerWindow{clause: endOfTimeline, limit: 100.4e12},
 		},
-		"just overflowed": {
-			lastUptime:          99,
-			uptime:              picosecondsToSeconds(float64(math.MaxUint64)) + 10,
-			expectedTimerClause: beginningAndEndOfTimeline, // switches clause
-			expectedLimit:       secondsToPicoseconds(10),  // uptime "modulo" overflows
+		"window can end before uptime": {
+			bookmark: 99e12,
+			uptime:   100,
+			ceiling:  110e12,
+			latest:   99.6e12,
+			expected: &timerWindow{clause: endOfTimeline, limit: 99.6e12},
+		},
+		"no statement ended since the bookmark": {
+			bookmark: 99e12,
+			uptime:   100,
+			ceiling:  110e12,
+			latest:   nil,
+			expected: nil,
+		},
+		"uptime plus margin is past an overflow: the window stops at the overflow": {
+			bookmark: overflow - 7e12,
+			uptime:   overflowSeconds - 5,
+			ceiling:  overflow,
+			latest:   overflow - 4e12,
+			expected: &timerWindow{clause: endOfTimeline, limit: overflow - 4e12},
+		},
+		"the timer may have overflowed before uptime does: the window stops at the overflow": {
+			// A small timer value could be from after the overflow, or the latest statement of a thread that has
+			// been idle since early in the current period, so the window doesn't look past the overflow yet.
+			bookmark: overflow - 7e12,
+			uptime:   overflowSeconds - 1,
+			ceiling:  overflow,
+			latest:   overflow - 0.5e12,
+			expected: &timerWindow{clause: endOfTimeline, limit: overflow - 0.5e12},
+		},
+		"uptime is past an overflow by less than the timer can lag: the window stops at the overflow": {
+			bookmark: overflow - 7e12,
+			uptime:   overflowSeconds + 1,
+			ceiling:  overflow,
+			latest:   overflow - 0.2e12,
+			expected: &timerWindow{clause: endOfTimeline, limit: overflow - 0.2e12},
+		},
+		"uptime shows that the timer has overflowed since the bookmark": {
+			bookmark:       overflow - 7e12,
+			uptime:         overflowSeconds + 2,
+			acrossOverflow: true,
+			ceiling:        12e12,
+			latest:         1.5e12,
+			expected:       &timerWindow{clause: beginningAndEndOfTimeline, limit: 1.5e12, overflows: 1},
+		},
+		"the timer has overflowed, but no statement has ended since the overflow": {
+			bookmark:       overflow - 7e12,
+			uptime:         overflowSeconds + 2,
+			acrossOverflow: true,
+			ceiling:        12e12,
+			latest:         overflow - 1e12,
+			expected:       &timerWindow{clause: endOfTimeline, limit: overflow - 1e12},
 		},
 		"already overflowed once": {
-			lastUptime:          picosecondsToSeconds(float64(math.MaxUint64)) + 5,
-			uptime:              picosecondsToSeconds(float64(math.MaxUint64)) + 10,
-			expectedTimerClause: endOfTimeline,
-			expectedLimit:       secondsToPicoseconds(10),
+			bookmark:          1.5e12,
+			bookmarkOverflows: 1,
+			uptime:            overflowSeconds + 3,
+			ceiling:           13e12,
+			latest:            2.5e12,
+			expected:          &timerWindow{clause: endOfTimeline, limit: 2.5e12, overflows: 1},
 		},
 		"second overflow occurs": {
-			lastUptime:          picosecondsToSeconds(float64(math.MaxUint64)) + 5,
-			uptime:              picosecondsToSeconds(float64(math.MaxUint64)*2) + 50.0,
-			expectedTimerClause: beginningAndEndOfTimeline,
-			expectedLimit:       secondsToPicoseconds(50.0), // uptime "modulo" overflows
+			bookmark:          overflow - 7e12,
+			bookmarkOverflows: 1,
+			uptime:            overflowSeconds*2 + 2,
+			acrossOverflow:    true,
+			ceiling:           12e12,
+			latest:            1.5e12,
+			expected:          &timerWindow{clause: beginningAndEndOfTimeline, limit: 1.5e12, overflows: 2},
 		},
 	}
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := &QuerySamples{
-				lastUptime: tc.lastUptime,
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+
+			if tc.acrossOverflow {
+				expectLatestTimerEndAcrossOverflow(mock, tc.ceiling, tc.bookmark, tc.latest)
+			} else {
+				expectLatestTimerEnd(mock, tc.bookmark, tc.ceiling, tc.latest)
 			}
 
-			actualTimerClause, actualLimit := c.determineTimerClauseAndLimit(tc.uptime)
+			c := &QuerySamples{
+				dbConnection:           db,
+				timerBookmark:          tc.bookmark,
+				timerBookmarkOverflows: tc.bookmarkOverflows,
+			}
 
-			assert.Equal(t, tc.expectedTimerClause, actualTimerClause)
-			assert.Equal(t, tc.expectedLimit, actualLimit)
+			window, err := c.determineTimerWindow(t.Context(), tc.uptime)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, window)
+			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+
+	t.Run("returns error when the query fails", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		mock.ExpectQuery(selectLatestTimerEnd).WithArgs(1e12, 11e12).WillReturnError(fmt.Errorf("some error"))
+
+		c := &QuerySamples{dbConnection: db, timerBookmark: 1e12}
+
+		_, err = c.determineTimerWindow(t.Context(), 1)
+		require.EqualError(t, err, "failed to fetch latest statement timer: some error")
+	})
+}
+
+func TestQuerySamples_timelineClauses(t *testing.T) {
+	// The clause goes last in the WHERE of selectQuerySamples, after the digest, SQL text, schema and duration
+	// filters. Without parentheses, statements from after an overflow would match the OR without those filters.
+	assert.Equal(t, ` AND (statements.TIMER_END > ? OR statements.TIMER_END <= ?)`, beginningAndEndOfTimeline)
+	assert.Equal(t, ` AND statements.TIMER_END > ? AND statements.TIMER_END <= ?`, endOfTimeline)
+}
+
+func TestTimerWindow_overflowsBefore(t *testing.T) {
+	t.Run("statements in a window that doesn't span an overflow", func(t *testing.T) {
+		w := timerWindow{clause: endOfTimeline, limit: 5e12, overflows: 1}
+		assert.Equal(t, 1, w.overflowsBefore(4e12))
+		assert.Equal(t, 1, w.overflowsBefore(5e12))
+	})
+
+	t.Run("statements in a window that spans an overflow", func(t *testing.T) {
+		w := timerWindow{clause: beginningAndEndOfTimeline, limit: 5e12, overflows: 1}
+		assert.Equal(t, 1, w.overflowsBefore(4e12))
+		assert.Equal(t, 0, w.overflowsBefore(float64(math.MaxUint64)-1e12))
+	})
 }
 
 func TestQuerySamples_AutoEnableSetupConsumers(t *testing.T) {
@@ -3712,6 +4526,7 @@ func TestQuerySamples_AutoEnableSetupConsumers(t *testing.T) {
 					"1",
 				),
 			)
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 
 		mock.ExpectExec(updateSetupConsumers).WithoutArgs().WillReturnResult(sqlmock.NewResult(0, 3))
 
@@ -3724,9 +4539,10 @@ func TestQuerySamples_AutoEnableSetupConsumers(t *testing.T) {
 				1,
 			))
 
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
 			1e12,
-			1e12,
+			2e12,
 		).RowsWillBeClosed().
 			WillReturnRows(
 				sqlmock.NewRows([]string{
@@ -3742,6 +4558,9 @@ func TestQuerySamples_AutoEnableSetupConsumers(t *testing.T) {
 					"statements.ROWS_SENT",
 					"statements.ROWS_AFFECTED",
 					"statements.ERRORS",
+					"statements.MYSQL_ERRNO",
+					"statements.RETURNED_SQLSTATE",
+					"statements.MESSAGE_TEXT",
 					"waits.event_id",
 					"waits.end_event_id",
 					"waits.event_name",
@@ -3772,6 +4591,9 @@ func TestQuerySamples_AutoEnableSetupConsumers(t *testing.T) {
 					"5",
 					"0",
 					"0",
+					nil,
+					nil,
+					nil,
 					nil,
 					nil,
 					nil,
@@ -3839,6 +4661,7 @@ func TestQuerySamples_AutoEnableSetupConsumers(t *testing.T) {
 					"1",
 				),
 			)
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 
 		mock.ExpectExec(updateSetupConsumers).WithoutArgs().WillReturnError(fmt.Errorf("setup consumers update failed"))
 
@@ -3889,8 +4712,9 @@ func TestQuerySamplesExcludeSchemas(t *testing.T) {
 
 	// Verify the query uses the custom exclusion clause
 	customClause := buildExcludedSchemasClause([]string{"excluded_schema"})
+	expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 	mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", customClause, "", endOfTimeline)).
-		WithArgs(1e12, 1e12).RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{
+		WithArgs(1e12, 2e12).RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{
 		"current_schema", "thread_id", "event_id", "end_event_id", "digest",
 		"timer_end", "timer_wait", "rows_examined", "rows_sent", "rows_affected",
 		"errors", "object_schema", "object_name", "object_type", "index_name",
@@ -3901,11 +4725,50 @@ func TestQuerySamplesExcludeSchemas(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestQuerySamplesIncludeSchemas(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	c, err := NewQuerySamples(QuerySamplesArguments{
+		DB:              db,
+		EngineVersion:   latestCompatibleVersion,
+		CollectInterval: time.Millisecond,
+		IncludeSchemas:  []string{"included_schema"},
+		EntryHandler:    lokiClient,
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	c.timerBookmark = 1e12
+
+	mock.ExpectQuery(selectNowAndUptime).WithoutArgs().
+		WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+
+	customClause := buildSchemaFilterClause(nil, []string{"included_schema"}, "statements.CURRENT_SCHEMA")
+	expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
+	mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", customClause, "", endOfTimeline)).
+		WithArgs(1e12, 2e12).RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{
+		"current_schema", "thread_id", "event_id", "end_event_id", "digest",
+		"timer_end", "timer_wait", "rows_examined", "rows_sent", "rows_affected",
+		"errors", "object_schema", "object_name", "object_type", "index_name",
+		"lock_time", "digest_text", "threads.PROCESSLIST_USER", "threads.PROCESSLIST_HOST", "cpu_time", "max_controlled_memory", "max_total_memory",
+	}))
+
+	require.NoError(t, c.fetchQuerySamples(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 // TestQuerySamples_WaitEventCounter_MatchesLogLines pins the invariant that
 // the counter delta for (digest, schema) equals the sum of wait_time on
 // every emitted wait_event_v2 line for that key.
 func TestQuerySamples_WaitEventCounter_MatchesLogLines(t *testing.T) {
-	waitOp := OP_WAIT_EVENT_V2
+	waitOp := database_observability.OP_WAIT_EVENT_V2
 	t.Run("wait_event_v2", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
@@ -3928,28 +4791,28 @@ func TestQuerySamples_WaitEventCounter_MatchesLogLines(t *testing.T) {
 
 		rows := [][]driver.Value{
 			// (digest_A, schema_X): two rows, 0.1ms + 0.2ms = 0.3ms
-			{"schema_X", "1", "10", "11", "digest_A", "sql1", "70000000", "20000000", "5", "5", "0", "0", "100", "101", "wait/io/file/x", "obj", "typ", "100000000", nil, nil, nil, nil, nil, nil, "u", "h", "1000", "1", "1"},
-			{"schema_X", "1", "20", "21", "digest_A", "sql1", "70000000", "20000000", "5", "5", "0", "0", "200", "201", "wait/io/file/y", "obj", "typ", "200000000", nil, nil, nil, nil, nil, nil, "u", "h", "1000", "1", "1"},
+			{"schema_X", "1", "10", "11", "digest_A", "sql1", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, "100", "101", "wait/io/file/x", "obj", "typ", "100000000", nil, nil, nil, nil, nil, nil, "u", "h", "1000", "1", "1"},
+			{"schema_X", "1", "20", "21", "digest_A", "sql1", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, "200", "201", "wait/io/file/y", "obj", "typ", "200000000", nil, nil, nil, nil, nil, nil, "u", "h", "1000", "1", "1"},
 			// (digest_B, schema_X): 0.05ms
-			{"schema_X", "1", "30", "31", "digest_B", "sql2", "70000000", "20000000", "5", "5", "0", "0", "300", "301", "wait/lock/metadata", "obj", "typ", "50000000", nil, nil, nil, nil, nil, nil, "u", "h", "1000", "1", "1"},
+			{"schema_X", "1", "30", "31", "digest_B", "sql2", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, "300", "301", "wait/lock/metadata", "obj", "typ", "50000000", nil, nil, nil, nil, nil, nil, "u", "h", "1000", "1", "1"},
 			// (digest_A, schema_Y): 0.075ms — same digest, different schema
-			{"schema_Y", "1", "40", "41", "digest_A", "sql1", "70000000", "20000000", "5", "5", "0", "0", "400", "401", "wait/synch/mutex", "obj", "typ", "75000000", nil, nil, nil, nil, nil, nil, "u", "h", "1000", "1", "1"},
+			{"schema_Y", "1", "40", "41", "digest_A", "sql1", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, "400", "401", "wait/synch/mutex", "obj", "typ", "75000000", nil, nil, nil, nil, nil, nil, "u", "h", "1000", "1", "1"},
 			// (digest_D, schema_X): wait/io/table/sql/handler molecule with two
 			// nested atoms (same outer event_id, two rows from the JOIN). Pre-fix,
 			// the counter added outer 5ms twice (over-count by N). Post-fix, each
 			// row contributes its own nested timer, matching the log line.
 			// Expected counter contribution: 0.4ms + 0.6ms = 1.0ms total.
-			{"schema_X", "1", "60", "61", "digest_D", "sql4", "70000000", "20000000", "5", "5", "0", "0", "500", "501", "wait/io/table/sql/handler", "books", "TABLE", "5000000000", "510", "511", "wait/io/file/innodb/innodb_data_file", "ibdata1", "FILE", "400000000", "u", "h", "1000", "1", "1"},
-			{"schema_X", "1", "60", "61", "digest_D", "sql4", "70000000", "20000000", "5", "5", "0", "0", "500", "501", "wait/io/table/sql/handler", "books", "TABLE", "5000000000", "520", "521", "wait/io/file/innodb/innodb_data_file", "ibdata1", "FILE", "600000000", "u", "h", "1000", "1", "1"},
+			{"schema_X", "1", "60", "61", "digest_D", "sql4", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, "500", "501", "wait/io/table/sql/handler", "books", "TABLE", "5000000000", "510", "511", "wait/io/file/innodb/innodb_data_file", "ibdata1", "FILE", "400000000", "u", "h", "1000", "1", "1"},
+			{"schema_X", "1", "60", "61", "digest_D", "sql4", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, "500", "501", "wait/io/table/sql/handler", "books", "TABLE", "5000000000", "520", "521", "wait/io/file/innodb/innodb_data_file", "ibdata1", "FILE", "600000000", "u", "h", "1000", "1", "1"},
 			// digest_C: no wait event (nil wait fields) — must not increment any counter
-			{"schema_X", "1", "50", "51", "digest_C", "sql3", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "u", "h", "1000", "1", "1"},
+			{"schema_X", "1", "50", "51", "digest_C", "sql3", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "u", "h", "1000", "1", "1"},
 		}
 
 		mockRows := sqlmock.NewRows([]string{
 			"statements.CURRENT_SCHEMA", "statements.THREAD_ID", "statements.EVENT_ID",
 			"statements.END_EVENT_ID", "statements.DIGEST", "statements.SQL_TEXT", "statements.TIMER_END",
 			"statements.TIMER_WAIT", "statements.ROWS_EXAMINED", "statements.ROWS_SENT",
-			"statements.ROWS_AFFECTED", "statements.ERRORS",
+			"statements.ROWS_AFFECTED", "statements.ERRORS", "statements.MYSQL_ERRNO", "statements.RETURNED_SQLSTATE", "statements.MESSAGE_TEXT",
 			"waits.event_id", "waits.end_event_id", "waits.event_name",
 			"waits.object_name", "waits.object_type", "waits.timer_wait",
 			"nested_waits.event_id", "nested_waits.end_event_id", "nested_waits.event_name",
@@ -3962,9 +4825,11 @@ func TestQuerySamples_WaitEventCounter_MatchesLogLines(t *testing.T) {
 		}
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
-			1e12, 1e12,
+			1e12, 2e12,
 		).RowsWillBeClosed().WillReturnRows(mockRows)
 
 		require.NoError(t, collector.Start(t.Context()))
@@ -4038,15 +4903,17 @@ func TestQuerySamples_WaitEvents_PreClassified(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
-			1e12, 1e12,
+			1e12, 2e12,
 		).RowsWillBeClosed().WillReturnRows(
 			sqlmock.NewRows([]string{
 				"statements.CURRENT_SCHEMA", "statements.THREAD_ID", "statements.EVENT_ID",
 				"statements.END_EVENT_ID", "statements.DIGEST", "statements.SQL_TEXT", "statements.TIMER_END",
 				"statements.TIMER_WAIT", "statements.ROWS_EXAMINED", "statements.ROWS_SENT",
-				"statements.ROWS_AFFECTED", "statements.ERRORS",
+				"statements.ROWS_AFFECTED", "statements.ERRORS", "statements.MYSQL_ERRNO", "statements.RETURNED_SQLSTATE", "statements.MESSAGE_TEXT",
 				"waits.event_id", "waits.end_event_id", "waits.event_name",
 				"waits.object_name", "waits.object_type", "waits.timer_wait",
 				"nested_waits.event_id", "nested_waits.end_event_id", "nested_waits.event_name",
@@ -4056,6 +4923,7 @@ func TestQuerySamples_WaitEvents_PreClassified(t *testing.T) {
 			}).AddRow(
 				"some_schema", "890", "123", "234", "some_digest", "some_sql_text",
 				"70000000", "20000000", "5", "5", "0", "0",
+				nil, nil, nil,
 				"124", "124", "wait/io/file/innodb/innodb_data_file",
 				"wait_object_name", "wait_object_type", "100000000",
 				nil, nil, nil, nil, nil, nil,
@@ -4082,7 +4950,7 @@ func TestQuerySamples_WaitEvents_PreClassified(t *testing.T) {
 
 		lokiEntries := lokiClient.Received()
 		require.Len(t, lokiEntries, 2)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT}, lokiEntries[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.NotContains(t, lokiEntries[1].Line, "wait_event_type=")
 	})
 
@@ -4105,15 +4973,17 @@ func TestQuerySamples_WaitEvents_PreClassified(t *testing.T) {
 		require.NotNil(t, collector)
 
 		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
 		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
 		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
-			1e12, 1e12,
+			1e12, 2e12,
 		).RowsWillBeClosed().WillReturnRows(
 			sqlmock.NewRows([]string{
 				"statements.CURRENT_SCHEMA", "statements.THREAD_ID", "statements.EVENT_ID",
 				"statements.END_EVENT_ID", "statements.DIGEST", "statements.SQL_TEXT", "statements.TIMER_END",
 				"statements.TIMER_WAIT", "statements.ROWS_EXAMINED", "statements.ROWS_SENT",
-				"statements.ROWS_AFFECTED", "statements.ERRORS",
+				"statements.ROWS_AFFECTED", "statements.ERRORS", "statements.MYSQL_ERRNO", "statements.RETURNED_SQLSTATE", "statements.MESSAGE_TEXT",
 				"waits.event_id", "waits.end_event_id", "waits.event_name",
 				"waits.object_name", "waits.object_type", "waits.timer_wait",
 				"nested_waits.event_id", "nested_waits.end_event_id", "nested_waits.event_name",
@@ -4123,6 +4993,7 @@ func TestQuerySamples_WaitEvents_PreClassified(t *testing.T) {
 			}).AddRow(
 				"some_schema", "890", "123", "234", "some_digest", "some_sql_text",
 				"70000000", "20000000", "5", "5", "0", "0",
+				nil, nil, nil,
 				"124", "124", "wait/io/file/innodb/innodb_data_file",
 				"wait_object_name", "wait_object_type", "100000000",
 				nil, nil, nil, nil, nil, nil,
@@ -4149,7 +5020,7 @@ func TestQuerySamples_WaitEvents_PreClassified(t *testing.T) {
 
 		lokiEntries := lokiClient.Received()
 		require.Len(t, lokiEntries, 2)
-		assert.Equal(t, model.LabelSet{"op": OP_WAIT_EVENT_V2}, lokiEntries[1].Labels)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, lokiEntries[1].Labels)
 		assert.Contains(t, lokiEntries[1].Line, `wait_event_type="IO Wait"`)
 		// structured metadata labels should not contain wait_event_type
 		assert.NotContains(t, string(lokiEntries[1].Labels["wait_event_type"]), "IO Wait")

@@ -4,8 +4,11 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,13 +35,39 @@ type metricsResponse struct {
 }
 
 type metadataResponse struct {
-	Status string                        `json:"status"`
-	Data   map[string][]ExpectedMetadata `json:"data"`
+	Status string                      `json:"status"`
+	Data   map[string][]MetricMetadata `json:"data"`
 }
 
-// ExpectedMetadata is both the JSON payload shape from Mimir's metadata
-// endpoint and the input to QueryMetadata. Empty fields are not asserted.
-type ExpectedMetadata struct {
+type instantQueryResponse struct {
+	Status string `json:"status"`
+	Data   struct {
+		Result []struct {
+			Metric    map[string]string `json:"metric"`
+			Value     []any             `json:"value"`
+			Histogram []any             `json:"histogram"`
+		} `json:"result"`
+	} `json:"data"`
+}
+
+type rangeVectorQueryResponse struct {
+	Status string `json:"status"`
+	Data   struct {
+		Result []struct {
+			Metric map[string]string `json:"metric"`
+			Values [][]any           `json:"values"`
+		} `json:"result"`
+	} `json:"data"`
+}
+
+type seriesResponse struct {
+	Status string              `json:"status"`
+	Data   []map[string]string `json:"data"`
+}
+
+// MetricMetadata is one metadata entry from Mimir's metadata endpoint. As the
+// input to AssertMetadata, empty fields are not asserted.
+type MetricMetadata struct {
 	Type string `json:"type"`
 	Help string `json:"help"`
 	Unit string `json:"unit"`
@@ -69,12 +98,12 @@ func (m *Mimir) Install(ctx *harness.TestContext) error {
 		return fmt.Errorf("mimir namespace is required")
 	}
 
+	m.installed = true
 	if err := util.Step("apply mimir manifest", func() error {
 		return harness.ApplyManifest(m.namespace, mimirManifest)
 	}); err != nil {
 		return err
 	}
-	m.installed = true
 
 	if err := util.Step("wait for mimir pod ready", func() error {
 		return harness.WaitForReady(m.namespace, mimirSelector)
@@ -101,17 +130,39 @@ func (m *Mimir) Cleanup() {
 	_ = harness.DeleteManifest(m.namespace, mimirManifest)
 }
 
-// QueryMetrics polls Mimir for series labelled with alloy_test_name=testName
-// and asserts every expected metric name is present.
-func (m *Mimir) QueryMetrics(t *testing.T, testName string, expectedMetrics []string) {
+// labelMatchers returns the PromQL matchers selecting testName's series that
+// also carry every label in matchLabels, in sorted order. Values are quoted so
+// a quote or backslash in them cannot break the query.
+func labelMatchers(testName string, matchLabels map[string]string) string {
+	matchers := testNameLabel + "=" + strconv.Quote(testName)
+	for _, name := range slices.Sorted(maps.Keys(matchLabels)) {
+		matchers += "," + name + "=" + strconv.Quote(matchLabels[name])
+	}
+	return matchers
+}
+
+// AssertMetricNames polls Mimir for series labelled with
+// alloy_test_name=testName and asserts every expected metric name is present.
+func (m *Mimir) AssertMetricNames(t *testing.T, testName string, expectedMetrics []string) {
+	t.Helper()
+	m.AssertMetricNamesWithLabels(t, testName, expectedMetrics, nil)
+}
+
+// AssertMetricNamesWithLabels behaves like AssertMetricNames, but additionally
+// requires the matched series to carry every label in matchLabels. Use it to
+// assert that a label was applied to the target, not just that the metric
+// arrived.
+func (m *Mimir) AssertMetricNamesWithLabels(t *testing.T, testName string, expectedMetrics []string, matchLabels map[string]string) {
 	t.Helper()
 	mimirURL := m.endpoint("/prometheus/api/v1/")
+
+	selector := labelMatchers(testName, matchLabels)
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		queryURL, err := url.Parse(mimirURL + "series")
 		require.NoError(c, err)
 		values := queryURL.Query()
-		values.Add("match[]", "{"+testNameLabel+"=\""+testName+"\"}")
+		values.Add("match[]", "{"+selector+"}")
 		queryURL.RawQuery = values.Encode()
 		resp := curl(c, queryURL.String(), nil)
 
@@ -132,13 +183,239 @@ func (m *Mimir) QueryMetrics(t *testing.T, testName string, expectedMetrics []st
 			}
 		}
 
-		require.Emptyf(c, missingMetrics, "missing expected metrics for %s=%s: %v found=%v", testNameLabel, testName, missingMetrics, actualMetrics)
+		require.Emptyf(c, missingMetrics, "missing expected metrics for {%s}: %v found=%v", selector, missingMetrics, actualMetrics)
 	}, timeout, retryInterval)
 }
 
-// QueryMetadata asserts each expected metric appears in Mimir's
-// /api/v1/metadata with the requested Type/Help/Unit.
-func (m *Mimir) QueryMetadata(t *testing.T, expected map[string]ExpectedMetadata) {
+// Sample is one float sample returned by an instant query.
+type Sample struct {
+	Labels map[string]string
+	Value  float64
+}
+
+// AssertSamples polls an instant query for each metric (scoped to testName)
+// and asserts it returns float samples. It then calls assertSamples with every
+// sample of the metric so callers decide what to check. Assertions are
+// retried, so use the supplied CollectT rather than t.
+func (m *Mimir) AssertSamples(t *testing.T, testName string, metrics []string, assertSamples func(c *assert.CollectT, metric string, samples []Sample)) {
+	t.Helper()
+	base := m.endpoint("/prometheus/api/v1/query")
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		for _, metric := range metrics {
+			queryURL, err := url.Parse(base)
+			require.NoError(c, err)
+			values := queryURL.Query()
+			values.Set("query", metric+"{"+labelMatchers(testName, nil)+"}")
+			queryURL.RawQuery = values.Encode()
+			resp := curl(c, queryURL.String(), nil)
+
+			var parsed instantQueryResponse
+			require.NoError(c, json.Unmarshal([]byte(resp), &parsed), "failed to parse query response: %s", resp)
+			require.Equal(c, "success", parsed.Status, "mimir query failed: %s", resp)
+			require.NotEmptyf(c, parsed.Data.Result, "%s: no samples for %s=%s", metric, testNameLabel, testName)
+
+			samples := make([]Sample, 0, len(parsed.Data.Result))
+			for _, result := range parsed.Data.Result {
+				require.Lenf(c, result.Value, 2, "%s: expected a float sample, got %v", metric, result.Value)
+				text, ok := result.Value[1].(string)
+				require.Truef(c, ok, "%s: unexpected sample value %v", metric, result.Value[1])
+				value, convErr := strconv.ParseFloat(text, 64)
+				require.NoErrorf(c, convErr, "%s: %v", metric, convErr)
+				samples = append(samples, Sample{Labels: result.Metric, Value: value})
+			}
+			assertSamples(c, metric, samples)
+		}
+	}, timeout, retryInterval)
+}
+
+// AssertSamplesPositive asserts each metric (scoped to testName) has at least
+// one sample greater than zero. It checks a metric is not just present but
+// reports real data.
+func (m *Mimir) AssertSamplesPositive(t *testing.T, testName string, metrics []string) {
+	t.Helper()
+	m.AssertSamples(t, testName, metrics, func(c *assert.CollectT, metric string, samples []Sample) {
+		assert.Truef(c, slices.ContainsFunc(samples, func(s Sample) bool { return s.Value > 0 }), "%s: expected a positive sample, got %v", metric, samples)
+	})
+}
+
+// AssertSampleTimestamps polls an instant query for the raw samples of metric
+// (scoped to testName and matchLabels) over window, for example "1m". It calls
+// assertSeries with the sample timestamps, in seconds, of each returned series.
+// Assertions are retried, so use the supplied CollectT rather than t.
+func (m *Mimir) AssertSampleTimestamps(t *testing.T, testName, metric, window string, matchLabels map[string]string, assertSeries func(c *assert.CollectT, labels map[string]string, timestamps []float64)) {
+	t.Helper()
+	base := m.endpoint("/prometheus/api/v1/query")
+
+	selector := labelMatchers(testName, matchLabels)
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		queryURL, err := url.Parse(base)
+		require.NoError(c, err)
+		values := queryURL.Query()
+		values.Set("query", metric+"{"+selector+"}["+window+"]")
+		queryURL.RawQuery = values.Encode()
+		resp := curl(c, queryURL.String(), nil)
+
+		var parsed rangeVectorQueryResponse
+		require.NoError(c, json.Unmarshal([]byte(resp), &parsed), "failed to parse query response: %s", resp)
+		require.Equal(c, "success", parsed.Status, "mimir query failed: %s", resp)
+		require.NotEmptyf(c, parsed.Data.Result, "%s: no samples for {%s}", metric, selector)
+
+		for _, result := range parsed.Data.Result {
+			timestamps := make([]float64, 0, len(result.Values))
+			for _, sample := range result.Values {
+				require.Lenf(c, sample, 2, "%s: unexpected sample shape %v", metric, sample)
+				ts, ok := sample[0].(float64)
+				require.Truef(c, ok, "%s: unexpected timestamp %v", metric, sample[0])
+				timestamps = append(timestamps, ts)
+			}
+			assertSeries(c, result.Metric, timestamps)
+		}
+	}, timeout, retryInterval)
+}
+
+// HistogramSample is one native histogram sample returned by an instant query.
+type HistogramSample struct {
+	Labels  map[string]string
+	Count   float64
+	Sum     float64
+	Buckets []HistogramBucket
+}
+
+// Name returns the sample's metric name.
+func (h HistogramSample) Name() string { return h.Labels["__name__"] }
+
+// HistogramBucket is one bucket of a native histogram. BoundaryRule follows
+// Prometheus' encoding: 0 open both ends, 1 closed left, 2 closed right,
+// 3 closed both ends.
+type HistogramBucket struct {
+	BoundaryRule int
+	Lower        float64
+	Upper        float64
+	Count        float64
+}
+
+// AssertHistograms polls an instant query for each metric (scoped to testName)
+// and asserts it arrives as a native histogram rather than a float sample. It
+// then calls assertSample for every returned sample so callers decide what to
+// check. Assertions are retried, so use the supplied CollectT rather than t.
+func (m *Mimir) AssertHistograms(t *testing.T, testName string, metrics []string, assertSample func(c *assert.CollectT, sample HistogramSample)) {
+	t.Helper()
+	base := m.endpoint("/prometheus/api/v1/query")
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		for _, metric := range metrics {
+			queryURL, err := url.Parse(base)
+			require.NoError(c, err)
+			values := queryURL.Query()
+			values.Set("query", metric+"{"+labelMatchers(testName, nil)+"}")
+			queryURL.RawQuery = values.Encode()
+			resp := curl(c, queryURL.String(), nil)
+
+			var parsed instantQueryResponse
+			require.NoError(c, json.Unmarshal([]byte(resp), &parsed), "failed to parse query response: %s", resp)
+			require.Equal(c, "success", parsed.Status, "mimir query failed: %s", resp)
+			require.NotEmptyf(c, parsed.Data.Result, "%s: no samples for %s=%s", metric, testNameLabel, testName)
+
+			for _, result := range parsed.Data.Result {
+				require.Emptyf(c, result.Value, "%s: expected a native histogram, got a float sample", metric)
+				sample, convErr := toHistogramSample(result.Metric, result.Histogram)
+				require.NoErrorf(c, convErr, "%s: %v", metric, convErr)
+				assertSample(c, sample)
+			}
+		}
+	}, timeout, retryInterval)
+}
+
+func toHistogramSample(labels map[string]string, raw []any) (HistogramSample, error) {
+	if len(raw) != 2 {
+		return HistogramSample{}, fmt.Errorf("expected a native histogram sample, got %d fields", len(raw))
+	}
+	data, ok := raw[1].(map[string]any)
+	if !ok {
+		return HistogramSample{}, fmt.Errorf("unexpected histogram shape %T", raw[1])
+	}
+
+	sample := HistogramSample{Labels: labels}
+	var err error
+	if sample.Count, err = numericField(data, "count"); err != nil {
+		return HistogramSample{}, err
+	}
+	if sample.Sum, err = numericField(data, "sum"); err != nil {
+		return HistogramSample{}, err
+	}
+
+	buckets, _ := data["buckets"].([]any)
+	for i, rawBucket := range buckets {
+		fields, isSlice := rawBucket.([]any)
+		if !isSlice || len(fields) != 4 {
+			return HistogramSample{}, fmt.Errorf("bucket %d: expected 4 fields, got %v", i, rawBucket)
+		}
+		bucket := HistogramBucket{}
+		for j, target := range []*float64{nil, &bucket.Lower, &bucket.Upper, &bucket.Count} {
+			if j == 0 {
+				rule, isNumber := fields[0].(float64)
+				if !isNumber {
+					return HistogramSample{}, fmt.Errorf("bucket %d: boundary rule is %T", i, fields[0])
+				}
+				bucket.BoundaryRule = int(rule)
+				continue
+			}
+			text, isString := fields[j].(string)
+			if !isString {
+				return HistogramSample{}, fmt.Errorf("bucket %d field %d: expected a string, got %T", i, j, fields[j])
+			}
+			if *target, err = strconv.ParseFloat(text, 64); err != nil {
+				return HistogramSample{}, fmt.Errorf("bucket %d field %d: %w", i, j, err)
+			}
+		}
+		sample.Buckets = append(sample.Buckets, bucket)
+	}
+
+	return sample, nil
+}
+
+func numericField(data map[string]any, field string) (float64, error) {
+	text, ok := data[field].(string)
+	if !ok {
+		return 0, fmt.Errorf("missing histogram %s", field)
+	}
+	return strconv.ParseFloat(text, 64)
+}
+
+// AssertMetricWithLabels asserts that metricName has at least one series
+// for testName carrying every given label with a non-empty value. Passing
+// multiple labels requires them on the same series. Naming the metric confirms
+// the labels are attached to a real cAdvisor metric, not just any series.
+func (m *Mimir) AssertMetricWithLabels(t *testing.T, testName, metricName string, labelNames ...string) {
+	t.Helper()
+
+	matchers := labelMatchers(testName, nil)
+	for _, labelName := range labelNames {
+		matchers += "," + labelName + "=~\".+\""
+	}
+	selector := metricName + "{" + matchers + "}"
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		queryURL, err := url.Parse(m.endpoint("/prometheus/api/v1/series"))
+		require.NoError(c, err)
+		values := queryURL.Query()
+		values.Add("match[]", selector)
+		queryURL.RawQuery = values.Encode()
+		resp := curl(c, queryURL.String(), nil)
+
+		var parsed seriesResponse
+		require.NoError(c, json.Unmarshal([]byte(resp), &parsed), "failed to parse series response: %s", resp)
+		require.Equal(c, "success", parsed.Status, "mimir series query failed: %s", resp)
+		require.NotEmptyf(c, parsed.Data, "no %s series carrying labels %v for %s=%s", metricName, labelNames, testNameLabel, testName)
+	}, timeout, retryInterval)
+}
+
+// AssertMetadataFunc polls Mimir's /api/v1/metadata and calls assertMetadata
+// with the entries of every metric. Assertions are retried, so use the supplied
+// CollectT rather than t.
+func (m *Mimir) AssertMetadataFunc(t *testing.T, assertMetadata func(c *assert.CollectT, metadata map[string][]MetricMetadata)) {
 	t.Helper()
 	endpoint := m.endpoint("/prometheus/api/v1/metadata")
 
@@ -150,12 +427,25 @@ func (m *Mimir) QueryMetadata(t *testing.T, expected map[string]ExpectedMetadata
 		require.NoError(c, err, "failed to parse mimir metadata response: %s", resp)
 		require.Equal(c, "success", parsed.Status, "mimir metadata query failed: %s", resp)
 
+		assertMetadata(c, parsed.Data)
+	}, timeout, retryInterval)
+}
+
+// AssertMetadata asserts each expected metric has exactly one metadata entry
+// with the requested Type, Help and Unit.
+func (m *Mimir) AssertMetadata(t *testing.T, expected map[string]MetricMetadata) {
+	t.Helper()
+	m.AssertMetadataFunc(t, func(c *assert.CollectT, metadata map[string][]MetricMetadata) {
 		var missing []string
 		var mismatched []string
 		for name, want := range expected {
-			entries, ok := parsed.Data[name]
+			entries, ok := metadata[name]
 			if !ok || len(entries) == 0 {
 				missing = append(missing, name)
+				continue
+			}
+			if len(entries) != 1 {
+				mismatched = append(mismatched, fmt.Sprintf("%s: want exactly 1 metadata entry, got %d", name, len(entries)))
 				continue
 			}
 			got := entries[0]
@@ -172,7 +462,7 @@ func (m *Mimir) QueryMetadata(t *testing.T, expected map[string]ExpectedMetadata
 
 		require.Emptyf(c, missing, "missing metadata for metrics: %v", missing)
 		require.Emptyf(c, mismatched, "metadata mismatches: %v", mismatched)
-	}, timeout, retryInterval)
+	})
 }
 
 func (m *Mimir) CheckAlertsConfig(t *testing.T, expectedFile string) {

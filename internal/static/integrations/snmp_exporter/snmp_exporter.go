@@ -8,6 +8,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -22,7 +24,7 @@ import (
 // DefaultConfig holds the default settings for the snmp_exporter integration.
 var DefaultConfig = Config{
 	WalkParams:              make(map[string]snmp_config.WalkParams),
-	SnmpConfigFile:          "",
+	SnmpConfigFiles:         []string{},
 	SnmpConfigMergeStrategy: "replace",
 	SnmpConcurrency:         1,
 	SnmpTargets:             make([]SNMPTarget, 0),
@@ -43,7 +45,7 @@ type SNMPTarget struct {
 // Config configures the SNMP integration.
 type Config struct {
 	WalkParams              map[string]snmp_config.WalkParams `yaml:"walk_params,omitempty"`
-	SnmpConfigFile          string                            `yaml:"config_file,omitempty"`
+	SnmpConfigFiles         []string                          `yaml:"config_files,omitempty"`
 	SnmpConfigMergeStrategy string                            `yaml:"config_merge_strategy,omitempty"`
 	SnmpConcurrency         int                               `yaml:"concurrency,omitempty"`
 	SnmpTargets             []SNMPTarget                      `yaml:"snmp_targets"`
@@ -78,7 +80,7 @@ func init() {
 
 // New creates a new snmp_exporter integration
 func New(log *slog.Logger, c *Config) (integrations.Integration, error) {
-	snmpCfg, err := LoadSNMPConfig(c.SnmpConfigFile, &c.SnmpConfig, c.SnmpConfigMergeStrategy)
+	snmpCfg, err := LoadSNMPConfig(c.SnmpConfigFiles, &c.SnmpConfig, c.SnmpConfigMergeStrategy)
 	if err != nil {
 		return nil, err
 	}
@@ -104,14 +106,16 @@ func New(log *slog.Logger, c *Config) (integrations.Integration, error) {
 
 // LoadSNMPConfig loads the SNMP configuration from the given file. If the file is empty, it will
 // load the embedded configuration.
-func LoadSNMPConfig(snmpConfigFile string, customSnmpCfg *snmp_config.Config, strategy string) (*snmp_config.Config, error) {
+func LoadSNMPConfig(snmpConfigFiles []string, customSnmpCfg *snmp_config.Config, strategy string) (*snmp_config.Config, error) {
 	var err error
-	if snmpConfigFile != "" {
-		customSnmpCfg, err = snmp_config.LoadFile([]string{snmpConfigFile}, false)
+	if len(snmpConfigFiles) > 0 {
+		customSnmpCfg, err = snmp_config.LoadFile(snmpConfigFiles, false)
 		if err != nil {
-			return nil, fmt.Errorf("failed to load snmp config from file %v: %w", snmpConfigFile, err)
+			return nil, fmt.Errorf("failed to load snmp config from files %v: %w",
+				strings.Join(snmpConfigFiles, ", "), err)
 		}
 	}
+
 	switch strategy {
 	case "replace":
 		if len(customSnmpCfg.Modules) == 0 && len(customSnmpCfg.Auths) == 0 { // If the user didn't specify a config, load the embedded config.
@@ -145,9 +149,13 @@ func NewSNMPMetrics(reg prometheus.Registerer) collector.Metrics {
 	return collector.Metrics{
 		SNMPCollectionDuration: promauto.With(reg).NewHistogramVec(
 			prometheus.HistogramOpts{
-				Namespace: namespace,
-				Name:      "collection_duration_seconds",
-				Help:      "Duration of collections by the SNMP exporter",
+				Namespace:                       namespace,
+				Name:                            "collection_duration_seconds",
+				Help:                            "Duration of collections by the SNMP exporter",
+				Buckets:                         prometheus.DefBuckets,
+				NativeHistogramBucketFactor:     1.1,
+				NativeHistogramMaxBucketNumber:  100,
+				NativeHistogramMinResetDuration: 1 * time.Hour,
 			},
 			[]string{"module"},
 		),
@@ -160,10 +168,13 @@ func NewSNMPMetrics(reg prometheus.Registerer) collector.Metrics {
 		),
 		SNMPDuration: promauto.With(reg).NewHistogram(
 			prometheus.HistogramOpts{
-				Namespace: namespace,
-				Name:      "packet_duration_seconds",
-				Help:      "A histogram of latencies for SNMP packets.",
-				Buckets:   buckets,
+				Namespace:                       namespace,
+				Name:                            "packet_duration_seconds",
+				Help:                            "A histogram of latencies for SNMP packets.",
+				Buckets:                         buckets,
+				NativeHistogramBucketFactor:     1.1,
+				NativeHistogramMaxBucketNumber:  100,
+				NativeHistogramMinResetDuration: 1 * time.Hour,
 			},
 		),
 		SNMPPackets: promauto.With(reg).NewCounter(

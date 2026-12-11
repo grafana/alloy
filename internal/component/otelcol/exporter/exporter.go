@@ -135,7 +135,7 @@ func New(opts component.Options, f otelexporter.Factory, args Arguments, support
 		factory:  f,
 		consumer: consumer,
 
-		sched:     scheduler.NewWithPauseCallbacks(opts.SLogger, consumer.Pause, consumer.Resume),
+		sched:     scheduler.NewWithPauseCallbacks(opts.Logger, consumer.Pause, consumer.Resume),
 		collector: collector,
 
 		supportedSignals: supportedSignals,
@@ -157,6 +157,9 @@ func (e *Exporter) Run(ctx context.Context) error {
 // the underlying OpenTelemetry Collector exporter.
 func (e *Exporter) Update(args component.Arguments) error {
 	eargs := args.(Arguments)
+	if dl, ok := eargs.(otelcol.DeprecationLogger); ok {
+		dl.LogDeprecations(e.opts.Logger)
+	}
 
 	host := scheduler.NewHost(
 		scheduler.WithHostExtensions(eargs.Extensions()),
@@ -182,7 +185,7 @@ func (e *Exporter) Update(args component.Arguments) error {
 	settings := otelexporter.Settings{
 		ID: otelcomponent.NewIDWithName(e.factory.Type(), e.opts.ID),
 		TelemetrySettings: otelcomponent.TelemetrySettings{
-			Logger:         slogadapter.NewZap(e.opts.SLogger),
+			Logger:         slogadapter.NewZap(e.opts.Logger),
 			TracerProvider: e.opts.Tracer,
 			MeterProvider:  mp,
 		},

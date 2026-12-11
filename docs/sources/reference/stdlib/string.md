@@ -116,7 +116,7 @@ string.replace(string, substring, replacement)
 `string.split` produces a list by dividing a string at all occurrences of a separator.
 
 ```alloy
-split(list, separator)
+string.split(string, separator)
 ```
 
 ### Examples
@@ -208,5 +208,5 @@ If the string doesn't start with the prefix, the string is returned unchanged.
 "hello"
 ```
 
-[`secret`]: ../../../get-started/configuration-syntax/expressions/types_and_values/#secrets
+[`secret`]: ../../../get-started/expressions/types_and_values/#secrets
 [`convert.nonsensitive`]: ../convert/#nonsensitive

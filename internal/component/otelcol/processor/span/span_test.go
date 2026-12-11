@@ -205,7 +205,7 @@ func testRunProcessor(t *testing.T, processorConfig string, testSignal processor
 }
 
 func testRunProcessorWithContext(ctx context.Context, t *testing.T, processorConfig string, testSignal processortest.Signal) {
-	l := util.TestAlloyLogger(t)
+	l := util.TestLogger(t)
 
 	ctrl, err := componenttest.NewControllerFromID(l, "otelcol.processor.span")
 	require.NoError(t, err)
@@ -222,7 +222,7 @@ func testRunProcessorWithContext(ctx context.Context, t *testing.T, processorCon
 		Args:       args,
 		TestSignal: testSignal,
 		Ctrl:       ctrl,
-		L:          l.Slog(),
+		L:          l,
 	}
 	processortest.TestRunProcessor(prc)
 }
@@ -752,4 +752,15 @@ func Test_StatusOk(t *testing.T) {
 	}`
 
 	testRunProcessor(t, cfg, processortest.NewTraceSignal(inputTrace, expectedOutputTrace))
+}
+
+func TestDefaultArguments(t *testing.T) {
+	var args span.Arguments
+	args.SetToDefault()
+
+	cfg, err := args.Convert()
+	require.NoError(t, err)
+	// Canary for the upstream defaults, which are empty today. If this fails, a contrib
+	// bump added one: document it, then update these values.
+	require.Equal(t, &spanprocessor.Config{}, cfg)
 }

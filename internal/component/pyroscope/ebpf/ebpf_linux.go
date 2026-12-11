@@ -7,23 +7,21 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/grafana/alloy/internal/component/pyroscope/ebpf/symb/irsymcache"
 	"github.com/grafana/pyroscope/lidia"
 	"github.com/oklog/run"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 
+	"go.opentelemetry.io/ebpf-profiler/interpreter/interpreterconfig"
 	"go.opentelemetry.io/ebpf-profiler/interpreter/python"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	ebpfmetrics "go.opentelemetry.io/ebpf-profiler/metrics"
-	"go.opentelemetry.io/ebpf-profiler/process"
 	"go.opentelemetry.io/ebpf-profiler/pyroscope/dynamicprofiling"
 	"go.opentelemetry.io/ebpf-profiler/pyroscope/internalshim/controller"
 
@@ -36,8 +34,6 @@ import (
 	alloydiscovery "github.com/grafana/alloy/internal/component/pyroscope/ebpf/discovery"
 	"github.com/grafana/alloy/internal/component/pyroscope/ebpf/reporter"
 	rargs "github.com/grafana/alloy/internal/component/pyroscope/ebpf/reporter/args"
-	"github.com/grafana/alloy/internal/component/pyroscope/ebpf/symb/irsymcache"
-	"github.com/grafana/alloy/internal/component/pyroscope/write/debuginfo"
 	"github.com/grafana/alloy/internal/featuregate"
 )
 
@@ -50,7 +46,7 @@ func init() {
 		Build: func(opts component.Options, args component.Arguments) (component.Component, error) {
 			arguments := args.(Arguments)
 
-			return New(opts.SLogger, opts.Registerer, opts.ID, arguments)
+			return New(opts.Logger, opts.Registerer, opts.ID, arguments)
 		},
 	})
 	python.NoContinueWithNextUnwinder.Store(true)
@@ -94,20 +90,17 @@ func New(logger *slog.Logger, reg prometheus.Registerer, id string, args Argumen
 
 	appendable := pyroscope.NewFanout(args.ForwardTo, id, reg)
 
-	var nfs *irsymcache.Resolver
-	if args.DebugInfoArguments.OnTargetSymbolizationEnabled {
-		nfs, err = irsymcache.NewFSCache(logger, irsymcache.TableTableFactory{
-			Options: []lidia.Option{
-				lidia.WithFiles(),
-				lidia.WithLines(),
-			},
-		}, irsymcache.Options{
-			SizeEntries: uint32(args.SymbCacheSizeEntries),
-			Path:        args.SymbCachePath,
-		})
-		if err != nil {
-			return nil, err
-		}
+	nfs, err := irsymcache.NewFSCache(logger, irsymcache.TableTableFactory{
+		Options: []lidia.Option{
+			lidia.WithFiles(),
+			lidia.WithLines(),
+		},
+	}, irsymcache.Options{
+		SizeEntries: uint32(args.SymbCacheSizeEntries),
+		Path:        args.SymbCachePath,
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	if dynamicProfilingPolicy {
@@ -130,10 +123,6 @@ func New(logger *slog.Logger, reg prometheus.Registerer, id string, args Argumen
 		symbols:                nfs,
 	}
 
-	var symbols irsymcache.NativeSymbolResolver
-	if nfs != nil {
-		symbols = nfs
-	}
 	r := reporter.NewPPROF(logger, &reporter.Config{
 		ReportInterval:            cfg.ReporterInterval,
 		SamplesPerSecond:          int64(cfg.SamplesPerSecond),
@@ -143,7 +132,7 @@ func New(logger *slog.Logger, reg prometheus.Registerer, id string, args Argumen
 		CommMode:                  rargs.CommMode(args.Comm),
 		KernelFrames:              args.KernelFrames,
 	}, discovery,
-		symbols,
+		nfs,
 		func(ctx context.Context, ps []reporter.PPROF) {
 			res.sendProfiles(ctx, ps)
 		})
@@ -210,6 +199,19 @@ func (c *Component) Run(ctx context.Context) error {
 			}
 		}
 	}()
+
+	if c.args.LoadProbe {
+		c.logger.Warn("load_probe is no longer supported by the profiler and is ignored")
+	}
+	probes, err := c.args.probes(ctx)
+	if err != nil {
+		return err
+	}
+	if err := enableProbes(ctx, ctlr, probes, c.logger); err != nil {
+		return err
+	}
+	// Keep the probes referenced until Run returns, else the GC closes their BPF links.
+	defer unloadProbes(probes, c.logger)
 
 	var g run.Group
 
@@ -313,71 +315,38 @@ func (c *Component) ReportExecutable(md *reporter2.ExecutableMetadata) {
 	if c.symbols != nil {
 		c.symbols.ReportExecutable(md)
 	}
-	if c.args.DebugInfoArguments.UploadEnabled {
-		c.reportExecutableForDebugInfoUpload(md)
-	}
-}
-
-func (c *Component) reportExecutableForDebugInfoUpload(args *reporter2.ExecutableMetadata) {
-	extractAsFile := func(pid libpf.PID, file string) string {
-		return path.Join("/proc", strconv.Itoa(int(pid)), "root", file)
-	}
-	mf := args.MappingFile.Value()
-	open := func() (process.ReadAtCloser, error) {
-		fallback := func() (process.ReadAtCloser, error) {
-			return args.Process.OpenMappingFile(args.Mapping)
-		}
-		if args.DebuglinkFileName == "" {
-			return fallback()
-		}
-		file := extractAsFile(args.Process.PID(), args.DebuglinkFileName)
-		if f, err := os.Open(file); err != nil {
-			return fallback()
-		} else {
-			return f, nil
-		}
-	}
-	c.appendable.Upload(debuginfo.UploadJob{
-		FrameMappingFileData: mf,
-		Open:                 open,
-		InitArguments:        c.args.DebugInfoArguments,
-	})
 }
 
 // NewDefaultArguments create the default settings for a scrape job.
 func NewDefaultArguments() Arguments {
 	return Arguments{
-		CollectInterval: 15 * time.Second,
-		SampleRate:      19,
-		Demangle:        "none",
-		PythonEnabled:   true,
-		PerlEnabled:     true,
-		PHPEnabled:      true,
-		HotspotEnabled:  true,
-		RubyEnabled:     true,
-		V8Enabled:       true,
-		DotNetEnabled:   true,
-		OffCPUThreshold: 0,
-		GoEnabled:       true,
-		LoadProbe:       false,
-		UProbeLinks:     []string{},
-		VerboseMode:     false,
-		LazyMode:        false,
+		CollectInterval:          15 * time.Second,
+		SampleRate:               19,
+		Demangle:                 "none",
+		PythonEnabled:            true,
+		PerlEnabled:              true,
+		PHPEnabled:               true,
+		HotspotEnabled:           true,
+		RubyEnabled:              true,
+		V8Enabled:                true,
+		DotNetEnabled:            true,
+		OffCPUThreshold:          0,
+		BPFFSRoot:                "/sys/fs/bpf/",
+		OBIProcessContextEnabled: true,
+		GoEnabled:                true,
+		LoadProbe:                false,
+		ProbeLinks:               []string{},
+		VerboseMode:              false,
+		LazyMode:                 false,
+		NoKernelVersionCheck:     false,
 
 		Comm:         string(rargs.CommModeNone),
 		KernelFrames: true,
 
-		// undocumented
+		// Keep internal tuning defaults here; these options are intentionally undocumented.
 		PyroscopeDynamicProfilingPolicy: true,
 		SymbCachePath:                   "/tmp/symb-cache",
 		SymbCacheSizeEntries:            2048,
-		DebugInfoArguments: debuginfo.Arguments{
-			UploadEnabled:                false,
-			OnTargetSymbolizationEnabled: true,
-			CacheSize:                    262144,
-			QueueSize:                    256,
-			WorkerNum:                    16,
-		},
 	}
 }
 
@@ -400,41 +369,33 @@ func (args *Arguments) Convert() (*controller.Config, error) {
 	cfg.SendErrorFrames = true
 	cfg.ReporterInterval = args.CollectInterval
 	cfg.SamplesPerSecond = args.SampleRate
-	cfg.Tracers = args.tracers()
-	cfg.OffCPUThreshold = args.OffCPUThreshold
-	cfg.LoadProbe = args.LoadProbe
-	cfg.ProbeLinks = args.UProbeLinks
+	interpreters := interpreterconfig.AllInterpreters()
+	interpreters.Python.Disabled = !args.PythonEnabled
+	interpreters.Perl.Disabled = !args.PerlEnabled
+	interpreters.PHP.Disabled = !args.PHPEnabled
+	interpreters.Hotspot.Disabled = !args.HotspotEnabled
+	interpreters.Ruby.Disabled = !args.RubyEnabled
+	interpreters.V8.Disabled = !args.V8Enabled
+	interpreters.Dotnet.Disabled = !args.DotNetEnabled
+	interpreters.Go.Disabled = !args.GoEnabled
+	cfg.Interpreters = interpreters
+	cfg.BPFFSRoot = args.BPFFSRoot
+	cfg.OBIProcessCtx = args.OBIProcessContextEnabled
 	cfg.VerboseMode = args.VerboseMode
+	cfg.NoKernelVersionCheck = args.NoKernelVersionCheck
 	return cfg, nil
 }
 
-func (args *Arguments) tracers() string {
-	var tracers []string
-	if args.PythonEnabled {
-		tracers = append(tracers, "python")
+func (args *Arguments) probeLinks() []string {
+	if len(args.ProbeLinks) > 0 {
+		return args.ProbeLinks
 	}
-	if args.PerlEnabled {
-		tracers = append(tracers, "perl")
+
+	probeLinks := make([]string, len(args.DeprecatedArguments.UProbeLinks))
+	for i, link := range args.DeprecatedArguments.UProbeLinks {
+		probeLinks[i] = "uprobe:" + link
 	}
-	if args.PHPEnabled {
-		tracers = append(tracers, "php")
-	}
-	if args.HotspotEnabled {
-		tracers = append(tracers, "hotspot")
-	}
-	if args.V8Enabled {
-		tracers = append(tracers, "v8")
-	}
-	if args.RubyEnabled {
-		tracers = append(tracers, "ruby")
-	}
-	if args.DotNetEnabled {
-		tracers = append(tracers, "dotnet")
-	}
-	if args.GoEnabled {
-		tracers = append(tracers, "go")
-	}
-	return strings.Join(tracers, ",")
+	return probeLinks
 }
 
 func (args *Arguments) targetsOptions(dynamicProfilingPolicy bool) alloydiscovery.TargetsOptions {

@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
 	"go.opentelemetry.io/collector/exporter/otlpexporter"
 	"go.opentelemetry.io/collector/pipeline"
+	"k8s.io/utils/ptr"
 
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/otelcol"
@@ -44,20 +45,22 @@ func init() {
 				myArgs := args.(Arguments)
 				var typeSignal exporter.TypeSignal
 				switch myArgs.RoutingKey {
-				case "traceID":
+				case routingKeyTraceID:
 					typeSignal = exporter.TypeLogs | exporter.TypeTraces
-				case "service":
+				case routingKeyRandomness:
+					typeSignal = exporter.TypeTraces
+				case routingKeyService, routingKeyAttributes:
 					if opts.MinStability.Permits(featuregate.StabilityExperimental) {
 						typeSignal = exporter.TypeLogs | exporter.TypeTraces | exporter.TypeMetrics
 					} else {
-						opts.SLogger.Warn("disabling metrics exporter as stability level does not allow it")
+						opts.Logger.Warn("disabling metrics exporter as stability level does not allow it")
 						typeSignal = exporter.TypeLogs | exporter.TypeTraces
 					}
-				case "resource", "metric", "streamID":
+				case routingKeyResource, routingKeyMetric, routingKeyStreamID:
 					if opts.MinStability.Permits(featuregate.StabilityExperimental) {
 						typeSignal = exporter.TypeMetrics
 					} else {
-						opts.SLogger.Warn("disabling metrics exporter as stability level does not allow it")
+						opts.Logger.Warn("disabling metrics exporter as stability level does not allow it")
 					}
 				}
 				return typeSignal
@@ -67,11 +70,25 @@ func init() {
 	})
 }
 
+// Supported values for the routing_key argument.
+const (
+	routingKeyTraceID    = "traceID"
+	routingKeyRandomness = "randomness"
+	routingKeyService    = "service"
+	routingKeyResource   = "resource"
+	routingKeyMetric     = "metric"
+	routingKeyStreamID   = "streamID"
+	routingKeyAttributes = "attributes"
+)
+
 // Arguments configures the otelcol.exporter.loadbalancing component.
 type Arguments struct {
 	Protocol   Protocol         `alloy:"protocol,block"`
 	Resolver   ResolverSettings `alloy:"resolver,block"`
 	RoutingKey string           `alloy:"routing_key,attr,optional"`
+	// RoutingAttributes are the attributes that form the routing key when
+	// RoutingKey is "attributes".
+	RoutingAttributes []string `alloy:"routing_attributes,attr,optional"`
 
 	Timeout time.Duration          `alloy:"timeout,attr,optional"`
 	Retry   otelcol.RetryArguments `alloy:"retry_on_failure,block,optional"`
@@ -90,7 +107,7 @@ var (
 // SetToDefault implements syntax.Defaulter.
 func (args *Arguments) SetToDefault() {
 	*args = Arguments{
-		RoutingKey: "traceID",
+		RoutingKey: routingKeyTraceID,
 	}
 	args.DebugMetrics.SetToDefault()
 	args.Protocol.OTLP.SetToDefault()
@@ -105,10 +122,18 @@ func (args *Arguments) Validate() error {
 	// Allow routing keys for all signal types. Metrics exporter will be disabled
 	// if stability level is above experimental
 	switch args.RoutingKey {
-	case "service", "traceID", "resource", "metric", "streamID":
+	case routingKeyService, routingKeyTraceID, routingKeyRandomness, routingKeyResource, routingKeyMetric, routingKeyStreamID, routingKeyAttributes:
 		// The routing key is valid.
 	default:
 		return fmt.Errorf("invalid routing key %q", args.RoutingKey)
+	}
+
+	// Mirror upstream: routing_attributes and the "attributes" routing key go together.
+	if args.RoutingKey == routingKeyAttributes && len(args.RoutingAttributes) == 0 {
+		return fmt.Errorf("routing_attributes must be specified when routing_key is %q", routingKeyAttributes)
+	}
+	if args.RoutingKey != routingKeyAttributes && len(args.RoutingAttributes) > 0 {
+		return fmt.Errorf("routing_attributes can only be used when routing_key is %q", routingKeyAttributes)
 	}
 
 	if err := args.Resolver.AWSCloudMap.Validate(); err != nil {
@@ -130,16 +155,17 @@ func (args Arguments) Convert() (otelcomponent.Config, error) {
 		return nil, err
 	}
 
-	return &loadbalancingexporter.Config{
-		Protocol:   *protocol,
-		Resolver:   args.Resolver.Convert(),
-		RoutingKey: args.RoutingKey,
-		TimeoutSettings: exporterhelper.TimeoutConfig{
-			Timeout: args.Timeout,
-		},
-		BackOffConfig: *args.Retry.Convert(),
-		QueueSettings: q,
-	}, nil
+	cfg := loadbalancingexporter.NewFactory().CreateDefaultConfig().(*loadbalancingexporter.Config)
+	cfg.Protocol = *protocol
+	cfg.Resolver = args.Resolver.Convert()
+	cfg.RoutingKey = args.RoutingKey
+	cfg.RoutingAttributes = args.RoutingAttributes
+	cfg.TimeoutSettings = exporterhelper.TimeoutConfig{
+		Timeout: args.Timeout,
+	}
+	cfg.BackOffConfig = *args.Retry.Convert()
+	cfg.QueueSettings = q
+	return cfg, nil
 }
 
 // Protocol holds the individual protocol-specific settings. Only OTLP is supported at the moment.
@@ -186,14 +212,14 @@ func (oc OtlpConfig) Convert() (*otlpexporter.Config, error) {
 		return nil, err
 	}
 
-	return &otlpexporter.Config{
-		TimeoutConfig: exporterhelper.TimeoutConfig{
-			Timeout: oc.Timeout,
-		},
-		QueueConfig:  q,
-		RetryConfig:  *oc.Retry.Convert(),
-		ClientConfig: *clientConfig,
-	}, nil
+	cfg := otlpexporter.NewFactory().CreateDefaultConfig().(*otlpexporter.Config)
+	cfg.TimeoutConfig = exporterhelper.TimeoutConfig{
+		Timeout: oc.Timeout,
+	}
+	cfg.QueueConfig = q
+	cfg.RetryConfig = *oc.Retry.Convert()
+	cfg.ClientConfig = *clientConfig
+	return cfg, nil
 }
 
 // ResolverSettings defines the configurations for the backend resolver
@@ -276,7 +302,7 @@ var _ syntax.Defaulter = &KubernetesResolver{}
 func (r *KubernetesResolver) SetToDefault() {
 	*r = KubernetesResolver{
 		Ports:   []int32{4317},
-		Timeout: 1 * time.Second,
+		Timeout: 1 * time.Minute,
 	}
 }
 
@@ -310,6 +336,8 @@ type AWSCloudMapResolver struct {
 	Interval      time.Duration `alloy:"interval,attr,optional"`
 	Timeout       time.Duration `alloy:"timeout,attr,optional"`
 	Port          *uint16       `alloy:"port,attr,optional"`
+	// OwnerAccount is the AWS account that owns the Cloud Map namespace, for cross-account service discovery.
+	OwnerAccount string `alloy:"owner_account,attr,optional"`
 }
 
 var _ syntax.Defaulter = &AWSCloudMapResolver{}
@@ -351,6 +379,11 @@ func (r *AWSCloudMapResolver) Convert() configoptional.Optional[loadbalancingexp
 		port = &portNum
 	}
 
+	var ownerAccount *string
+	if r.OwnerAccount != "" {
+		ownerAccount = ptr.To(r.OwnerAccount)
+	}
+
 	return configoptional.Some(loadbalancingexporter.AWSCloudMapResolver{
 		NamespaceName: r.NamespaceName,
 		ServiceName:   r.ServiceName,
@@ -358,6 +391,7 @@ func (r *AWSCloudMapResolver) Convert() configoptional.Optional[loadbalancingexp
 		Interval:      r.Interval,
 		Timeout:       r.Timeout,
 		Port:          port,
+		OwnerAccount:  ownerAccount,
 	})
 }
 

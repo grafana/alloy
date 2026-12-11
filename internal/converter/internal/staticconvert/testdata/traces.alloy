@@ -1,6 +1,6 @@
 prometheus.remote_write "metrics_remote_write_name" {
 	endpoint {
-		name = "remote_write_name-04b53d"
+		name = "remote_write_name-d6e735"
 		url  = "http://localhost:9009/api/prom/push"
 
 		queue_config { }
@@ -35,8 +35,10 @@ otelcol.receiver.otlp "_0_default" {
 	}
 
 	http {
-		endpoint         = "localhost:4318"
-		include_metadata = true
+		endpoint            = "localhost:4318"
+		include_metadata    = true
+		write_timeout       = "0s"
+		read_header_timeout = "0s"
 	}
 
 	output {
@@ -51,10 +53,6 @@ discovery.azure "_0_default_prometheus1" {
 		client_id     = "client1"
 		tenant_id     = "tenant1"
 		client_secret = "secret1"
-	}
-
-	managed_identity {
-		client_id = "client1"
 	}
 }
 
@@ -175,6 +173,7 @@ otelcol.processor.tail_sampling "_1_default" {
 		type = "always_sample"
 	}
 	decision_wait = "5s"
+	num_shards    = 1
 
 	output {
 		traces = [otelcol.processor.batch._1_default.input]

@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
-	"strings"
+	"sync"
 	"testing"
 	"testing/slogtest"
+	"time"
 
-	"github.com/go-kit/log/level"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,25 +56,6 @@ func TestDefferredSlogTester(t *testing.T) {
 	}, results)
 }
 
-func TestDeferredHandlerWritingToBothLoggers(t *testing.T) {
-	bb := &bytes.Buffer{}
-	l, err := NewDeferred(bb)
-	slogger := slog.New(l.deferredSlog)
-	require.NoError(t, err)
-	l.Log("msg", "this should happen before")
-	slogger.Log(t.Context(), slog.LevelInfo, "this should happen after)")
-
-	err = l.Update(Options{
-		Level:   "info",
-		Format:  "json",
-		WriteTo: nil,
-	})
-	require.NoError(t, err)
-	firstIndex := strings.Index(bb.String(), "this should happen before")
-	secondIndex := strings.Index(bb.String(), "this should happen after")
-	require.True(t, firstIndex < secondIndex)
-}
-
 func TestSlogHandle(t *testing.T) {
 	bb := &bytes.Buffer{}
 	bbSl := &bytes.Buffer{}
@@ -113,35 +95,6 @@ func TestSlogHandleWithDifferingLevelAllow(t *testing.T) {
 		WriteTo: nil,
 	})
 	require.NoError(t, err)
-	require.True(t, bb.Len() > 0)
-}
-
-func TestNormalWithDifferingLevelDeny(t *testing.T) {
-	bb := &bytes.Buffer{}
-	l, err := newDeferredTest(bb)
-	require.NoError(t, err)
-	level.Debug(l).Log("msg", "this should not log")
-	err = l.Update(Options{
-		Level:   "error",
-		Format:  "json",
-		WriteTo: nil,
-	})
-	require.NoError(t, err)
-	require.True(t, bb.Len() == 0)
-}
-
-func TestNormalWithDifferingLevelAllow(t *testing.T) {
-	bb := &bytes.Buffer{}
-	l, err := newDeferredTest(bb)
-	require.NoError(t, err)
-	level.Error(l).Log("msg", "this should not log")
-	err = l.Update(Options{
-		Level:   "error",
-		Format:  "json",
-		WriteTo: nil,
-	})
-	require.NoError(t, err)
-	// Since we write logs at info, but change to error then our logInfo should be clean.
 	require.True(t, bb.Len() > 0)
 }
 
@@ -263,4 +216,42 @@ func logError(ctx context.Context, sl *slog.Logger, alloyL *slog.Logger, msg str
 
 func equal(sl *bytes.Buffer, alloy *bytes.Buffer) bool {
 	return sl.String() == alloy.String()
+}
+
+func TestDeferredConcurrentWithAttrsAllBuilt(t *testing.T) {
+	buf := &bytes.Buffer{}
+	l, err := NewDeferred(buf)
+	require.NoError(t, err)
+
+	const n = 64
+	children := make([]slog.Handler, n)
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			defer wg.Done()
+			children[i] = l.Handler().WithAttrs([]slog.Attr{slog.String("component", fmt.Sprintf("c%d", i))})
+		}(i)
+	}
+	wg.Wait()
+
+	for i, child := range children {
+		rec := slog.NewRecord(time.Now(), slog.LevelInfo, fmt.Sprintf("buffered %d", i), 0)
+		require.NoError(t, child.Handle(context.Background(), rec))
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- l.Update(Options{Level: LevelInfo, Format: FormatLogfmt})
+	}()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Update did not return: a child registered concurrently was not built")
+	}
+
+	for i := range children {
+		require.Contains(t, buf.String(), fmt.Sprintf("component=c%d", i))
+	}
 }

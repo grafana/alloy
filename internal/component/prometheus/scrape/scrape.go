@@ -55,8 +55,8 @@ var (
 // Arguments holds values which are used to configure the prometheus.scrape
 // component.
 type Arguments struct {
-	Targets   []discovery.Target   `alloy:"targets,attr"`
-	ForwardTo []storage.Appendable `alloy:"forward_to,attr"`
+	Targets   []discovery.Target     `alloy:"targets,attr"`
+	ForwardTo []storage.AppendableV2 `alloy:"forward_to,attr"`
 
 	// The job name to override the job label with.
 	JobName string `alloy:"job_name,attr,optional"`
@@ -136,8 +136,24 @@ type Arguments struct {
 	HonorMetadata bool `alloy:"honor_metadata,attr,optional"`
 	// Whether the metric's type and unit should be added as labels.
 	EnableTypeAndUnitLabels bool `alloy:"enable_type_and_unit_labels,attr,optional"`
+	// Whether to parse the start timestamp from the scraped metrics and inject
+	// a zero sample at that timestamp, marking a counter reset.
+	StartTimestampZeroIngestion bool `alloy:"start_timestamp_zero_ingestion,attr,optional"`
 
-	Clustering cluster.ComponentBlock `alloy:"clustering,block,optional"`
+	Clustering ClusteringConfig `alloy:"clustering,block,optional"`
+}
+
+// ClusteringConfig configures target ownership for prometheus.scrape.
+type ClusteringConfig struct {
+	Enabled        bool     `alloy:"enabled,attr"`
+	ExcludedLabels []string `alloy:"excluded_labels,attr,optional"`
+}
+
+func (cfg ClusteringConfig) targetHashing() discovery.TargetHashing {
+	if !cfg.Enabled {
+		return discovery.TargetHashing{}
+	}
+	return discovery.ExcludeOwnershipLabels(cfg.ExcludedLabels)
 }
 
 // SetToDefault implements syntax.Defaulter.
@@ -310,6 +326,10 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		return nil, fmt.Errorf("enable_type_and_unit_labels is an experimental feature, and must be enabled by setting the stability.level flag to experimental")
 	}
 
+	if args.StartTimestampZeroIngestion && !o.MinStability.Permits(featuregate.StabilityExperimental) {
+		return nil, fmt.Errorf("start_timestamp_zero_ingestion is an experimental feature, and must be enabled by setting the stability.level flag to experimental")
+	}
+
 	alloyAppendable := prometheus.NewFanout(args.ForwardTo, o.ID, o.Registerer, ls)
 	scrapeOptions := &scrape.Options{
 		HTTPClientOptions: []config_util.HTTPClientOption{
@@ -320,6 +340,11 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		// otelcol.receiver.prometheus gets metadata from context
 		PassMetadataInContext:   args.HonorMetadata,
 		EnableTypeAndUnitLabels: args.EnableTypeAndUnitLabels,
+		// ParseST extracts the start timestamp from the scrape formats;
+		// EnableStartTimestampZeroIngestion injects it as a synthetic zero sample.
+		// Prometheus' start-timestamp-zero-ingestion feature sets both together.
+		ParseST:                           args.StartTimestampZeroIngestion,
+		EnableStartTimestampZeroIngestion: args.StartTimestampZeroIngestion,
 	}
 
 	unregisterer := util.WrapWithUnregisterer(o.Registerer)
@@ -357,9 +382,10 @@ func New(o component.Options, args Arguments) (*Component, error) {
 
 	scraper, err := scrape.NewManager(
 		scrapeOptions,
-		c.opts.SLogger,
+		c.opts.Logger,
 		func(s string) (*promlogging.JSONFileLogger, error) { return promlogging.NewJSONFileLogger(s) },
 		interceptor,
+		nil,
 		unregisterer)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create scrape manager: %w", err)
@@ -372,7 +398,7 @@ func New(o component.Options, args Arguments) (*Component, error) {
 	}
 
 	if args.EnableProtobufNegotiation {
-		o.SLogger.Warn("enable_protobuf_negotiation is deprecated and will be removed in a future major release, use scrape_protocols instead")
+		o.Logger.Warn("enable_protobuf_negotiation is deprecated and will be removed in a future major release, use scrape_protocols instead")
 	}
 
 	return c, nil
@@ -388,9 +414,9 @@ func (c *Component) Run(ctx context.Context) error {
 
 	go func() {
 		err := c.scraper.Run(targetSetsChan)
-		c.opts.SLogger.Info("scrape manager stopped")
+		c.opts.Logger.Info("scrape manager stopped")
 		if err != nil {
-			c.opts.SLogger.Error("scrape manager failed", "err", err)
+			c.opts.Logger.Error("scrape manager failed", "err", err)
 		}
 	}()
 
@@ -421,7 +447,7 @@ func (c *Component) Run(ctx context.Context) error {
 
 			select {
 			case targetSetsChan <- newTargetGroups:
-				c.opts.SLogger.Debug("passed new targets to scrape manager")
+				c.opts.Logger.Debug("passed new targets to scrape manager")
 			case <-ctx.Done():
 			}
 		}
@@ -430,7 +456,7 @@ func (c *Component) Run(ctx context.Context) error {
 
 func (c *Component) distributeTargets(targets []discovery.Target, jobName string, args Arguments) (map[string][]*targetgroup.Group, []*scrape.Target) {
 	var (
-		newDistTargets        = discovery.NewDistributedTargets(args.Clustering.Enabled, c.cluster, targets)
+		newDistTargets        = discovery.NewDistributedTargets(args.Clustering.Enabled, c.cluster, targets, args.Clustering.targetHashing())
 		oldDistributedTargets *discovery.DistributedTargets
 	)
 
@@ -477,11 +503,11 @@ func (c *Component) Update(args component.Arguments) error {
 	} else {
 		// TODO: When these change we could stop and re-create scrape manager.
 		if c.args.HonorMetadata != newArgs.HonorMetadata {
-			c.opts.SLogger.Warn("honor_metadata cannot be changed at runtime; the component will continue using the original setting until Alloy is restarted", "current", c.args.HonorMetadata, "requested", newArgs.HonorMetadata)
+			c.opts.Logger.Warn("honor_metadata cannot be changed at runtime; the component will continue using the original setting until Alloy is restarted", "current", c.args.HonorMetadata, "requested", newArgs.HonorMetadata)
 			newArgs.HonorMetadata = c.args.HonorMetadata
 		}
 		if c.args.EnableTypeAndUnitLabels != newArgs.EnableTypeAndUnitLabels {
-			c.opts.SLogger.Warn("enable_type_and_unit_labels cannot be changed at runtime; the component will continue using the original setting until Alloy is restarted", "current", c.args.EnableTypeAndUnitLabels, "requested", newArgs.EnableTypeAndUnitLabels)
+			c.opts.Logger.Warn("enable_type_and_unit_labels cannot be changed at runtime; the component will continue using the original setting until Alloy is restarted", "current", c.args.EnableTypeAndUnitLabels, "requested", newArgs.EnableTypeAndUnitLabels)
 			newArgs.EnableTypeAndUnitLabels = c.args.EnableTypeAndUnitLabels
 		}
 	}
@@ -490,7 +516,7 @@ func (c *Component) Update(args component.Arguments) error {
 
 	c.appendable.UpdateChildren(newArgs.ForwardTo)
 
-	promConfig, err := config.Load("", c.opts.SLogger)
+	promConfig, err := config.Load("", c.opts.Logger)
 	if err != nil {
 		return fmt.Errorf("error loading blank prometheus config: %w", err)
 	}
@@ -500,7 +526,7 @@ func (c *Component) Update(args component.Arguments) error {
 	if err != nil {
 		return fmt.Errorf("error applying scrape configs: %w", err)
 	}
-	c.opts.SLogger.Debug("scrape config was updated")
+	c.opts.Logger.Debug("scrape config was updated")
 
 	return nil
 }
@@ -647,7 +673,7 @@ func (c *Component) populatePromLabels(targets []discovery.Target, jobName strin
 				labels.NewBuilder(labels.EmptyLabels()),
 			)
 			for _, err := range errs {
-				c.opts.SLogger.Warn("error while populating labels of targets using prom config", "err", err)
+				c.opts.Logger.Warn("error while populating labels of targets using prom config", "err", err)
 			}
 			allTargets = append(allTargets, promTargets...)
 		}

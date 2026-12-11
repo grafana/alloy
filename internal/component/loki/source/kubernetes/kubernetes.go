@@ -83,9 +83,8 @@ func New(o component.Options, args Arguments) (*Component, error) {
 	if err != nil && !os.IsExist(err) {
 		return nil, err
 	}
-	positionsFile, err := positions.New(o.SLogger, positions.Config{
-		SyncPeriod:    10 * time.Second,
-		PositionsFile: filepath.Join(o.DataPath, "positions.yml"),
+	positionsFile, err := positions.New(o.Logger, positions.Config{
+		Path: filepath.Join(o.DataPath, "positions.yml"),
 	})
 
 	if err != nil {
@@ -148,7 +147,7 @@ func (c *Component) Update(args component.Arguments) error {
 	switch {
 	case c.tailer == nil:
 		// First call to Update; build the tailer.
-		c.tailer = kubetail.NewManager(c.opts.SLogger, managerOpts)
+		c.tailer = kubetail.NewManager(c.opts.Logger, managerOpts)
 
 	case managerOpts != c.lastOptions:
 		// Options changed; pass it to the tailer.
@@ -170,7 +169,7 @@ func (c *Component) Update(args component.Arguments) error {
 }
 
 func (c *Component) resyncTargets(targets []discovery.Target) {
-	distTargets := discovery.NewDistributedTargetsWithCustomLabels(c.args.Clustering.Enabled, c.cluster, targets, kubetail.ClusteringLabels)
+	distTargets := discovery.NewDistributedTargets(c.args.Clustering.Enabled, c.cluster, targets, discovery.IdentityLabels(kubetail.ClusteringLabels))
 	targets = distTargets.LocalTargets()
 
 	tailTargets := make([]*kubetail.Target, 0, len(targets))
@@ -179,7 +178,7 @@ func (c *Component) resyncTargets(targets []discovery.Target) {
 		processed, err := kubetail.PrepareLabels(lset, c.opts.ID)
 		if err != nil {
 			// TODO(rfratto): should this set the health of the component?
-			c.opts.SLogger.Error("failed to process input target", "target", lset.String(), "err", err)
+			c.opts.Logger.Error("failed to process input target", "target", lset.String(), "err", err)
 			continue
 		}
 		tailTargets = append(tailTargets, kubetail.NewTarget(lset, processed, false))
@@ -213,7 +212,7 @@ func (c *Component) getTailerOptions(args Arguments) (*kubetail.Options, error) 
 		return c.lastOptions, nil
 	}
 
-	cfg, err := args.Client.BuildRESTConfig(c.opts.SLogger)
+	cfg, err := args.Client.BuildRESTConfig(c.opts.Logger)
 	if err != nil {
 		return c.lastOptions, fmt.Errorf("building Kubernetes config: %w", err)
 	}
