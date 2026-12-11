@@ -1,5 +1,3 @@
-//go:build linux && cgo && promtail_journal_enabled
-
 package journal
 
 import (
@@ -95,23 +93,6 @@ type tailerOptions struct {
 	rcs     []*relabel.Config
 	labels  map[string]string
 	asJSON  bool
-}
-
-func newTailer(opts tailerOptions) (*tailer, error) {
-	key := positions.CursorKey(opts.id)
-	cursor := opts.pos.GetString(key, "")
-
-	journal, err := sdjournal.New(sdjournal.Options{
-		Path:    opts.path,
-		Cursor:  cursor,
-		MaxAge:  opts.maxAge,
-		Matches: strings.Fields(opts.matches),
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return newTailerWithJournal(opts, journal), nil
 }
 
 func newTailerWithJournal(opts tailerOptions, journal journal) *tailer {

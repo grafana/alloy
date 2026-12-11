@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/grafana/alloy/internal/component/common/loki"
 	alloy_relabel "github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/component/loki/source/internal/positions"
+	"github.com/grafana/alloy/internal/component/loki/source/journal/internal/sdjournal"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 )
@@ -198,4 +200,21 @@ func (c *Component) newSend() sendFunc {
 		return sendToV2(c.opts.Logger, c.fanoutV2)
 	}
 	return sendToV1(c.fanout)
+}
+
+func newTailer(opts tailerOptions) (*tailer, error) {
+	key := positions.CursorKey(opts.id)
+	cursor := opts.pos.GetString(key, "")
+
+	journal, err := sdjournal.New(sdjournal.Options{
+		Path:    opts.path,
+		Cursor:  cursor,
+		MaxAge:  opts.maxAge,
+		Matches: strings.Fields(opts.matches),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return newTailerWithJournal(opts, journal), nil
 }
