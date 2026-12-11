@@ -30,9 +30,8 @@ Zig's own glibc headers. That's how the libsystemd headers (used by
 The Zig version, the FreeBSD release and their checksums are pinned in the
 [`Dockerfile`](./Dockerfile). Bump them together.
 
-The build images aren't used to build macOS binaries. macOS binaries are built
-natively on a Mac with `make alloy-darwin`. `USE_CONTAINER=1`
-rejects `GOOS=darwin`, and `zigcc` fails for darwin targets.
+The build images cannot build macOS binaries because `zigcc` cannot target `darwin`.
+Build Alloy natively on a Mac with `make alloy-darwin`.
 
 ## Pushing new images
 

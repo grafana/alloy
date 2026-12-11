@@ -2,9 +2,7 @@
 ##
 ## At least Go 1.22, git, and a moderately recent version of Docker is required
 ## to be able to use the Makefile. This list isn't exhaustive and there are other
-## dependencies for the generate-* targets. If you do not have the full list of
-## build dependencies, you may set USE_CONTAINER=1 to proxy build commands to a
-## build container.
+## dependencies for the generate-* targets.
 ##
 ## Other environment variables can be used to tweak behaviors of targets.
 ## See the bottom of this help section for the full list of supported
@@ -62,8 +60,6 @@
 ##
 ## Other targets:
 ##
-##   build-container-cache  Create a cache for the build container to speed up
-##                          subsequent proxied builds
 ##   clean                  Clean caches and built binaries
 ##   help                   Displays this message
 ##   info                   Print Makefile-specific environment variables
@@ -72,12 +68,9 @@
 ##
 ## Environment variables:
 ##
-##   USE_CONTAINER        Set to 1 to enable proxying commands to build container
-##                        (not supported for GOOS=darwin: build natively on a Mac)
 ##   ALLOY_IMAGE          Image name:tag built by `make alloy-image`
 ##   ALLOY_IMAGE_DISTROLESS Image name:tag built by `make alloy-image-distroless`
 ##   ALLOY_IMAGE_WINDOWS  Image name:tag built by `make alloy-image-windows`
-##   BUILD_IMAGE          Image name:tag used by USE_CONTAINER=1
 ##   ALLOY_BINARY         Output path of `make alloy` (default build/alloy)
 ##   SERVICE_BINARY       Output path of `make alloy-service` (default build/alloy-service)
 ##   GOOS                 Override OS to build binaries for
@@ -144,15 +137,6 @@ GOLANGCI_LINT_BINARY ?= $(or \
     $(shell command -v golangci-lint 2>/dev/null), \
     golangci-lint \
 )
-
-# List of all environment variables which will propagate to the build
-# container. USE_CONTAINER must _not_ be included to avoid infinite recursion.
-PROPAGATE_VARS := \
-    ALLOY_IMAGE ALLOY_IMAGE_WINDOWS \
-    BUILD_IMAGE GOOS GOARCH GOARM CGO_ENABLED CGO_LDFLAGS RELEASE_BUILD \
-    ALLOY_BINARY \
-    VERSION GO_TAGS GOEXPERIMENT GOLANGCI_LINT_BINARY \
-    SKIP_CODE_GENERATION \
 
 #
 # Constants for targets
@@ -253,12 +237,7 @@ stabilitycheck-update:
 	go run ./internal/cmd/stabilitycheck --update $(if $(EXPIRES),--expires=$(EXPIRES))
 
 test-packages:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
-	docker pull $(BUILD_IMAGE)
 	go test -tags="gore2regex packaging" -race ./internal/tools/packaging_test
-endif
 
 .PHONY: integration-test-docker
 integration-test-docker:
@@ -335,27 +314,15 @@ $(BEYLA_SCHEMA):
 	curl -fsSL -o $@ \
 	  "https://raw.githubusercontent.com/grafana/beyla/$(BEYLA_VERSION)/docs/config-schema.json"
 
-alloy: check-container-goos generate-ui generate-source-code beyla
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
+alloy: generate-ui generate-source-code beyla
 	cd ./collector && $(GO_ENV) go build $(GO_FLAGS) -o ../$(ALLOY_BINARY) .
-endif
 
 # alloy-service is not included in binaries since it's Windows-only.
-alloy-service: check-container-goos
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
+alloy-service:
 	$(GO_ENV) go build $(GO_FLAGS) -o $(SERVICE_BINARY) ./internal/cmd/alloy-service
-endif
 
-alloylint: check-container-goos
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
+alloylint:
 	cd ./internal/cmd/alloylint && $(GO_ENV) go build $(GO_FLAGS) -o ../../../$(ALLOYLINT_BINARY) .
-endif
 
 #
 # Targets for building Docker images
@@ -403,87 +370,52 @@ alloy-image-windows:
 generate: generate-helm-docs generate-helm-tests generate-ui generate-docs generate-winmanifest generate-snmp generate-rendered-mixin generate-otel-collector-distro generate-graphql
 
 generate-graphql:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	cd ./internal/service/graphql && GOOS= GOARCH= go generate ./...
-endif
 
 generate-helm-docs:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	cd ./operations/helm/charts/alloy && helm-docs
-endif
 
 generate-helm-tests:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	bash ./operations/helm/scripts/rebuild-tests.sh
-endif
 
 generate-source-code:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else ifeq ($(SKIP_CODE_GENERATION),1)
+ifeq ($(SKIP_CODE_GENERATION),1)
 	@echo "Skipping code generation (SKIP_CODE_GENERATION=1)"
 else
 	@$(MAKE) generate-otel-collector-distro
 endif
 
 generate-otel-collector-distro:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	# These are host tools, so GO_HOST_ENV clears the cross-compile settings to
 	# avoid accidentally building them for the target platform within generate
 	$(GO_HOST_ENV) go run -C tools ./cmd sync-replaces --builder-config ../collector/builder-config.yaml --go-mod ../go.mod
 	# This tidy propagates any root module changes to the collector module
 	cd ./collector && $(GO_HOST_ENV) go mod tidy
 	cd ./collector && $(GO_HOST_ENV) BUILDER_VERSION=$(BUILDER_VERSION) go generate
-endif
 
 generate-ui:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else ifeq ($(SKIP_UI_BUILD),1)
+ifeq ($(SKIP_UI_BUILD),1)
 	@echo "Skipping UI build (SKIP_UI_BUILD=1)"
 else
 	cd ./internal/web/ui && npm ci --no-audit --no-fund && npm run build
 endif
 
 generate-docs:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	go generate ./internal/tools/docs_generator/
-endif
 
 generate-winmanifest:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	go generate ./internal/winmanifest
-endif
 
 .PHONY: generate-rendered-mixin
 generate-rendered-mixin:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	rm -rf operations/alloy-mixin/rendered/alerts operations/alloy-mixin/rendered/dashboards
 	mkdir -p operations/alloy-mixin/rendered/alerts operations/alloy-mixin/rendered/dashboards
 	cd operations/alloy-mixin && $(JB) install
 	$(JSONNET) -J operations/alloy-mixin -J operations/alloy-mixin/vendor -m operations/alloy-mixin/rendered/dashboards -e 'local mixin = import "mixin.libsonnet"; mixin.grafanaDashboards'
 	$(JSONNET) -S -J operations/alloy-mixin -J operations/alloy-mixin/vendor -m operations/alloy-mixin/rendered/alerts -e 'local mixin = import "mixin.libsonnet"; { [g.name + ".yaml"]: std.manifestYamlDoc({ groups: [g] }) for g in mixin.prometheusAlerts.groups }'
-endif
 
 .PHONY: test-mixin
 test-mixin: generate-rendered-mixin
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	@echo "Running Jsonnet tests..."
 	@for test in operations/alloy-mixin/test/*_test.jsonnet; do \
 		echo "Testing $$test..."; \
@@ -498,32 +430,21 @@ else
 	done
 	@echo "Grizzly validation passed!"
 	@echo "All mixin tests passed!"
-endif
 
 generate-snmp:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 # Fetch snmp.yml file of the same version as the snmp_exporter go module, use sed to update the file we need to fetch in common.go:
 	@LATEST_SNMP_VERSION=$$(go list -f '{{ .Version }}' -m github.com/prometheus/snmp_exporter); \
 	sed -i '' "s|snmp_exporter/[^/]*/snmp.yml|snmp_exporter/$$LATEST_SNMP_VERSION/snmp.yml|" internal/static/integrations/snmp_exporter/common/common.go; \
 	go generate ./internal/static/integrations/snmp_exporter/common; \
 	sed -i '' "s/SNMP_VERSION: v[0-9]\+\.[0-9]\+\.[0-9]\+/SNMP_VERSION: $$LATEST_SNMP_VERSION/" docs/sources/_index.md.t
-endif
 
 generate-gh-issue-templates:
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 # This script requires bash 4.0 or higher or zsh to work properly
 	bash ./.github/ISSUE_TEMPLATE/scripts/update-gh-issue-templates.sh
-endif
 
 #
 # Other targets
 #
-# build-container-cache and clean-build-container-cache are defined in
-# Makefile.build-container.
 
 .PHONY: update-go-version-pr-1
 update-go-version-pr-1:
@@ -536,7 +457,7 @@ update-go-version-pr-2:
 	go run -C ./tools ./cmd goversion pr-2 $(VERSION)
 
 .PHONY: clean
-clean: clean-dist clean-build-container-cache clean-beyla
+clean: clean-dist clean-beyla
 	rm -rf ./build/*
 
 .PHONY: clean-beyla
@@ -546,10 +467,8 @@ clean-beyla:
 
 .PHONY: info
 info:
-	@printf "USE_CONTAINER       = $(USE_CONTAINER)\n"
 	@printf "ALLOY_IMAGE         = $(ALLOY_IMAGE)\n"
 	@printf "ALLOY_IMAGE_WINDOWS = $(ALLOY_IMAGE_WINDOWS)\n"
-	@printf "BUILD_IMAGE         = $(BUILD_IMAGE)\n"
 	@printf "ALLOY_BINARY        = $(ALLOY_BINARY)\n"
 	@printf "GOOS                = $(GOOS)\n"
 	@printf "GOARCH              = $(GOARCH)\n"
