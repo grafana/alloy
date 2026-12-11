@@ -2,10 +2,13 @@ package journal
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,7 +18,6 @@ import (
 	"github.com/prometheus/prometheus/model/relabel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v2"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/common/loki/lokitest"
@@ -24,14 +26,71 @@ import (
 )
 
 func TestTailer(t *testing.T) {
+	t.Run("plain text", func(t *testing.T) {
+		runTailerTest(t, func(t *testing.T, send sendFunc, received func() []loki.Entry) {
+			pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+				Path: filepath.Join(t.TempDir(), "positions.yml"),
+			})
+			require.NoError(t, err)
+			defer pos.Stop()
+
+			rcs := []*relabel.Config{
+				{
+					SourceLabels:         model.LabelNames{"__journal_priority_keyword"},
+					Separator:            ";",
+					Regex:                relabel.MustNewRegexp("(.*)"),
+					TargetLabel:          "level",
+					Replacement:          "$1",
+					Action:               relabel.Replace,
+					NameValidationScheme: model.LegacyValidation,
+				},
+			}
+
+			j := newFakeJournal()
+			j.Write(map[string]string{
+				"MESSAGE":  "ping",
+				"PRIORITY": "3",
+			})
+
+			tailer := newTailerWithJournal(tailerOptions{
+				logger:  slog.New(slog.DiscardHandler),
+				metrics: newMetrics(prometheus.NewRegistry()),
+				id:      "test",
+				send:    send,
+				pos:     pos,
+				rcs:     rcs,
+			}, j)
+			tailer.Start()
+			defer tailer.Stop()
+
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				entries := received()
+				require.Len(c, entries, 1)
+				require.Equal(c, "ping", entries[0].Line)
+				require.Equal(c, model.LabelSet{"job": "test", "level": "error"}, entries[0].Labels)
+				require.Equal(c, "1", pos.GetString(positions.CursorKey("test"), ""))
+			}, 3*time.Second, 100*time.Millisecond)
+		})
+	})
+
 	t.Run("parsing error", func(t *testing.T) {
 		runTailerTest(t, func(t *testing.T, send sendFunc, received func() []loki.Entry) {
-			pos := positions.NewNop()
+			pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+				Path: filepath.Join(t.TempDir(), "positions.yml"),
+			})
+			require.NoError(t, err)
+			defer pos.Stop()
 
 			registry := prometheus.NewRegistry()
-			relabelCfg := `
-- regex: 'job'
-  action: 'labeldrop'`
+			rcs := []*relabel.Config{
+				{
+					Separator:            ";",
+					Regex:                relabel.MustNewRegexp("job"),
+					Replacement:          "$1",
+					Action:               relabel.LabelDrop,
+					NameValidationScheme: model.LegacyValidation,
+				},
+			}
 
 			j := newFakeJournal()
 			tailer := newTailerWithJournal(tailerOptions{
@@ -40,7 +99,7 @@ func TestTailer(t *testing.T) {
 				id:      "test",
 				send:    send,
 				pos:     pos,
-				rcs:     parseRelabelRules(t, relabelCfg),
+				rcs:     rcs,
 			}, j)
 			tailer.Start()
 			defer tailer.Stop()
@@ -71,6 +130,7 @@ func TestTailer(t *testing.T) {
 	`
 				require.NoError(c, testutil.GatherAndCompare(registry, strings.NewReader(expectedMetrics)))
 				require.Len(c, received(), 0)
+				require.Equal(c, "20", pos.GetString(positions.CursorKey("test"), ""))
 			}, 3*time.Second, 100*time.Millisecond)
 		})
 	})
@@ -83,12 +143,25 @@ func TestTailer(t *testing.T) {
 
 			// Keep only entries from this code file, and copy the code file into a
 			// real label so the entry isn't dropped for having no labels.
-			relabelCfg := `
-- source_labels: ['__journal_code_file']
-  regex: 'journaltarget_test\.go'
-  action: 'keep'
-- source_labels: ['__journal_code_file']
-  target_label: 'code_file'`
+			rcs := []*relabel.Config{
+				{
+					SourceLabels:         model.LabelNames{"__journal_code_file"},
+					Separator:            ";",
+					Regex:                relabel.MustNewRegexp(`journaltarget_test\.go`),
+					Replacement:          "$1",
+					Action:               relabel.Keep,
+					NameValidationScheme: model.LegacyValidation,
+				},
+				{
+					SourceLabels:         model.LabelNames{"__journal_code_file"},
+					Separator:            ";",
+					Regex:                relabel.MustNewRegexp("(.*)"),
+					TargetLabel:          "code_file",
+					Replacement:          "$1",
+					Action:               relabel.Replace,
+					NameValidationScheme: model.LegacyValidation,
+				},
+			}
 
 			j := newFakeJournal()
 
@@ -107,7 +180,7 @@ func TestTailer(t *testing.T) {
 				id:      "test",
 				send:    send,
 				pos:     pos,
-				rcs:     parseRelabelRules(t, relabelCfg),
+				rcs:     rcs,
 				asJSON:  true,
 			}, j)
 			tailer.Start()
@@ -127,6 +200,112 @@ func TestTailer(t *testing.T) {
 	})
 }
 
+func TestTailerV2(t *testing.T) {
+	type testCase struct {
+		name          string
+		failNext      error
+		expectedLines []string
+		expectedCalls int
+	}
+
+	tests := []testCase{
+		{
+			name:          "retries entry when consumer has stopped",
+			failNext:      loki.ErrConsumerStopped,
+			expectedLines: []string{"first", "second"},
+			expectedCalls: 3,
+		},
+		{
+			name:          "drops entry on unexpected error",
+			failNext:      errors.New("unexpected"),
+			expectedLines: []string{"second"},
+			expectedCalls: 2,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+				Path: filepath.Join(t.TempDir(), "positions.yml"),
+			})
+			require.NoError(t, err)
+			defer pos.Stop()
+
+			consumer := lokitest.NewCollectingConsumer()
+			defer consumer.Stop()
+			consumer.FailNext(tc.failNext)
+
+			j := newFakeJournal()
+			j.Write(map[string]string{"MESSAGE": "first"})
+			j.Write(map[string]string{"MESSAGE": "second"})
+
+			tailer := newTailerWithJournal(tailerOptions{
+				logger:  slog.New(slog.DiscardHandler),
+				metrics: newMetrics(prometheus.NewRegistry()),
+				id:      "test",
+				send:    sendToV2(slog.New(slog.DiscardHandler), consumer),
+				pos:     pos,
+			}, j)
+			tailer.Start()
+			defer tailer.Stop()
+
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				entries := consumer.Entries()
+				require.Len(c, entries, len(tc.expectedLines))
+				for i := range entries {
+					require.Equal(c, tc.expectedLines[i], entries[i].Line)
+				}
+				require.Equal(c, tc.expectedCalls, consumer.ConsumeCalls())
+				require.Equal(c, "2", pos.GetString(positions.CursorKey("test"), ""))
+			}, 3*time.Second, 10*time.Millisecond)
+		})
+	}
+
+	t.Run("stop while retrying", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		var calls atomic.Int64
+		consumer := lokitest.ConsumerFunc(func(_ context.Context, _ loki.Batch) error {
+			calls.Add(1)
+			return loki.ErrConsumerStopped
+		})
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "ping"})
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			send:    sendToV2(slog.New(slog.DiscardHandler), consumer),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+
+		require.Eventually(t, func() bool {
+			return calls.Load() > 1
+		}, 3*time.Second, 10*time.Millisecond)
+
+		done := make(chan struct{})
+		go func() {
+			tailer.Stop()
+			close(done)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("tailer did not stop while retrying")
+		}
+
+		require.Equal(t, "", pos.GetString(positions.CursorKey("test"), ""))
+	})
+}
+
 func runTailerTest(t *testing.T, run func(t *testing.T, send sendFunc, received func() []loki.Entry)) {
 	t.Helper()
 
@@ -141,16 +320,6 @@ func runTailerTest(t *testing.T, run func(t *testing.T, send sendFunc, received 
 		defer consumer.Stop()
 		run(t, sendToV2(slog.New(slog.DiscardHandler), consumer), consumer.Entries)
 	})
-}
-
-func parseRelabelRules(t *testing.T, s string) []*relabel.Config {
-	var relabels []*relabel.Config
-	err := yaml.Unmarshal([]byte(s), &relabels)
-	require.NoError(t, err)
-	for i := range relabels {
-		relabels[i].NameValidationScheme = model.LegacyValidation
-	}
-	return relabels
 }
 
 var _ journal = (*fakeJournal)(nil)
