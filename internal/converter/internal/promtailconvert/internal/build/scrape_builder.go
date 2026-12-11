@@ -210,7 +210,11 @@ func (s *ScrapeConfigBuilder) getAllTargetsJoinedExpr() string {
 }
 
 func convertPromLabels(labels model.LabelSet) map[string]string {
-	result := make(map[string]string)
+	if len(labels) == 0 {
+		return nil
+	}
+
+	result := make(map[string]string, len(labels))
 	for k, v := range labels {
 		result[string(k)] = string(v)
 	}
