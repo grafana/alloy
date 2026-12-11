@@ -315,8 +315,6 @@ location {
     path                 = "http://storage.example.com/blob/sourcemaps/"
     minified_path_prefix = "http://example.com/"
 }
-
-```alloy
 location {
     path                 = "/var/my-app/build"
     minified_path_prefix = "http://example.com/"
