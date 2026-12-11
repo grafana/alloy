@@ -179,14 +179,6 @@ SKIP_UI_BUILD=1 make alloy
 ./build/alloy run example-config.alloy
 ```
 
-Run zizmor on workflow files:
-
-```sh
-zizmor --collect=workflows .
-```
-
-Requires `zizmor` to be installed locally.
-
 ## Cursor Cloud specific instructions
 
 ### Gotchas
