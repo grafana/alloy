@@ -134,14 +134,17 @@ Each `walk_param` block requires a label, which is the name that the `walk_param
 
 You can use the following arguments with the `walk_param` block:
 
-| Name              | Type       | Description                                   | Default | Required |
-| ----------------- | ---------- | --------------------------------------------- | ------- | -------- |
-| `max_repetitions` | `int`      | How many objects to request with GET/GETBULK. | `25`    | no       |
-| `retries`         | `int`      | How many times to retry a failed request.     | `0`     | no       |
-| `timeout`         | `duration` | Timeout for each individual SNMP request.     | `5s`    | no       |
+| Name                         | Type       | Description                                   | Default | Required |
+| ---------------------------- | ---------- | --------------------------------------------- | ------- | -------- |
+| `max_repetitions`            | `int`      | How many objects to request with GET/GETBULK. | `25`    | no       |
+| `retries`                    | `int`      | How many times to retry a failed request.     | `3`     | no       |
+| `timeout`                    | `duration` | Timeout for each individual SNMP request.     | `5s`    | no       |
+| `use_unconnected_udp_socket` | `bool`     | Whether to use an unconnected UDP socket.     | `false` | no       |
 
-A `walk_param` block always overrides the `retries` value from the module configuration.
-If you omit `retries`, targets that use the block don't retry failed requests.
+If you omit the `retries` argument, the block uses the `retries` value from the module configuration.
+Set the `retries` argument to `0` to turn off retries.
+
+Set the `use_unconnected_udp_socket` argument to `true` for devices that respond from a different address than the one Alloy sends requests to, such as some multi-homed network devices.
 
 ## Exported fields
 
