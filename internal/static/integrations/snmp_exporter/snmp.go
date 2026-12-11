@@ -81,11 +81,13 @@ func Handler(w http.ResponseWriter, r *http.Request, logger *slog.Logger, snmpCf
 
 	var nmodules []*collector.NamedModule
 	for _, moduleName := range strings.Split(moduleParam, ",") {
-		module, ok := (*snmpCfg).Modules[moduleName]
+		sharedModule, ok := (*snmpCfg).Modules[moduleName]
 		if !ok {
 			http.Error(w, fmt.Sprintf("Unknown module '%s'", moduleName), http.StatusBadRequest)
 			return
 		}
+		// Copy so walk params only apply to this scrape, not every later scrape of the module.
+		module := *sharedModule
 
 		// override module connection details with custom walk params if provided
 		if walkParams != "" {
@@ -105,7 +107,7 @@ func Handler(w http.ResponseWriter, r *http.Request, logger *slog.Logger, snmpCf
 				return
 			}
 		}
-		nmodules = append(nmodules, collector.NewNamedModule(moduleName, module))
+		nmodules = append(nmodules, collector.NewNamedModule(moduleName, &module))
 	}
 	if walkParams != "" {
 		logger = logger.With("module_param", moduleParam, "target", target, "walk_params", walkParams)
