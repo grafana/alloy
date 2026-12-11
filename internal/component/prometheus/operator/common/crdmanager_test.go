@@ -2,6 +2,7 @@ package common
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -561,9 +562,9 @@ func keepAll(model.LabelSet) bool { return true }
 
 func TestFilterTargetsKeepsExactlyTheOwnedTargets(t *testing.T) {
 	for seed := range uint64(300) {
+		in := randomTargetSets(seed)
 		for _, peers := range []uint64{1, 2, 3, 5} {
 			for self := range peers {
-				in := randomTargetSets(seed)
 				out := filterTargets(in, peerOfCluster(self, peers))
 
 				want := scrapedTargets(in, func(t model.LabelSet) bool { return ownerOf(t, peers) == self })
@@ -673,7 +674,7 @@ func TestFilterTargets(t *testing.T) {
 		},
 		{
 			name:    "lookup error owns the target",
-			cluster: fakeCluster{Cluster: cluster.Mock(), lookupErr: fmt.Errorf("no peers")},
+			cluster: fakeCluster{Cluster: cluster.Mock(), lookupErr: errors.New("no peers")},
 			in:      map[string][]*targetgroup.Group{"job": {group(podLabels, remoteAddr)}},
 			want:    map[string][]string{"job": {podLabels.Merge(remoteAddr).String()}},
 		},
