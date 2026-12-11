@@ -1,0 +1,14 @@
+controller:
+  type: statefulset
+  replicas: 3
+alloy:
+  initialDelaySeconds: 1
+  clustering:
+    enabled: true
+  # POD_NAMESPACE is consumed by config.alloy via sys.env so the test
+  # namespace name lives in exactly one place: the Go test (deps.NewNamespace).
+  extraEnv:
+    - name: POD_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.namespace
