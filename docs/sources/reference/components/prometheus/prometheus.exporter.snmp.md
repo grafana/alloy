@@ -50,7 +50,7 @@ You can use the following arguments with `prometheus.exporter.snmp`:
 | ----------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------- | -------- |
 | `concurrency`           | `int`                      | Number of modules to scrape in parallel for each target.                                                                 | `1`         | no       |
 | `config`                | `string` or `secret`       | Deprecated. Use `configs` instead.                                                                                       |             | no       |
-| `configs`               | List(`string` or `secret`) | SNMP configurations as inline string.                                                                                    |             | no       |
+| `configs`               | list(`string` or `secret`) | SNMP configurations as inline string.                                                                                    |             | no       |
 | `config_file`           | `string`                   | Deprecated. Use `config_files` instead.                                                                                  |             | no       |
 | `config_files`          | `list(string)`             | Paths to YAML files that define SNMP modules and authentications.                                                        |             | no       |
 | `config_merge_strategy` | `string`                   | Defines how `config` or `config_files` contents merge with the embedded SNMP configuration. Can be `replace` or `merge`. | `"replace"` | no       |
