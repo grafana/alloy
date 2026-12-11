@@ -3,21 +3,20 @@ package stages
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"reflect"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/alecthomas/units"
+	"github.com/grafana/alloy/internal/component/common/regexp"
+	"github.com/grafana/alloy/syntax"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
 var (
 	errDropStageEmptyConfig       = errors.New("drop stage config must contain at least one of `source`, `expression`, `older_than` or `longer_than`")
 	errDropStageInvalidConfig     = errors.New("drop stage config error, `value` and `expression` cannot both be defined at the same time")
-	errDropStageInvalidRegex      = errors.New("drop stage regex compilation error")
 	errDropStageNoSourceWithValue = errors.New("drop stage config must contain `source` if `value` is specified")
 )
 
@@ -37,98 +36,76 @@ type DropConfig struct {
 	Source     string           `alloy:"source,attr,optional"`
 	Value      string           `alloy:"value,attr,optional"`
 	Separator  string           `alloy:"separator,attr,optional"`
-	Expression string           `alloy:"expression,attr,optional"`
+	Expression regexp.Regexp    `alloy:"expression,attr,optional"`
 	OlderThan  time.Duration    `alloy:"older_than,attr,optional"`
 	LongerThan units.Base2Bytes `alloy:"longer_than,attr,optional"`
 }
 
-// validateDropConfig validates the DropConfig for the dropStage
-func validateDropConfig(cfg *DropConfig) (*regexp.Regexp, error) {
-	if cfg == nil ||
-		(cfg.Source == "" && cfg.Expression == "" && cfg.OlderThan == emptyDuration && cfg.LongerThan == emptySize) {
-
-		return nil, errDropStageEmptyConfig
-	}
-	if cfg.DropReason == "" {
-		cfg.DropReason = defaultDropReason
-	}
-	if cfg.Value != "" && cfg.Expression != "" {
-		return nil, errDropStageInvalidConfig
-	}
-	if cfg.Separator == "" {
-		cfg.Separator = defaultSeparator
-	}
-	if cfg.Value != "" && cfg.Source == "" {
-		return nil, errDropStageNoSourceWithValue
-	}
-	var (
-		expr *regexp.Regexp
-		err  error
-	)
-	if cfg.Expression != "" {
-		if expr, err = regexp.Compile(cfg.Expression); err != nil {
-			return nil, fmt.Errorf("%w: %w", errDropStageInvalidRegex, err)
-		}
-	}
-	// The first step to exclude `value` and fully replace it with the `expression`.
-	// It will simplify code and less confusing for the end-user on which option to choose.
-	if cfg.Value != "" {
-		expr, err = regexp.Compile(fmt.Sprintf("^%s$", regexp.QuoteMeta(cfg.Value)))
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errDropStageInvalidRegex, err)
-		}
-	}
-	return expr, nil
-}
-
 var (
-	_ Stage          = (*dropStage)(nil)
-	_ entryProcessor = (*dropStage)(nil)
+	_ syntax.Validator = (*DropConfig)(nil)
+	_ syntax.Defaulter = (*DropConfig)(nil)
 )
 
-// newDropStage creates a DropStage from config
-func newDropStage(config DropConfig, opts stageOpts) (*dropStage, error) {
-	regex, err := validateDropConfig(&config)
-	if err != nil {
-		return nil, err
+func (c *DropConfig) SetToDefault() {
+	*c = DropConfig{
+		DropReason: defaultDropReason,
+		Separator:  defaultSeparator,
 	}
+}
 
-	dropCount, err := getDropCountMetric(opts.registerer)
-	if err != nil {
-		return nil, err
+func (c *DropConfig) Validate() error {
+	if c == nil ||
+		(c.Source == "" && c.Expression.IsEmpty() && c.OlderThan == emptyDuration && c.LongerThan == emptySize) {
+
+		return errDropStageEmptyConfig
+	}
+	if c.Value != "" && !c.Expression.IsEmpty() {
+		return errDropStageInvalidConfig
+	}
+	if c.Value != "" && c.Source == "" {
+		return errDropStageNoSourceWithValue
+	}
+	if c.Value != "" {
+		_, err := regexp.Compile("^" + regexp.QuoteMeta(c.Value) + "$")
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var _ entryProcessor = (*dropStage)(nil)
+
+// newDropStage creates a DropStage from config
+func newDropStage(config DropConfig, opts stageOpts) *dropStage {
+	// The first step to exclude `value` and fully replace it with the `expression`.
+	// It will simplify code and less confusing for the end-user on which option to choose.
+	var regex *regexp.Regexp
+	switch {
+	case config.Value != "":
+		// Validate() already compiled this exact pattern and rejected the config
+		// if it failed, so MustCompile cannot panic here.
+		regex = regexp.MustCompile("^" + regexp.QuoteMeta(config.Value) + "$")
+	case !config.Expression.IsEmpty():
+		regex = &config.Expression
 	}
 
 	return &dropStage{
-		next:      opts.next,
-		logger:    opts.slogger.With("stage", "drop"),
-		cfg:       &config,
-		regex:     regex,
-		dropCount: dropCount,
-	}, nil
+		next:         opts.next,
+		logger:       opts.slogger.With("stage", "drop"),
+		cfg:          &config,
+		regex:        regex,
+		linesDropped: opts.metrics.linesDropped.WithLabelValues(config.DropReason),
+	}
 }
 
 // dropStage applies Label matchers to determine if the include stages should be run
 type dropStage struct {
-	next      nextFn
-	logger    *slog.Logger
-	cfg       *DropConfig
-	regex     *regexp.Regexp
-	dropCount *prometheus.CounterVec
-}
-
-func (d *dropStage) Run(in chan Entry) chan Entry {
-	out := make(chan Entry)
-	go func() {
-		defer close(out)
-		for e := range in {
-			if !d.shouldDrop(e) {
-				out <- e
-				continue
-			}
-			d.dropCount.WithLabelValues(d.cfg.DropReason).Inc()
-		}
-	}()
-	return out
+	next         nextFn
+	logger       *slog.Logger
+	cfg          *DropConfig
+	regex        *regexp.Regexp
+	linesDropped prometheus.Counter
 }
 
 func (d *dropStage) process(ctx context.Context, entries []Entry) error {
@@ -136,7 +113,7 @@ func (d *dropStage) process(ctx context.Context, entries []Entry) error {
 
 	for _, e := range entries {
 		if d.shouldDrop(e) {
-			d.dropCount.WithLabelValues(d.cfg.DropReason).Inc()
+			d.linesDropped.Inc()
 			continue
 		}
 		entries[dst] = e
@@ -254,5 +231,3 @@ func splitSource(s string) []string {
 	}
 	return strings.Split(s, ",")
 }
-
-func (d *dropStage) Cleanup() {}

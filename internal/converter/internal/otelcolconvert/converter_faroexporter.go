@@ -42,7 +42,7 @@ func (faroExporterConverter) ConvertAndAppend(state *State, id componentstatus.I
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		case extension.ExtensionHandler:
 			queue := cfg.(*faroexporter.Config).QueueConfig.GetOrInsertDefault()
-			ext := state.LookupExtension(*queue.StorageID)
+			ext := state.LookupExtension(queue.StorageID.Get().ComponentID())
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		}
 		return common.GetAlloyTypesOverrideHook()(val)
@@ -70,6 +70,7 @@ func toFaroExporter(cfg *faroexporter.Config) *faro.Arguments {
 }
 
 func toFaroHTTPClientArguments(cfg confighttp.ClientConfig) faro.HTTPClientArguments {
+	keepalive := effectiveClientKeepalive(cfg)
 	var a *auth.Handler
 	if cfg.Auth.HasValue() {
 		a = &auth.Handler{}
@@ -83,18 +84,13 @@ func toFaroHTTPClientArguments(cfg confighttp.ClientConfig) faro.HTTPClientArgum
 		ReadBufferSize:  units.Base2Bytes(cfg.ReadBufferSize),
 		WriteBufferSize: units.Base2Bytes(cfg.WriteBufferSize),
 
-		Timeout: cfg.Timeout,
-		Headers: toHeadersMap(cfg.Headers),
-		// Deprecated fields remain the source of truth for an already-unmarshaled ClientConfig.
-		//nolint:staticcheck
-		MaxIdleConns: cfg.MaxIdleConns,
-		//nolint:staticcheck
-		MaxIdleConnsPerHost: cfg.MaxIdleConnsPerHost,
-		MaxConnsPerHost:     cfg.MaxConnsPerHost,
-		//nolint:staticcheck
-		IdleConnTimeout: cfg.IdleConnTimeout,
-		//nolint:staticcheck
-		DisableKeepAlives:    cfg.DisableKeepAlives,
+		Timeout:              cfg.Timeout,
+		Headers:              toHeadersMap(cfg.Headers),
+		MaxIdleConns:         keepalive.MaxIdleConns,
+		MaxIdleConnsPerHost:  keepalive.MaxIdleConnsPerHost,
+		MaxConnsPerHost:      cfg.MaxConnsPerHost,
+		IdleConnTimeout:      keepalive.IdleConnTimeout,
+		DisableKeepAlives:    keepalive.Disabled,
 		HTTP2PingTimeout:     cfg.HTTP2PingTimeout,
 		HTTP2ReadIdleTimeout: cfg.HTTP2ReadIdleTimeout,
 		ForceAttemptHTTP2:    cfg.ForceAttemptHTTP2,

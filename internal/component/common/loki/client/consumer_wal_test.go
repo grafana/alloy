@@ -1,9 +1,9 @@
 package client
 
 import (
-	"context"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +12,7 @@ import (
 	"github.com/grafana/dskit/flagext"
 	"github.com/grafana/loki/pkg/push"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -22,7 +23,7 @@ import (
 	"go.uber.org/goleak"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/common/loki/client/internal/marker"
+	"github.com/grafana/alloy/internal/component/common/loki/client/internal/savepoint"
 	"github.com/grafana/alloy/internal/component/common/loki/wal"
 	"github.com/grafana/alloy/internal/loki/util"
 	"github.com/grafana/alloy/internal/runtime/logging"
@@ -30,146 +31,107 @@ import (
 )
 
 func TestWALConsumer(t *testing.T) {
-	walConfig := wal.Config{
-		Dir:           t.TempDir(),
-		MaxSegmentAge: time.Second * 10,
-		WatchConfig:   wal.DefaultWatchConfig,
-	}
-	// start all necessary resources
-	testEndpointConfig, rwReceivedReqs, closeServer := newServerAndEndpointConfig(t)
-
-	consumer, err := NewWALConsumer(logging.NewSlogNop(), prometheus.NewRegistry(), walConfig, testEndpointConfig)
-	require.NoError(t, err)
-
-	receivedRequests := util.NewSyncSlice[util.RemoteWriteRequest]()
-	go func() {
-		for req := range rwReceivedReqs {
-			receivedRequests.Append(req)
-		}
-	}()
-
-	defer func() {
-		consumer.Stop()
-		closeServer()
-	}()
-
-	var testLabels = model.LabelSet{
-		"wal_enabled": "true",
-	}
-	var totalLines = 100
-	for i := range totalLines {
-		require.NoError(
-			t,
-			consumer.ConsumeEntry(
-				t.Context(),
-				loki.Entry{
-					Labels: testLabels,
-					Entry: push.Entry{
-						Timestamp: time.Now(),
-						Line:      fmt.Sprintf("line%d", i),
-					},
-				},
-			),
+	runConsumerTest(t, func(t *testing.T, consume consumeFunc) {
+		var (
+			dir       = t.TempDir()
+			logger    = logging.NewSlogNop()
+			reg       = prometheus.NewRegistry()
+			walConfig = wal.Config{
+				MaxSegmentAge: time.Second * 10,
+				WatchConfig:   wal.DefaultWatchConfig,
+			}
 		)
-	}
 
-	require.Eventually(t, func() bool {
-		return receivedRequests.Length() == totalLines
-	}, 5*time.Second, time.Second, "timed out waiting for requests to be received")
+		wl, err := wal.New(logger, reg, dir)
+		require.NoError(t, err)
+		defer wl.Close()
 
-	var seenEntries = map[string]struct{}{}
-	// assert over rw received entries
-	defer receivedRequests.DoneIterate()
-	for _, req := range receivedRequests.StartIterate() {
-		require.Len(t, req.Request.Streams, 1, "expected 1 stream requests to be received")
-		require.Len(t, req.Request.Streams[0].Entries, 1, "expected 1 entry in the only stream received per request")
-		require.Equal(t, `{wal_enabled="true"}`, req.Request.Streams[0].Labels)
-		seenEntries[req.Request.Streams[0].Entries[0].Line] = struct{}{}
-	}
-	require.Len(t, seenEntries, totalLines)
+		testEndpointConfig, receivedRequests, closeServer := newServerAndEndpointConfig(t)
+		consumer, err := NewWALConsumer(logger, reg, wl, walConfig, testEndpointConfig)
+		require.NoError(t, err)
+		consumer.Start()
+
+		defer func() {
+			consumer.Stop()
+			closeServer()
+		}()
+
+		entries := newTestEntries(model.LabelSet{"wal_enabled": "true"}, 50)
+		require.NoError(t, consume(t.Context(), consumer, entries))
+		requireReceivedEntries(t, receivedRequests, entries)
+	})
 }
 
 func TestWALConsumer_MultipleConfigs(t *testing.T) {
-	testEndpointConfig, rwReceivedReqs, closeServer := newServerAndEndpointConfig(t)
-	testEndpointConfig2, rwReceivedReqs2, closeServer2 := newServerAndEndpointConfig(t)
-	testEndpointConfig2.Name = "test-client-2"
+	runConsumerTest(t, func(t *testing.T, consume consumeFunc) {
+		testEndpointConfig, receivedRequests, closeServer := newServerAndEndpointConfig(t)
+		testEndpointConfig2, receivedRequests2, closeServer2 := newServerAndEndpointConfig(t)
+		testEndpointConfig2.Name = "test-client-2"
 
-	walConfig := wal.Config{
-		Dir:           t.TempDir(),
-		WatchConfig:   wal.DefaultWatchConfig,
-		MaxSegmentAge: time.Second * 10,
-	}
-
-	consumer, err := NewWALConsumer(logging.NewSlogNop(), prometheus.NewRegistry(), walConfig, testEndpointConfig, testEndpointConfig2)
-	require.NoError(t, err)
-
-	receivedRequests := util.NewSyncSlice[util.RemoteWriteRequest]()
-	ctx, cancel := context.WithCancel(t.Context())
-	go func(ctx context.Context) {
-		for {
-			select {
-			case req := <-rwReceivedReqs:
-				receivedRequests.Append(req)
-			case req := <-rwReceivedReqs2:
-				receivedRequests.Append(req)
-			case <-ctx.Done():
-				return
+		var (
+			dir       = t.TempDir()
+			logger    = logging.NewSlogNop()
+			reg       = prometheus.NewRegistry()
+			walConfig = wal.Config{
+				WatchConfig:   wal.DefaultWatchConfig,
+				MaxSegmentAge: time.Second * 10,
 			}
-		}
-	}(ctx)
-
-	defer func() {
-		consumer.Stop()
-		closeServer()
-		closeServer2()
-		cancel()
-	}()
-
-	var testLabels = model.LabelSet{
-		"pizza-flavour": "fugazzeta",
-	}
-	var totalLines = 100
-	for i := range totalLines {
-		require.NoError(
-			t,
-			consumer.ConsumeEntry(t.Context(),
-				loki.Entry{
-					Labels: testLabels,
-					Entry: push.Entry{
-						Timestamp: time.Now(),
-						Line:      fmt.Sprintf("line%d", i),
-					},
-				}),
 		)
-	}
 
-	// times 2 due to endpoint being run
-	expectedTotalLines := totalLines * 2
-	require.Eventually(t, func() bool {
-		return receivedRequests.Length() == expectedTotalLines
-	}, 5*time.Second, time.Second, "timed out waiting for requests to be received")
+		wl, err := wal.New(logger, reg, dir)
+		require.NoError(t, err)
+		defer wl.Close()
 
-	var seenEntries int
-	// assert over rw received entries
-	defer receivedRequests.DoneIterate()
-	for _, req := range receivedRequests.StartIterate() {
-		require.Len(t, req.Request.Streams, 1, "expected 1 stream requests to be received")
-		require.Len(t, req.Request.Streams[0].Entries, 1, "expected 1 entry in the only stream received per request")
-		seenEntries += 1
-	}
-	require.Equal(t, seenEntries, expectedTotalLines)
+		consumer, err := NewWALConsumer(logger, reg, wl, walConfig, testEndpointConfig, testEndpointConfig2)
+		require.NoError(t, err)
+		consumer.Start()
+
+		defer func() {
+			consumer.Stop()
+			closeServer()
+			closeServer2()
+		}()
+
+		entries := newTestEntries(model.LabelSet{"pizza-flavour": "fugazzeta"}, 100)
+		require.NoError(t, consume(t.Context(), consumer, entries))
+		requireReceivedEntries(t, receivedRequests, entries)
+		requireReceivedEntries(t, receivedRequests2, entries)
+	})
 }
 
 func TestWALConsumer_InvalidConfig(t *testing.T) {
 	t.Run("no endpoints", func(t *testing.T) {
-		_, err := NewWALConsumer(logging.NewSlogNop(), prometheus.NewRegistry(), wal.Config{})
+		var (
+			dir       = t.TempDir()
+			logger    = logging.NewSlogNop()
+			reg       = prometheus.NewRegistry()
+			walConfig = wal.Config{}
+		)
+
+		wl, err := wal.New(logger, reg, dir)
+		require.NoError(t, err)
+		defer wl.Close()
+
+		_, err = NewWALConsumer(logger, reg, wl, walConfig)
 		require.Error(t, err)
 	})
 
 	t.Run("repeated endpoints", func(t *testing.T) {
 		host, _ := url.Parse("http://localhost:3100")
-		config := Config{URL: flagext.URLValue{URL: host}}
-		_, err := NewWALConsumer(logging.NewSlogNop(), prometheus.NewRegistry(), wal.Config{}, config, config)
+
+		var (
+			dir       = t.TempDir()
+			logger    = logging.NewSlogNop()
+			reg       = prometheus.NewRegistry()
+			walConfig = wal.Config{}
+			config    = Config{URL: flagext.URLValue{URL: host}}
+		)
+
+		wl, err := wal.New(logger, reg, dir)
+		require.NoError(t, err)
+		defer wl.Close()
+
+		_, err = NewWALConsumer(logger, reg, wl, walConfig, config, config)
 		require.Error(t, err)
 	})
 }
@@ -271,11 +233,12 @@ func TestWALEndpoint(t *testing.T) {
 			}
 
 			logger := autil.TestAlloyLogger(t).Slog()
-			marker := marker.NewNopTracker()
+			tracker := savepoint.NewNopTracker()
 
-			endpoint, err := newEndpoint(newMetrics(reg), cfg, logger, marker)
+			endpoint, err := newEndpoint(newMetrics(reg), cfg, logger, tracker)
 			require.NoError(t, err)
-			adapter := newWalEndpointAdapter(endpoint, logger, newWALEndpointMetrics(reg).CurryWithId("test"), marker)
+			adapter := newWalEndpointAdapter(endpoint, logger, newWALEndpointMetrics(reg).CurryWithId("test"), tracker)
+			adapter.start()
 
 			//labels := model.LabelSet{"app": "test"}
 			lines := make([]string, 0, tc.numLines)
@@ -344,21 +307,21 @@ func BenchmarkEndpointImplementations(b *testing.B) {
 		},
 	} {
 		b.Run(name, func(b *testing.B) {
-			b.Run("implementation=wal_nil_marker_handler", func(b *testing.B) {
-				runWALEndpointBenchCase(b, bc, func(t *testing.B) marker.Tracker {
-					return marker.NewNopTracker()
+			b.Run("implementation=wal_nop_tracker", func(b *testing.B) {
+				runWALEndpointBenchCase(b, bc, func(t *testing.B) savepoint.Tracker {
+					return savepoint.NewNopTracker()
 				})
 			})
 
-			b.Run("implementation=wal_marker_handler", func(b *testing.B) {
-				runWALEndpointBenchCase(b, bc, func(t *testing.B) marker.Tracker {
+			b.Run("implementation=wal_segment_tracker", func(b *testing.B) {
+				runWALEndpointBenchCase(b, bc, func(t *testing.B) savepoint.Tracker {
 					dir := b.TempDir()
 					nopLogger := logging.NewSlogNop()
 
-					f, err := marker.NewFile(nopLogger, dir)
+					f, err := savepoint.NewFile(nopLogger, dir)
 					require.NoError(b, err)
 
-					return marker.NewSegmentTracker(f, time.Minute, nopLogger, marker.NewMetrics(nil).CurryWithId("test"))
+					return savepoint.NewSegmentTracker(f, "test", time.Minute, nopLogger, savepoint.NewMetrics(nil))
 				})
 			})
 
@@ -369,7 +332,7 @@ func BenchmarkEndpointImplementations(b *testing.B) {
 	}
 }
 
-func runWALEndpointBenchCase(b *testing.B, bc testCase, mhFactory func(t *testing.B) marker.Tracker) {
+func runWALEndpointBenchCase(b *testing.B, bc testCase, trackerFactory func(t *testing.B) savepoint.Tracker) {
 	reg := prometheus.NewRegistry()
 
 	// Create a buffer channel where we do enqueue received requests
@@ -414,11 +377,12 @@ func runWALEndpointBenchCase(b *testing.B, bc testCase, mhFactory func(t *testin
 	}
 
 	logger := logging.NewSlogNop()
-	marker := mhFactory(b)
+	tracker := trackerFactory(b)
 
-	endpoint, err := newEndpoint(newMetrics(reg), cfg, logger, marker)
+	endpoint, err := newEndpoint(newMetrics(reg), cfg, logger, tracker)
 	require.NoError(b, err)
-	adapter := newWalEndpointAdapter(endpoint, logger, newWALEndpointMetrics(reg).CurryWithId("test"), marker)
+	adapter := newWalEndpointAdapter(endpoint, logger, newWALEndpointMetrics(reg).CurryWithId("test"), tracker)
+	adapter.start()
 
 	//labels := model.LabelSet{"app": "test"}
 	var lines []string
@@ -508,8 +472,9 @@ func runEndpointBenchCase(b *testing.B, bc testCase) {
 	}
 
 	m := newMetrics(reg)
-	endpoint, err := newEndpoint(m, cfg, logging.NewSlogNop(), marker.NewNopTracker())
+	endpoint, err := newEndpoint(m, cfg, logging.NewSlogNop(), savepoint.NewNopTracker())
 	require.NoError(b, err)
+	endpoint.start()
 
 	//labels := model.LabelSet{"app": "test"}
 	var lines []string
@@ -547,64 +512,76 @@ func runEndpointBenchCase(b *testing.B, bc testCase) {
 }
 
 func TestWALConsumer_StopWithFullSendQueue(t *testing.T) {
-	const (
-		drainTimeout = time.Second
-	)
+	runConsumerTest(t, func(t *testing.T, consume consumeFunc) {
+		const (
+			drainTimeout = time.Second
+		)
 
-	server, blocked, release := newBlockedServer()
-	defer server.Close()
-	defer release()
+		server, blocked, release := newBlockedServer()
+		defer server.Close()
+		defer release()
 
-	serverURL, err := url.Parse(server.URL)
-	require.NoError(t, err)
+		serverURL, err := url.Parse(server.URL)
+		require.NoError(t, err)
 
-	walConfig := wal.Config{
-		Dir:           t.TempDir(),
-		MaxSegmentAge: time.Minute,
-		WatchConfig: wal.WatchConfig{
-			MinReadFrequency: 10 * time.Millisecond,
-			MaxReadFrequency: 50 * time.Millisecond,
-			DrainTimeout:     drainTimeout,
-		},
-	}
+		dir := t.TempDir()
+		walConfig := wal.Config{
+			MaxSegmentAge: time.Minute,
+			WatchConfig: wal.WatchConfig{
+				MinReadFrequency: 10 * time.Millisecond,
+				MaxReadFrequency: 50 * time.Millisecond,
+				DrainTimeout:     drainTimeout,
+			},
+		}
 
-	endpointConfig := Config{
-		Name: "test-client",
-		URL:  flagext.URLValue{URL: serverURL},
-		// Long enough that the in-flight request stays parked for the whole test.
-		Timeout:   time.Minute,
-		BatchSize: 1,
-		BackoffConfig: backoff.Config{
-			MinBackoff: time.Millisecond,
-			MaxBackoff: 10 * time.Millisecond,
-			MaxRetries: 0,
-		},
-		QueueConfig: QueueConfig{
-			Capacity:        1,
-			MinShards:       1,
-			DrainTimeout:    drainTimeout,
-			BlockOnOverflow: true,
-		},
-	}
+		endpointConfig := Config{
+			Name: "test-client",
+			URL:  flagext.URLValue{URL: serverURL},
+			// Long enough that the in-flight request stays parked for the whole test.
+			Timeout:   time.Minute,
+			BatchSize: 1,
+			BackoffConfig: backoff.Config{
+				MinBackoff: time.Millisecond,
+				MaxBackoff: 10 * time.Millisecond,
+				MaxRetries: 0,
+			},
+			QueueConfig: QueueConfig{
+				Capacity:        1,
+				MinShards:       1,
+				DrainTimeout:    drainTimeout,
+				BlockOnOverflow: true,
+			},
+		}
 
-	consumer, err := NewWALConsumer(logging.NewSlogNop(), prometheus.NewRegistry(), walConfig, endpointConfig)
-	require.NoError(t, err)
+		var (
+			logger = logging.NewSlogNop()
+			reg    = prometheus.NewRegistry()
+		)
 
-	feedUntilBlocked(t, blocked, consumer)
+		wl, err := wal.New(logger, reg, dir)
+		require.NoError(t, err)
+		defer wl.Close()
 
-	stopped := make(chan struct{})
-	go func() {
-		consumer.StopAndDrain()
-		close(stopped)
-	}()
+		consumer, err := NewWALConsumer(logger, reg, wl, walConfig, endpointConfig)
+		require.NoError(t, err)
+		consumer.Start()
 
-	// A healthy shutdown costs at most the WAL drain timeout plus the queue drain timeout.
-	select {
-	case <-stopped:
-	case <-time.After(5 * (drainTimeout + drainTimeout)):
-		release()
-		t.Fatal("StopAndDrain did not finish in time")
-	}
+		feedUntilBlocked(t, blocked, consumer, consume)
+
+		stopped := make(chan struct{})
+		go func() {
+			consumer.StopAndDrain()
+			close(stopped)
+		}()
+
+		// A healthy shutdown costs at most the WAL drain timeout plus the queue drain timeout.
+		select {
+		case <-stopped:
+		case <-time.After(5 * (drainTimeout + drainTimeout)):
+			release()
+			t.Fatal("StopAndDrain did not finish in time")
+		}
+	})
 }
 
 func TestWALConsumer_NoLeakOnFailedEndpoint(t *testing.T) {
@@ -613,12 +590,14 @@ func TestWALConsumer_NoLeakOnFailedEndpoint(t *testing.T) {
 	host, err := url.Parse("http://localhost:3100")
 	require.NoError(t, err)
 
-	walConfig := wal.Config{
-		Dir:           t.TempDir(),
-		MaxSegmentAge: time.Second * 10,
-		WatchConfig:   wal.DefaultWatchConfig,
-	}
 	var (
+		dir       = t.TempDir()
+		logger    = logging.NewSlogNop()
+		reg       = prometheus.NewRegistry()
+		walConfig = wal.Config{
+			MaxSegmentAge: time.Second * 10,
+			WatchConfig:   wal.DefaultWatchConfig,
+		}
 		cfg = Config{URL: flagext.URLValue{URL: host}}
 		// HTTPClientConfig.Validate allows at most one bearer token source, so
 		// creating the endpoint for this config fails.
@@ -631,11 +610,37 @@ func TestWALConsumer_NoLeakOnFailedEndpoint(t *testing.T) {
 		}
 	)
 
+	wl, err := wal.New(logger, reg, dir)
+	require.NoError(t, err)
+	defer wl.Close()
+
 	// Using same config twice.
-	_, err = NewWALConsumer(logging.NewSlogNop(), prometheus.NewRegistry(), walConfig, cfg, cfg)
+	_, err = NewWALConsumer(logger, reg, wl, walConfig, cfg, cfg)
 	require.Error(t, err)
 
 	// Using two different configs but endpoint cannot be created by the second one.
-	_, err = NewWALConsumer(logging.NewSlogNop(), prometheus.NewRegistry(), walConfig, cfg, invalidClientCfg)
+	_, err = NewWALConsumer(logger, reg, wl, walConfig, cfg, invalidClientCfg)
 	require.Error(t, err)
+}
+
+func TestWALEndpointAdapter_StreamNotFound(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	// Entries for an unknown stream never reach the endpoint or the tracker.
+	adapter := newWalEndpointAdapter(nil, logging.NewSlogNop(), newWALEndpointMetrics(reg).CurryWithId("test"), nil)
+
+	expected := func(count int) string {
+		return fmt.Sprintf(`
+# HELP loki_write_wal_entries_stream_not_found_total Number of log entries read from the WAL and dropped because their stream was not found.
+# TYPE loki_write_wal_entries_stream_not_found_total counter
+loki_write_wal_entries_stream_not_found_total{id="test"} %d
+`, count)
+	}
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(expected(0)), "loki_write_wal_entries_stream_not_found_total"))
+
+	require.NoError(t, adapter.AppendEntries(t.Context(), wal.RefEntries{
+		Ref:     chunks.HeadSeriesRef(1),
+		Entries: []push.Entry{{Timestamp: time.Now(), Line: "a"}, {Timestamp: time.Now(), Line: "b"}},
+	}, 0))
+
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(expected(2)), "loki_write_wal_entries_stream_not_found_total"))
 }

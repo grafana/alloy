@@ -1,0 +1,38 @@
+SQL Server showplan XML generated from a cursor declaration shaped like:
+
+```
+DECLARE live_orders CURSOR DYNAMIC FOR
+SELECT OrderID
+FROM Orders
+WHERE Status = 'open'
+```
+
+Dynamic cursors have no worktable: their only operation is a FetchQuery that
+reads the base table directly on every fetch.
+
+-- stmt_cursor_fetch_only.xml --
+<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan">
+  <BatchSequence>
+    <Batch>
+      <Statements>
+        <StmtCursor StatementText="DECLARE live_orders CURSOR DYNAMIC FOR SELECT OrderID FROM Orders WHERE Status = &apos;open&apos;" StatementId="1" StatementCompId="1" StatementType="DECLARE CURSOR">
+          <CursorPlan CursorName="live_orders" CursorActualType="Dynamic" CursorRequestedType="Dynamic" CursorConcurrency="Optimistic" ForwardOnly="false">
+            <Operation OperationType="FetchQuery">
+              <QueryPlan>
+                <RelOp PhysicalOp="Clustered Index Seek" LogicalOp="Clustered Index Seek" EstimateRows="1" EstimatedTotalSubtreeCost="0.0033">
+                  <OutputList />
+                  <IndexScan Ordered="1" ScanDirection="FORWARD">
+                    <Object Database="[Shop]" Schema="[dbo]" Table="[Orders]" Index="[PK_Orders]" IndexKind="Clustered" Storage="RowStore" />
+                    <Predicate>
+                      <ScalarOperator ScalarString="[Shop].[dbo].[Orders].[Status]=N&apos;open&apos;" />
+                    </Predicate>
+                  </IndexScan>
+                </RelOp>
+              </QueryPlan>
+            </Operation>
+          </CursorPlan>
+        </StmtCursor>
+      </Statements>
+    </Batch>
+  </BatchSequence>
+</ShowPlanXML>

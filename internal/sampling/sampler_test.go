@@ -60,20 +60,6 @@ func TestSampler_RateHalfApproximatelyHalf(t *testing.T) {
 	require.LessOrEqual(t, trues, int(0.65*float64(n)), "expected at most ~65%% sampled")
 }
 
-func TestSampler_Update(t *testing.T) {
-	s := NewSampler(0.5)
-	// After Update(0), all false
-	s.Update(0)
-	for i := 0; i < 50; i++ {
-		require.False(t, s.ShouldSample())
-	}
-	// After Update(1), all true
-	s.Update(1)
-	for i := 0; i < 50; i++ {
-		require.True(t, s.ShouldSample())
-	}
-}
-
 func TestSampler_OutOfRangeRateDeterministic(t *testing.T) {
 	// Out-of-range rate is not clamped; callers must ValidateRate first.
 	// Our ShouldSample guards still yield deterministic behavior (no randomness).

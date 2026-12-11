@@ -28,6 +28,7 @@ import (
 	"github.com/prometheus/prometheus/util/zeropool"
 	"go.uber.org/atomic"
 
+	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
 	"github.com/grafana/alloy/internal/util"
 )
 
@@ -445,12 +446,8 @@ func (w *Storage) loadWAL(r *wlog.Reader, duplicateRefToValidRef map[chunks.Head
 				// stripeSeries.exemplars in the next block by using setLatestExemplar.
 				continue
 			default:
-				errCh <- &wlog.CorruptionErr{
-					Err:     fmt.Errorf("invalid record type %v", dec.Type(rec)),
-					Segment: r.Segment(),
-					Offset:  r.Offset(),
-				}
-				return
+				// Unknown record type, probably from a newer version. Treating it as
+				// corruption would discard the rest of the WAL.
 			}
 		}
 	}()
@@ -619,9 +616,10 @@ func (w *Storage) Appender(_ context.Context) storage.Appender {
 	return w.appenderPool.Get().(storage.Appender)
 }
 
-// AppenderV2 implements storage.Storage. The WAL does not support AppenderV2.
-func (w *Storage) AppenderV2(_ context.Context) storage.AppenderV2 {
-	panic("AppenderV2 not implemented for WAL storage")
+// AppenderV2 implements storage.Storage. The WAL has no native AppenderV2, so
+// this adapts its V1 appender.
+func (w *Storage) AppenderV2(ctx context.Context) storage.AppenderV2 {
+	return adapter.AppenderV1AsV2(w.Appender(ctx))
 }
 
 // StartTime always returns 0, nil. It is implemented for compatibility with
@@ -681,11 +679,15 @@ func (w *Storage) Truncate(mint int64) error {
 
 	w.metrics.checkpointCreationTotal.Inc()
 
-	// Pass false to disable Prometheus start-timestamp (ST) native storage, an
-	// experimental, off-by-default upstream feature. TODO: expose it as config,
-	// matching how upstream documents the feature flag:
+	// Start-timestamp (ST) native storage is an experimental, off-by-default
+	// upstream feature. TODO: expose it as config, matching how upstream
+	// documents the feature flag:
 	// https://prometheus.io/docs/prometheus/latest/feature_flags/#start-timestamp-st-native-storage
-	if _, err = wlog.Checkpoint(w.logger, w.wal, first, last, keep, mint, false); err != nil {
+	const enableSTStorage = false
+	// Alloy does not read the min valid time record, so skip writing it.
+	const writeMinValidTime = false
+
+	if _, err = wlog.Checkpoint(w.logger, w.wal, first, last, keep, mint, enableSTStorage, writeMinValidTime); err != nil {
 		w.metrics.checkpointCreationFail.Inc()
 		var cerr *wlog.CorruptionErr
 		if errors.As(err, &cerr) {

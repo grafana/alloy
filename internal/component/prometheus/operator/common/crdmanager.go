@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/grafana/ckit/shard"
 	"github.com/grafana/dskit/backoff"
 	promopv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
@@ -26,6 +27,7 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/grafana/alloy/internal/component"
 	commonk8s "github.com/grafana/alloy/internal/component/common/kubernetes"
@@ -38,6 +40,13 @@ import (
 	"github.com/grafana/alloy/internal/service/labelstore"
 	"github.com/grafana/alloy/internal/util"
 )
+
+// controller-runtime prints a warning and stack trace if its global logger is
+// never set. It is shared by all prometheus.operator components, so a
+// component logger can't be used here.
+func init() {
+	log.SetLogger(logr.Discard())
+}
 
 type crdManagerInterface interface {
 	Run(ctx context.Context) error
@@ -118,6 +127,10 @@ type crdManager struct {
 	args    *operator.Arguments
 	cluster cluster.Cluster
 
+	// scrapeClasses indexes args.ScrapeClasses. A new manager is created
+	// whenever the arguments change, so it is built once here.
+	scrapeClasses operator.ScrapeClassIndex
+
 	client     kubernetes.Interface
 	k8sFactory K8sFactory
 
@@ -158,6 +171,7 @@ func newCrdManager(opts component.Options, cluster cluster.Cluster, logger *slog
 		clusteringUpdated:      make(chan struct{}, 1),
 		ls:                     ls,
 		k8sFactory:             defaultK8sFactory,
+		scrapeClasses:          operator.NewScrapeClassIndex(args.ScrapeClasses),
 		serviceMonitorSettings: defaultServiceMonitorSettings,
 		serviceMonitorArbitraryFileAccessWarnings: map[string]string{},
 	}
@@ -539,6 +553,7 @@ func (c *crdManager) addPodMonitor(pm *promopv1.PodMonitor) {
 		Client:                   &c.args.Client,
 		AdditionalRelabelConfigs: c.args.RelabelConfigs,
 		ScrapeOptions:            c.args.Scrape,
+		ScrapeClasses:            c.scrapeClasses,
 	}
 	mapKeys := []string{}
 	for i, ep := range pm.Spec.PodMetricsEndpoints {
@@ -581,7 +596,11 @@ func (c *crdManager) onUpdatePodMonitor(oldObj, newObj any) {
 }
 
 func (c *crdManager) onDeletePodMonitor(obj any) {
-	pm := obj.(*promopv1.PodMonitor)
+	pm, ok := deletedObject[*promopv1.PodMonitor](obj)
+	if !ok {
+		c.logger.Warn("unexpected object in pod monitor delete event", "type", fmt.Sprintf("%T", obj))
+		return
+	}
 	c.clearConfigs(pm.Namespace, pm.Name)
 	if err := c.apply(); err != nil {
 		c.logger.Error("error applying scrape configs after deleting", "name", pm.Name, "err", err)
@@ -601,6 +620,7 @@ func (c *crdManager) addServiceMonitor(sm *promopv1.ServiceMonitor) {
 		AllowArbitraryFileAccess: serviceMonitorSettings.AllowArbitraryFileAccess,
 		AdditionalRelabelConfigs: c.args.RelabelConfigs,
 		ScrapeOptions:            c.args.Scrape,
+		ScrapeClasses:            c.scrapeClasses,
 	}
 
 	for i, ep := range sm.Spec.Endpoints {
@@ -686,7 +706,11 @@ func (c *crdManager) onUpdateServiceMonitor(oldObj, newObj any) {
 }
 
 func (c *crdManager) onDeleteServiceMonitor(obj any) {
-	pm := obj.(*promopv1.ServiceMonitor)
+	pm, ok := deletedObject[*promopv1.ServiceMonitor](obj)
+	if !ok {
+		c.logger.Warn("unexpected object in service monitor delete event", "type", fmt.Sprintf("%T", obj))
+		return
+	}
 	c.clearConfigs(pm.Namespace, pm.Name)
 	c.clearServiceMonitorArbitraryFileAccessWarnings(pm.Namespace, pm.Name)
 	if err := c.apply(); err != nil {
@@ -713,6 +737,7 @@ func (c *crdManager) addProbe(p *promopv1.Probe) {
 		Client:                   &c.args.Client,
 		AdditionalRelabelConfigs: c.args.RelabelConfigs,
 		ScrapeOptions:            c.args.Scrape,
+		ScrapeClasses:            c.scrapeClasses,
 	}
 	var pmc *config.ScrapeConfig
 	pmc, err = gen.GenerateProbeConfig(p)
@@ -747,7 +772,11 @@ func (c *crdManager) onUpdateProbe(oldObj, newObj any) {
 }
 
 func (c *crdManager) onDeleteProbe(obj any) {
-	pm := obj.(*promopv1.Probe)
+	pm, ok := deletedObject[*promopv1.Probe](obj)
+	if !ok {
+		c.logger.Warn("unexpected object in probe delete event", "type", fmt.Sprintf("%T", obj))
+		return
+	}
 	c.clearConfigs(pm.Namespace, pm.Name)
 	if err := c.apply(); err != nil {
 		c.logger.Error("error applying scrape configs after deleting", "name", pm.Name, "err", err)
@@ -761,6 +790,7 @@ func (c *crdManager) addScrapeConfig(pm *promopv1alpha1.ScrapeConfig) {
 		Client:                   &c.args.Client,
 		AdditionalRelabelConfigs: c.args.RelabelConfigs,
 		ScrapeOptions:            c.args.Scrape,
+		ScrapeClasses:            c.scrapeClasses,
 	}
 	mapKeys := []string{}
 	scrapeConfigs, errs := gen.GenerateScrapeConfigConfigs(pm)
@@ -801,11 +831,26 @@ func (c *crdManager) onUpdateScrapeConfig(oldObj, newObj any) {
 }
 
 func (c *crdManager) onDeleteScrapeConfig(obj any) {
-	pm := obj.(*promopv1alpha1.ScrapeConfig)
+	pm, ok := deletedObject[*promopv1alpha1.ScrapeConfig](obj)
+	if !ok {
+		c.logger.Warn("unexpected object in scrape config delete event", "type", fmt.Sprintf("%T", obj))
+		return
+	}
 	c.clearConfigs(pm.Namespace, pm.Name)
 	if err := c.apply(); err != nil {
 		c.logger.Error("error applying scrape configs after deleting", "name", pm.Name, "err", err)
 	}
+}
+
+// deletedObject returns the object from an informer delete event. When the
+// informer misses the delete, it passes a cache.DeletedFinalStateUnknown
+// holding the last known state instead of the object itself.
+func deletedObject[T any](obj any) (T, bool) {
+	if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	o, ok := obj.(T)
+	return o, ok
 }
 
 func (c *crdManager) clearConfigs(ns, name string) {

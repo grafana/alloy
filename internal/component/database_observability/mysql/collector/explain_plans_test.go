@@ -1,7 +1,11 @@
 package collector
 
 import (
+	"database/sql"
+	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,22 +19,6 @@ import (
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/internal/util/syncbuffer"
 )
-
-func stringPtr(s string) *string {
-	return &s
-}
-
-func floatPtr(f float64) *float64 {
-	return &f
-}
-
-func explainPlanAccessTypePtr(s database_observability.ExplainPlanAccessType) *database_observability.ExplainPlanAccessType {
-	return &s
-}
-
-func explainPlanJoinAlgorithmPtr(s database_observability.ExplainPlanJoinAlgorithm) *database_observability.ExplainPlanJoinAlgorithm {
-	return &s
-}
 
 func TestExplainPlansRedactor(t *testing.T) {
 	tests := []struct {
@@ -299,1208 +287,216 @@ func TestExplainPlansRedactor(t *testing.T) {
 
 func TestExplainPlansOutput(t *testing.T) {
 	t.Run("invalid json", func(t *testing.T) {
-		notJsonData := []byte("not json data")
-		logger := util.TestAlloyLogger(t).Slog()
-		_, err := newExplainPlansOutput(logger, notJsonData)
-		require.Error(t, err)
+		_, err := newExplainPlansOutput(util.TestAlloyLogger(t).Slog(), []byte("not json data"))
 		require.ErrorContains(t, err, "failed to get query block: Key path not found")
 	})
 
 	t.Run("unknown operation", func(t *testing.T) {
-		logger := util.TestAlloyLogger(t).Slog()
-		explainPlanOutput, err := newExplainPlansOutput(logger, []byte("{\"query_block\": {\"operation\": \"some unknown thing we've never seen before.\"}}"))
+		output, err := newExplainPlansOutput(util.TestAlloyLogger(t).Slog(), []byte(`{"query_block":{"operation":"unknown"}}`))
 		require.NoError(t, err)
-		require.Equal(t, database_observability.ExplainPlanOutputOperationUnknown, explainPlanOutput.Operation)
+		require.Equal(t, database_observability.ExplainPlanOutputOperationUnknown, output.Operation)
 	})
 
 	t.Run("zero rows", func(t *testing.T) {
-		logger := util.TestAlloyLogger(t).Slog()
-		_, err := newExplainPlansOutput(logger, []byte("{\"query_block\": {\"message\": \"no matching row in const table\"}}"))
+		_, err := newExplainPlansOutput(util.TestAlloyLogger(t).Slog(), []byte(`{"query_block":{"message":"no matching row in const table"}}`))
 		require.NoError(t, err)
 	})
+}
 
-	currentTime := time.Now().Format(time.RFC3339)
-	tests := []struct {
-		dbVersion string
-		digest    string
-		fname     string
-		result    *database_observability.ExplainPlanOutput
-	}{
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "complex_aggregation_with_case",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationGroupingOperation,
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-									Details: database_observability.ExplainPlanNodeDetails{
-										JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-									},
-									Children: []database_observability.ExplainPlanNode{
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("d"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
-												EstimatedRows: 9,
-												EstimatedCost: floatPtr(1.90),
-												KeyUsed:       stringPtr("dept_name"),
-											},
-										},
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("de"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-												EstimatedRows: 37253,
-												EstimatedCost: floatPtr(57154.49),
-												KeyUsed:       stringPtr("dept_no"),
-												Condition:     stringPtr("( `employees` . `de` . `to_date` = date ? )"),
-											},
-										},
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("e"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-										EstimatedRows: 37253,
-										EstimatedCost: floatPtr(98133.43),
-										KeyUsed:       stringPtr("PRIMARY"),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "complex_join_with_aggregate_subquery",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationGroupingOperation,
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-									Details: database_observability.ExplainPlanNodeDetails{
-										JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-									},
-									Children: []database_observability.ExplainPlanNode{
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("d"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
-												EstimatedRows: 9,
-												EstimatedCost: floatPtr(1.90),
-												KeyUsed:       stringPtr("dept_name"),
-											},
-										},
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("de"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-												EstimatedRows: 37253,
-												EstimatedCost: floatPtr(57154.49),
-												KeyUsed:       stringPtr("dept_no"),
-												Condition:     stringPtr("( `employees` . `de` . `to_date` = date ? )"),
-											},
-										},
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("e"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-										EstimatedRows: 37253,
-										EstimatedCost: floatPtr(98133.43),
-										KeyUsed:       stringPtr("PRIMARY"),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "complex_query_with_multiple_conditions_and_functions",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationOrderingOperation,
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationGroupingOperation,
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-									Details: database_observability.ExplainPlanNodeDetails{
-										JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-									},
-									Children: []database_observability.ExplainPlanNode{
-										{
-											Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-											Details: database_observability.ExplainPlanNodeDetails{
-												JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-											},
-											Children: []database_observability.ExplainPlanNode{
-												{
-													Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-													Details: database_observability.ExplainPlanNodeDetails{
-														JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-													},
-													Children: []database_observability.ExplainPlanNode{
-														{
-															Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-															Details: database_observability.ExplainPlanNodeDetails{
-																JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-															},
-															Children: []database_observability.ExplainPlanNode{
-																{
-																	Operation: database_observability.ExplainPlanOutputOperationTableScan,
-																	Details: database_observability.ExplainPlanNodeDetails{
-																		Alias:         stringPtr("de"),
-																		AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-																		EstimatedRows: 33114,
-																		EstimatedCost: floatPtr(33851.30),
-																		Condition:     stringPtr("( `employees` . `de` . `to_date` = date ? )"),
-																	},
-																},
-																{
-																	Operation: database_observability.ExplainPlanOutputOperationTableScan,
-																	Details: database_observability.ExplainPlanNodeDetails{
-																		Alias:         stringPtr("t"),
-																		AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-																		EstimatedRows: 4920,
-																		EstimatedCost: floatPtr(71886.48),
-																		KeyUsed:       stringPtr("PRIMARY"),
-																		Condition:     stringPtr("( `employees` . `t` . `to_date` = date ? )"),
-																	},
-																},
-															},
-														},
-														{
-															Operation: database_observability.ExplainPlanOutputOperationTableScan,
-															Details: database_observability.ExplainPlanNodeDetails{
-																Alias:         stringPtr("d"),
-																AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-																EstimatedRows: 4920,
-																EstimatedCost: floatPtr(77299.46),
-																KeyUsed:       stringPtr("PRIMARY"),
-															},
-														},
-													},
-												},
-												{
-													Operation: database_observability.ExplainPlanOutputOperationTableScan,
-													Details: database_observability.ExplainPlanNodeDetails{
-														Alias:         stringPtr("e"),
-														AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-														EstimatedRows: 1640,
-														EstimatedCost: floatPtr(82708.26),
-														KeyUsed:       stringPtr("PRIMARY"),
-														Condition:     stringPtr("( `employees` . `e` . `hire_date` > date ? )"),
-													},
-												},
-											},
-										},
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("s"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-												EstimatedRows: 1542,
-												EstimatedCost: floatPtr(85905.59),
-												KeyUsed:       stringPtr("PRIMARY"),
-												Condition:     stringPtr("( `employees` . `s` . `to_date` = date ? )"),
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "complex_subquery_in_select_clause",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationTableScan,
-					Details: database_observability.ExplainPlanNodeDetails{
-						Alias:         stringPtr("e"),
-						AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRange),
-						EstimatedRows: 49,
-						EstimatedCost: floatPtr(10.86),
-						KeyUsed:       stringPtr("PRIMARY"),
-						Condition:     stringPtr("( `employees` . `e` . `emp_no` < ? )"),
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "conditional_aggregation_with_case",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationOrderingOperation,
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationGroupingOperation,
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("employees"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-										EstimatedRows: 299556,
-										EstimatedCost: floatPtr(30884.60),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "correlated_subquery",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-					Details: database_observability.ExplainPlanNodeDetails{
-						JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-					},
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("e"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-										EstimatedRows: 299556,
-										EstimatedCost: floatPtr(30884.60),
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("t"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-										EstimatedRows: 44514,
-										EstimatedCost: floatPtr(374955.51),
-										KeyUsed:       stringPtr("PRIMARY"),
-										Condition:     stringPtr("( `employees` . `t` . `to_date` = date ? )"),
-									},
-								},
-							},
-						},
-						{
-							Operation: database_observability.ExplainPlanOutputOperationTableScan,
-							Details: database_observability.ExplainPlanNodeDetails{
-								Alias:      stringPtr("<subquery2>"),
-								AccessType: explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-								KeyUsed:    stringPtr("<auto_distinct_key>"),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationMaterializedSubquery,
-									Children: []database_observability.ExplainPlanNode{
-										{
-											Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-											Details: database_observability.ExplainPlanNodeDetails{
-												JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-											},
-											Children: []database_observability.ExplainPlanNode{
-												{
-													Operation: database_observability.ExplainPlanOutputOperationTableScan,
-													Details: database_observability.ExplainPlanNodeDetails{
-														Alias:         stringPtr("salaries"),
-														AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-														EstimatedRows: 94604,
-														EstimatedCost: floatPtr(289962.60),
-														Condition:     stringPtr("( ( `employees` . `salaries` . `to_date` = date ? ) and ( `employees` . `salaries` . `salary` > ? ) )"),
-													},
-												},
-												{
-													Operation: database_observability.ExplainPlanOutputOperationTableScan,
-													Details: database_observability.ExplainPlanNodeDetails{
-														Alias:         stringPtr("titles"),
-														AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-														EstimatedRows: 140585,
-														EstimatedCost: floatPtr(400924.92),
-														KeyUsed:       stringPtr("PRIMARY"),
-													},
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "date_manipulation_with_conditions",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationTableScan,
-					Details: database_observability.ExplainPlanNodeDetails{
-						Alias:         stringPtr("e"),
-						AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-						EstimatedRows: 99842,
-						EstimatedCost: floatPtr(30884.60),
-						Condition:     stringPtr("( ( month ( `employees` . `e` . `hire_date` ) = < cache > ( month ( curdate ( ) ) ) ) and ( `employees` . `e` . `hire_date` < date ? ) )"),
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "derived_table_with_aggregates",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-					Details: database_observability.ExplainPlanNodeDetails{
-						JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-					},
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-									Details: database_observability.ExplainPlanNodeDetails{
-										JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-									},
-									Children: []database_observability.ExplainPlanNode{
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("de"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-												EstimatedRows: 33114,
-												EstimatedCost: floatPtr(33851.30),
-												Condition:     stringPtr("( `employees` . `de` . `to_date` = date ? )"),
-											},
-										},
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("s"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-												EstimatedRows: 31146,
-												EstimatedCost: floatPtr(98405.51),
-												KeyUsed:       stringPtr("PRIMARY"),
-												Condition:     stringPtr("( `employees` . `s` . `to_date` = date ? )"),
-											},
-										},
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("e"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-										EstimatedRows: 31146,
-										EstimatedCost: floatPtr(132640.69),
-										KeyUsed:       stringPtr("PRIMARY"),
-									},
-								},
-							},
-						},
-						{
-							Operation: database_observability.ExplainPlanOutputOperationTableScan,
-							Details: database_observability.ExplainPlanNodeDetails{
-								Alias:         stringPtr("dept_salary_stats"),
-								AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-								EstimatedRows: 138443,
-								EstimatedCost: floatPtr(278020.70),
-								KeyUsed:       stringPtr("<auto_key1>"),
-								Condition:     stringPtr("( `employees` . `s` . `salary` > `dept_salary_stats` . `avg_salary` )"),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationMaterializedSubquery,
-									Children: []database_observability.ExplainPlanNode{
-										{
-											Operation: database_observability.ExplainPlanOutputOperationGroupingOperation,
-											Children: []database_observability.ExplainPlanNode{
-												{
-													Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-													Details: database_observability.ExplainPlanNodeDetails{
-														JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-													},
-													Children: []database_observability.ExplainPlanNode{
-														{
-															Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-															Details: database_observability.ExplainPlanNodeDetails{
-																JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-															},
-															Children: []database_observability.ExplainPlanNode{
-																{
-																	Operation: database_observability.ExplainPlanOutputOperationTableScan,
-																	Details: database_observability.ExplainPlanNodeDetails{
-																		Alias:         stringPtr("de"),
-																		AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-																		EstimatedRows: 33114,
-																		EstimatedCost: floatPtr(33851.30),
-																		Condition:     stringPtr("( `employees` . `de` . `to_date` = date ? )"),
-																	},
-																},
-																{
-																	Operation: database_observability.ExplainPlanOutputOperationTableScan,
-																	Details: database_observability.ExplainPlanNodeDetails{
-																		Alias:         stringPtr("s"),
-																		AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-																		EstimatedRows: 31146,
-																		EstimatedCost: floatPtr(98405.51),
-																		KeyUsed:       stringPtr("PRIMARY"),
-																		Condition:     stringPtr("( `employees` . `s` . `to_date` = date ? )"),
-																	},
-																},
-															},
-														},
-														{
-															Operation: database_observability.ExplainPlanOutputOperationTableScan,
-															Details: database_observability.ExplainPlanNodeDetails{
-																Alias:         stringPtr("d"),
-																AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-																EstimatedRows: 31146,
-																EstimatedCost: floatPtr(132667.05),
-																KeyUsed:       stringPtr("PRIMARY"),
-															},
-														},
-													},
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "distinct_with_multiple_joins",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationOrderingOperation,
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationDuplicatesRemoval,
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-									Details: database_observability.ExplainPlanNodeDetails{
-										JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-									},
-									Children: []database_observability.ExplainPlanNode{
-										{
-											Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-											Details: database_observability.ExplainPlanNodeDetails{
-												JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-											},
-											Children: []database_observability.ExplainPlanNode{
-												{
-													Operation: database_observability.ExplainPlanOutputOperationTableScan,
-													Details: database_observability.ExplainPlanNodeDetails{
-														Alias:         stringPtr("de"),
-														AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-														EstimatedRows: 33114,
-														EstimatedCost: floatPtr(33851.30),
-														Condition:     stringPtr("( `employees` . `de` . `to_date` = date ? )"),
-													},
-												},
-												{
-													Operation: database_observability.ExplainPlanOutputOperationTableScan,
-													Details: database_observability.ExplainPlanNodeDetails{
-														Alias:         stringPtr("t"),
-														AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-														EstimatedRows: 4920,
-														EstimatedCost: floatPtr(71886.48),
-														KeyUsed:       stringPtr("PRIMARY"),
-														Condition:     stringPtr("( `employees` . `t` . `to_date` = date ? )"),
-													},
-												},
-											},
-										},
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("d"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-												EstimatedRows: 4920,
-												EstimatedCost: floatPtr(77299.46),
-												KeyUsed:       stringPtr("PRIMARY"),
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "group_by_with_having",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationGroupingOperation,
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("d"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
-										EstimatedRows: 9,
-										EstimatedCost: floatPtr(1.90),
-										KeyUsed:       stringPtr("dept_name"),
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("de"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-										EstimatedRows: 37253,
-										EstimatedCost: floatPtr(57154.49),
-										KeyUsed:       stringPtr("dept_no"),
-										Condition:     stringPtr("( `employees` . `de` . `to_date` = date ? )"),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "join_and_order",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationOrderingOperation,
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-									Details: database_observability.ExplainPlanNodeDetails{
-										JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-									},
-									Children: []database_observability.ExplainPlanNode{
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("d"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
-												EstimatedRows: 9,
-												EstimatedCost: floatPtr(1.90),
-												KeyUsed:       stringPtr("dept_name"),
-											},
-										},
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("de"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-												EstimatedRows: 37253,
-												EstimatedCost: floatPtr(57154.49),
-												KeyUsed:       stringPtr("dept_no"),
-												Condition:     stringPtr("( `employees` . `de` . `to_date` = date ? )"),
-											},
-										},
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("e"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-										EstimatedRows: 37253,
-										EstimatedCost: floatPtr(98133.43),
-										KeyUsed:       stringPtr("PRIMARY"),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "multiple_aggregate_functions_with_having",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationGroupingOperation,
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("t"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-										EstimatedRows: 44260,
-										EstimatedCost: floatPtr(45512.50),
-										Condition:     stringPtr("( `employees` . `t` . `to_date` = date ? )"),
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("s"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-										EstimatedRows: 41630,
-										EstimatedCost: floatPtr(131795.52),
-										KeyUsed:       stringPtr("PRIMARY"),
-										Condition:     stringPtr("( `employees` . `s` . `to_date` = date ? )"),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "multiple_joins_with_date_functions",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-					Details: database_observability.ExplainPlanNodeDetails{
-						JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-					},
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("d"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
-										EstimatedRows: 9,
-										EstimatedCost: floatPtr(1.90),
-										KeyUsed:       stringPtr("dept_name"),
-										// JoinType is unknown, we could run the tree explain plan as well to determine this.
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("de"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-										EstimatedRows: 37253,
-										EstimatedCost: floatPtr(57154.49),
-										KeyUsed:       stringPtr("dept_no"),
-										Condition:     stringPtr("( `employees` . `de` . `to_date` = date ? )"),
-										// JoinType is unknown, we could run the tree explain plan as well to determine this.
-									},
-								},
-							},
-						},
-						{
-							Operation: database_observability.ExplainPlanOutputOperationTableScan,
-							Details: database_observability.ExplainPlanNodeDetails{
-								Alias:         stringPtr("e"),
-								AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-								EstimatedRows: 37253,
-								EstimatedCost: floatPtr(98133.43),
-								KeyUsed:       stringPtr("PRIMARY"),
-								Condition:     stringPtr("( year ( `employees` . `e` . `hire_date` ) = ? )"),
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "nested_subqueries_with_exists",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-					Details: database_observability.ExplainPlanNodeDetails{
-						JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-					},
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("dm"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
-										EstimatedRows: 24,
-										EstimatedCost: floatPtr(3.51),
-										KeyUsed:       stringPtr("PRIMARY"),
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("s"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeRef),
-										EstimatedRows: 7,
-										EstimatedCost: floatPtr(50.19),
-										KeyUsed:       stringPtr("PRIMARY"),
-										Condition:     stringPtr("( ( `employees` . `s` . `to_date` = date ? ) and ( `employees` . `s` . `salary` > ? ) )"),
-									},
-								},
-							},
-						},
-						{
-							Operation: database_observability.ExplainPlanOutputOperationTableScan,
-							Details: database_observability.ExplainPlanNodeDetails{
-								Alias:         stringPtr("e"),
-								AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-								EstimatedRows: 1,
-								EstimatedCost: floatPtr(58.57),
-								KeyUsed:       stringPtr("PRIMARY"),
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "self_join_with_date_comparison",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-					Details: database_observability.ExplainPlanNodeDetails{
-						JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-					},
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationHashJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmHash),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-									Details: database_observability.ExplainPlanNodeDetails{
-										JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-									},
-									Children: []database_observability.ExplainPlanNode{
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("de1"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-												EstimatedRows: 33114,
-												EstimatedCost: floatPtr(33851.30),
-												Condition:     stringPtr("( `employees` . `de1` . `to_date` = date ? )"),
-											},
-										},
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("e1"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-												EstimatedRows: 33114,
-												EstimatedCost: floatPtr(70249.00),
-												KeyUsed:       stringPtr("PRIMARY"),
-											},
-										},
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("de2"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-										EstimatedRows: 137069612,
-										EstimatedCost: floatPtr(110342868.42),
-										Condition:     stringPtr("( ( `employees` . `de2` . `dept_no` = `employees` . `de1` . `dept_no` ) and ( `employees` . `de2` . `to_date` = date ? ) and ( `employees` . `de1` . `emp_no` < `employees` . `de2` . `emp_no` ) )"),
-									},
-								},
-							},
-						},
-						{
-							Operation: database_observability.ExplainPlanOutputOperationTableScan,
-							Details: database_observability.ExplainPlanNodeDetails{
-								Alias:         stringPtr("e2"),
-								AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-								EstimatedRows: 13706961,
-								EstimatedCost: floatPtr(124053965.42),
-								KeyUsed:       stringPtr("PRIMARY"),
-								Condition:     stringPtr("( `employees` . `e2` . `hire_date` = `employees` . `e1` . `hire_date` )"),
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "string_functions_with_grouping",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationOrderingOperation,
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationGroupingOperation,
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("employees"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-										EstimatedRows: 299556,
-										EstimatedCost: floatPtr(30884.60),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "subquery_with_aggregate",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-					Details: database_observability.ExplainPlanNodeDetails{
-						JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-					},
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationTableScan,
-							Details: database_observability.ExplainPlanNodeDetails{
-								Alias:         stringPtr("s"),
-								AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-								EstimatedRows: 94604,
-								EstimatedCost: floatPtr(289962.60),
-								Condition:     stringPtr("( ( `employees` . `s` . `to_date` = date ? ) and ( `employees` . `s` . `salary` > ( select ( avg ( `employees` . `salaries` . `salary` ) * ? ) from `employees` . `salaries` ) ) )"),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationAttachedSubquery,
-									Children: []database_observability.ExplainPlanNode{
-										{
-											Operation: database_observability.ExplainPlanOutputOperationTableScan,
-											Details: database_observability.ExplainPlanNodeDetails{
-												Alias:         stringPtr("salaries"),
-												AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-												EstimatedRows: 2838426,
-												EstimatedCost: floatPtr(289962.60),
-											},
-										},
-									},
-								},
-							},
-						},
-						{
-							Operation: database_observability.ExplainPlanOutputOperationTableScan,
-							Details: database_observability.ExplainPlanNodeDetails{
-								Alias:         stringPtr("e"),
-								AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-								EstimatedRows: 94604,
-								EstimatedCost: floatPtr(394027.81),
-								KeyUsed:       stringPtr("PRIMARY"),
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			dbVersion: "8.0.32",
-			digest:    "1234567890",
-			fname:     "union_with_different_conditions",
-			result: &database_observability.ExplainPlanOutput{
-				Metadata: database_observability.ExplainPlanMetadataInfo{
-					DatabaseEngine:   "MySQL",
-					DatabaseVersion:  "8.0.32",
-					QueryIdentifier:  "1234567890",
-					GeneratedAt:      currentTime,
-					ProcessingResult: database_observability.ExplainProcessingResultSuccess,
-				},
-				Plan: database_observability.ExplainPlanNode{
-					Operation: database_observability.ExplainPlanOutputOperationUnion,
-					Children: []database_observability.ExplainPlanNode{
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("dm"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-										EstimatedRows: 2,
-										EstimatedCost: floatPtr(3.40),
-										Condition:     stringPtr("( `employees` . `dm` . `to_date` = date ? )"),
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("e"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-										EstimatedRows: 2,
-										EstimatedCost: floatPtr(6.04),
-										KeyUsed:       stringPtr("PRIMARY"),
-									},
-								},
-							},
-						},
-						{
-							Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
-							Details: database_observability.ExplainPlanNodeDetails{
-								JoinAlgorithm: explainPlanJoinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
-							},
-							Children: []database_observability.ExplainPlanNode{
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("t"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeAll),
-										EstimatedRows: 4426,
-										EstimatedCost: floatPtr(45512.50),
-										Condition:     stringPtr("( ( `employees` . `t` . `to_date` = date ? ) and ( `employees` . `t` . `title` = ? ) )"),
-									},
-								},
-								{
-									Operation: database_observability.ExplainPlanOutputOperationTableScan,
-									Details: database_observability.ExplainPlanNodeDetails{
-										Alias:         stringPtr("e"),
-										AccessType:    explainPlanAccessTypePtr(database_observability.ExplainPlanAccessTypeEqRef),
-										EstimatedRows: 4426,
-										EstimatedCost: floatPtr(50381.16),
-										KeyUsed:       stringPtr("PRIMARY"),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		// TODO: Window functions yet. However, mysql workbench also does not visualize them. Maybe we can add support for them in the future.
+func TestMySQLAccessTypeOperation(t *testing.T) {
+	tests := map[string]database_observability.ExplainPlanOutputOperation{
+		"system":          "Single Row (system constant)",
+		"const":           "Single Row (constant)",
+		"eq_ref":          "Unique Key Lookup",
+		"ref":             "Non-Unique Key Lookup",
+		"fulltext":        "Fulltext Index Search",
+		"ref_or_null":     "Key Lookup + Fetch NULL Values",
+		"index_merge":     "Index Merge",
+		"unique_subquery": "Unique Key Lookup into table of subquery",
+		"index_subquery":  "Non-Unique Key Lookup into table of subquery",
+		"range":           "Index Range Scan",
+		"index":           "Full Index Scan",
+		"ALL":             "Full Table Scan",
+		"unexpected":      database_observability.ExplainPlanOutputOperationUnknown,
 	}
 
-	for _, test := range tests {
-		t.Run(test.fname, func(t *testing.T) {
-			archive, err := txtar.ParseFile(fmt.Sprintf("./testdata/explain_plan/%s.txtar", test.fname))
+	for accessType, expectedOperation := range tests {
+		t.Run(accessType, func(t *testing.T) {
+			tableJSON := fmt.Sprintf(`{"table_name":"t","access_type":%q}`, accessType)
+			node, err := parseTableNode(util.TestAlloyLogger(t).Slog(), []byte(tableJSON))
 			require.NoError(t, err)
-			require.Equal(t, 1, len(archive.Files))
-			jsonFile := archive.Files[0]
-			require.Equal(t, fmt.Sprintf("%s.json", test.fname), jsonFile.Name)
-			jsonData := jsonFile.Data
-			logger := util.TestAlloyLogger(t).Slog()
-			output, err := newExplainPlansOutput(logger, jsonData)
-			require.NoError(t, err, "Failed generate explain plan output: %s", test.fname)
-			require.Equal(t, test.result.Plan, *output)
+			require.Equal(t, expectedOperation, node.Operation)
+			require.Equal(t, strings.ToLower(accessType), string(*node.Details.AccessType))
 		})
 	}
+}
+
+func TestMySQLNestedLoopNormalization(t *testing.T) {
+	output := loadMySQLExplainPlanFixture(t, "join_and_order")
+
+	require.Equal(t, database_observability.ExplainPlanOutputOperationOrderingOperation, output.Operation)
+	require.InDelta(t, 37253.59, *output.Details.EstimatedCost, 0.001)
+	require.Len(t, output.Children, 1)
+
+	e := output.Children[0]
+	require.Equal(t, database_observability.ExplainPlanOutputOperation("Unique Key Lookup"), e.Operation)
+	require.Equal(t, "e", *e.Details.Alias)
+	require.Equal(t, database_observability.ExplainPlanJoinAlgorithmNestedLoop, *e.Details.JoinAlgorithm)
+	require.InDelta(t, 40978.94, *e.Details.EstimatedCost, 0.001)
+	require.Len(t, e.Children, 1)
+
+	de := e.Children[0]
+	require.Equal(t, database_observability.ExplainPlanOutputOperation("Non-Unique Key Lookup"), de.Operation)
+	require.Equal(t, "de", *de.Details.Alias)
+	require.Equal(t, database_observability.ExplainPlanJoinAlgorithmNestedLoop, *de.Details.JoinAlgorithm)
+	require.InDelta(t, 57152.59, *de.Details.EstimatedCost, 0.001)
+	require.Len(t, de.Children, 1)
+
+	d := de.Children[0]
+	require.Equal(t, database_observability.ExplainPlanOutputOperation("Full Index Scan"), d.Operation)
+	require.Equal(t, "d", *d.Details.Alias)
+	require.Nil(t, d.Details.JoinAlgorithm)
+	require.InDelta(t, 1.9, *d.Details.EstimatedCost, 0.001)
+	require.Empty(t, d.Children)
+
+	require.InDelta(t, 135387.02, sumExplainPlanCosts(output), 0.001)
+}
+
+func TestMySQLExplicitHashJoinIsPreserved(t *testing.T) {
+	output := loadMySQLExplainPlanFixture(t, "self_join_with_date_comparison")
+
+	require.Equal(t, 1, countExplainPlanOperations(output, database_observability.ExplainPlanOutputOperationHashJoin))
+	require.Zero(t, countExplainPlanOperations(output, database_observability.ExplainPlanOutputOperationNestedLoopJoin))
+}
+
+func TestMySQLIndependentlyCostedMaterializedSubquery(t *testing.T) {
+	output := loadMySQLExplainPlanFixture(t, "materialized_subquery_with_duplicates_removal")
+
+	require.Equal(t, database_observability.ExplainPlanOutputOperationOrderingOperation, output.Operation)
+	require.Nil(t, output.Details.EstimatedCost)
+	require.Len(t, output.Children, 1)
+
+	outerLookup := output.Children[0]
+	require.Equal(t, database_observability.ExplainPlanOutputOperation("Non-Unique Key Lookup"), outerLookup.Operation)
+	require.Equal(t, "rl", *outerLookup.Details.Alias)
+	require.InDelta(t, 81784.59, *outerLookup.Details.EstimatedCost, 0.001)
+	require.Len(t, outerLookup.Children, 2)
+
+	outerScan := outerLookup.Children[0]
+	require.Equal(t, database_observability.ExplainPlanOutputOperation("Index Range Scan"), outerScan.Operation)
+	require.InDelta(t, 14051.77, *outerScan.Details.EstimatedCost, 0.001)
+
+	materializedSubquery := outerLookup.Children[1]
+	require.Equal(t, database_observability.ExplainPlanOutputOperationMaterializedSubquery, materializedSubquery.Operation)
+	require.Len(t, materializedSubquery.Children, 1)
+
+	subqueryOrdering := materializedSubquery.Children[0]
+	require.Equal(t, database_observability.ExplainPlanOutputOperationOrderingOperation, subqueryOrdering.Operation)
+	require.Nil(t, subqueryOrdering.Details.EstimatedCost)
+	require.Len(t, subqueryOrdering.Children, 1)
+
+	duplicatesRemoval := subqueryOrdering.Children[0]
+	require.Equal(t, database_observability.ExplainPlanOutputOperationDuplicatesRemoval, duplicatesRemoval.Operation)
+	require.InDelta(t, 2304463.25, *duplicatesRemoval.Details.EstimatedCost, 0.001)
+
+	require.InDelta(t, 2634900.96, sumExplainPlanCosts(output), 0.02)
+}
+
+func TestMySQLCostsReconcileWithQueryCost(t *testing.T) {
+	tests := map[string]float64{
+		"conditional_aggregation_with_case": 330440.60,
+		"correlated_subquery":               868450.61,
+		"derived_table_with_aggregates":     278020.69,
+		"join_and_order":                    135387.02,
+		"subquery_with_aggregate":           394027.81,
+	}
+
+	for fixture, queryCost := range tests {
+		t.Run(fixture, func(t *testing.T) {
+			output := loadMySQLExplainPlanFixture(t, fixture)
+			require.InDelta(t, queryCost, sumExplainPlanCosts(output), 0.02)
+		})
+	}
+}
+
+func TestMySQLExplainPlanFixtures(t *testing.T) {
+	fixtures := []string{
+		"complex_aggregation_with_case",
+		"complex_join_with_aggregate_subquery",
+		"complex_query_with_multiple_conditions_and_functions",
+		"complex_subquery_in_select_clause",
+		"conditional_aggregation_with_case",
+		"correlated_subquery",
+		"date_manipulation_with_conditions",
+		"derived_table_with_aggregates",
+		"distinct_with_multiple_joins",
+		"group_by_with_having",
+		"join_and_order",
+		"materialized_subquery_with_duplicates_removal",
+		"multiple_aggregate_functions_with_having",
+		"multiple_joins_with_date_functions",
+		"nested_subqueries_with_exists",
+		"self_join_with_date_comparison",
+		"string_functions_with_grouping",
+		"subquery_with_aggregate",
+		"union_with_different_conditions",
+	}
+
+	for _, fixture := range fixtures {
+		t.Run(fixture, func(t *testing.T) {
+			output := loadMySQLExplainPlanFixture(t, fixture)
+			actual, err := json.Marshal(output)
+			require.NoError(t, err)
+			expected, err := os.ReadFile(fmt.Sprintf("./testdata/explain_plan_expected/%s.json", fixture))
+			require.NoError(t, err)
+			require.JSONEq(t, string(expected), string(actual))
+			require.Zero(t, countExplainPlanOperations(output, database_observability.ExplainPlanOutputOperationNestedLoopJoin))
+		})
+	}
+}
+
+func TestMySQLTableCostValidation(t *testing.T) {
+	logger := util.TestAlloyLogger(t).Slog()
+
+	withoutCost, err := parseTableNode(logger, []byte(`{"table_name":"t","access_type":"ALL"}`))
+	require.NoError(t, err)
+	require.Nil(t, withoutCost.Details.EstimatedCost)
+
+	_, err = parseTableNode(logger, []byte(`{"table_name":"t","access_type":"ALL","cost_info":{"prefix_cost":"invalid"}}`))
+	require.ErrorContains(t, err, "failed to parse estimated cost as float")
+}
+
+func loadMySQLExplainPlanFixture(t *testing.T, name string) database_observability.ExplainPlanNode {
+	t.Helper()
+	archive, err := txtar.ParseFile(fmt.Sprintf("./testdata/explain_plan/%s.txtar", name))
+	require.NoError(t, err)
+	require.Len(t, archive.Files, 1)
+
+	output, err := newExplainPlansOutput(util.TestAlloyLogger(t).Slog(), archive.Files[0].Data)
+	require.NoError(t, err)
+	return *output
+}
+
+func countExplainPlanOperations(node database_observability.ExplainPlanNode, operation database_observability.ExplainPlanOutputOperation) int {
+	count := 0
+	if node.Operation == operation {
+		count++
+	}
+	for _, child := range node.Children {
+		count += countExplainPlanOperations(child, operation)
+	}
+	return count
+}
+
+func sumExplainPlanCosts(node database_observability.ExplainPlanNode) float64 {
+	var total float64
+	if node.Details.EstimatedCost != nil {
+		total = *node.Details.EstimatedCost
+	}
+	for _, child := range node.Children {
+		total += sumExplainPlanCosts(child)
+	}
+	return total
 }
 
 func TestExplainPlans(t *testing.T) {
@@ -1519,7 +515,6 @@ func TestExplainPlans(t *testing.T) {
 			ScrapeInterval:  time.Second,
 			PerScrapeRatio:  1,
 			EntryHandler:    lokiClient,
-			DBVersion:       "8.0.32",
 			InitialLookback: lastSeen,
 		})
 		require.NoError(t, err)
@@ -1593,7 +588,6 @@ func TestExplainPlansSkipsTruncatedQueries(t *testing.T) {
 		ScrapeInterval:  time.Second,
 		PerScrapeRatio:  1,
 		EntryHandler:    lokiClient,
-		DBVersion:       "8.0.32",
 		InitialLookback: lastSeen,
 	})
 	require.NoError(t, err)
@@ -1651,7 +645,6 @@ func TestExplainPlansSkipsNonSelectQueries(t *testing.T) {
 		ScrapeInterval:  time.Second,
 		PerScrapeRatio:  1,
 		EntryHandler:    lokiClient,
-		DBVersion:       "8.0.32",
 		InitialLookback: lastSeen,
 	})
 	require.NoError(t, err)
@@ -1744,7 +737,6 @@ func TestExplainPlansSkipsNoRowResult(t *testing.T) {
 		ScrapeInterval:  time.Second,
 		PerScrapeRatio:  1,
 		EntryHandler:    lokiClient,
-		DBVersion:       "8.0.32",
 		InitialLookback: lastSeen,
 	})
 	require.NoError(t, err)
@@ -1798,7 +790,6 @@ func TestExplainPlansPassesQueriesBeginningInSelect(t *testing.T) {
 		ScrapeInterval:  time.Second,
 		PerScrapeRatio:  1,
 		EntryHandler:    lokiClient,
-		DBVersion:       "8.0.32",
 		InitialLookback: lastSeen,
 	})
 	require.NoError(t, err)
@@ -1859,7 +850,6 @@ func TestExplainPlansPassesQueriesBeginningInWith(t *testing.T) {
 		ScrapeInterval:  time.Second,
 		PerScrapeRatio:  1,
 		EntryHandler:    lokiClient,
-		DBVersion:       "8.0.32",
 		InitialLookback: lastSeen,
 	})
 	require.NoError(t, err)
@@ -1908,7 +898,6 @@ func TestExplainPlansThrottling(t *testing.T) {
 		c, err := NewExplainPlans(ExplainPlansArguments{
 			Logger:       util.TestAlloyLogger(t).Slog(),
 			EntryHandler: lokiClient,
-			DBVersion:    "8.0.32",
 		})
 		require.NoError(t, err)
 		c.now = func() time.Time { return base }
@@ -1948,7 +937,6 @@ func TestExplainPlansThrottling(t *testing.T) {
 			Logger:         util.TestAlloyLogger(t).Slog(),
 			PerScrapeRatio: 1,
 			EntryHandler:   lokiClient,
-			DBVersion:      "8.0.32",
 		})
 		require.NoError(t, err)
 
@@ -2041,7 +1029,6 @@ func TestExplainPlansThrottling(t *testing.T) {
 			PerScrapeRatio:  1,
 			InitialLookback: base.Add(-time.Hour),
 			EntryHandler:    lokiClient,
-			DBVersion:       "8.0.32",
 		})
 		require.NoError(t, err)
 		c.now = func() time.Time { return base }
@@ -2184,7 +1171,6 @@ func TestBatchSizeLimitsProcessing(t *testing.T) {
 		ScrapeInterval: time.Second,
 		PerScrapeRatio: 1,
 		EntryHandler:   lokiClient,
-		DBVersion:      "8.0.32",
 	})
 	require.NoError(t, err)
 
@@ -2254,4 +1240,256 @@ func TestSchemaDenylist(t *testing.T) {
 	c.populateQueryCache(t.Context())
 	require.Equal(t, 1, len(c.queryCache))
 	require.Equal(t, 0, len(c.queryDenylist))
+}
+
+func TestSchemaAllowlist(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lastSeen := time.Now().Add(-time.Hour)
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	c, err := NewExplainPlans(ExplainPlansArguments{
+		DB:              db,
+		Logger:          util.TestAlloyLogger(t).Slog(),
+		ScrapeInterval:  time.Second,
+		PerScrapeRatio:  1,
+		IncludeSchemas:  []string{"allowed_schema"},
+		EntryHandler:    lokiClient,
+		InitialLookback: lastSeen,
+	})
+	require.NoError(t, err)
+
+	mock.ExpectQuery(fmt.Sprintf(selectDigestsForExplainPlan, buildSchemaFilterClause(nil, []string{"allowed_schema"}, "SCHEMA_NAME"))).WithArgs(lastSeen).RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{
+		"schema_name",
+		"digest",
+		"query_sample_text",
+		"last_seen",
+	}).AddRow(
+		"allowed_schema",
+		"some_digest2",
+		"select * from some_table where id = 2",
+		lastSeen,
+	))
+
+	require.NoError(t, c.populateQueryCache(t.Context()))
+	require.Equal(t, 1, len(c.queryCache))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// showWarningsColumns are the columns SHOW WARNINGS returns.
+var showWarningsColumns = []string{"Level", "Code", "Message"}
+
+// expectShowWarnings registers the SHOW WARNINGS the collector runs after the EXPLAIN when the
+// warnings are logged.
+func expectShowWarnings(mock sqlmock.Sqlmock, rows *sqlmock.Rows) {
+	mock.ExpectQuery(showWarnings).WillReturnRows(rows)
+}
+
+func TestFetchExplainWarnings(t *testing.T) {
+	newConn := func(t *testing.T) (*sql.Conn, sqlmock.Sqlmock) {
+		t.Helper()
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		conn, err := db.Conn(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn, mock
+	}
+
+	t.Run("skips the rewritten query and keeps messages only for codes known not to carry query text", func(t *testing.T) {
+		conn, mock := newConn(t)
+		expectShowWarnings(mock, sqlmock.NewRows(showWarningsColumns).
+			AddRow("Warning", int64(1739), "Cannot use ref access on index 'ks' due to type or collation conversion on field 's'").
+			AddRow("Warning", int64(1064), "Optimizer hint syntax error near 'abc) */ * FROM t1 WHERE s = 'secret_value'' at line 1").
+			AddRow("Warning", int64(3128), "Unresolved name `zz`@`select#1` for BKA hint").
+			AddRow("Warning", int64(3719), "'utf8' is currently an alias for the character set UTF8MB3, but will be an alias for UTF8MB4 in a future release.").
+			AddRow("Note", int64(1003), "/* select#1 */ select `t1`.`id` AS `id` from `t1` where (`t1`.`s` = 'secret_value')").
+			AddRow("Note", int64(1276), "Field or reference 'w.t1.id' of SELECT #2 was resolved in SELECT #1").
+			AddRow("Warning", int64(1287), "SQL_CALC_FOUND_ROWS is deprecated and will be removed in a future release. Consider using two separate queries instead.").
+			AddRow("Warning", int64(3170), "Memory capacity of 1000 bytes for 'range_optimizer_max_mem_size' exceeded. Range optimization was not done for this query."))
+
+		warnings, err := fetchExplainWarnings(t.Context(), conn)
+		require.NoError(t, err)
+		require.False(t, warnings.Truncated)
+		require.Equal(t, []explainWarning{
+			{Level: "Warning", Code: 1739, Message: "Cannot use ref access on index 'ks' due to type or collation conversion on field 's'"},
+			{Level: "Warning", Code: 1064},
+			{Level: "Warning", Code: 3128},
+			{Level: "Warning", Code: 3719},
+			{Level: "Note", Code: 1276, Message: "Field or reference 'w.t1.id' of SELECT #2 was resolved in SELECT #1"},
+			{Level: "Warning", Code: 1287, Message: "SQL_CALC_FOUND_ROWS is deprecated and will be removed in a future release. Consider using two separate queries instead."},
+			{Level: "Warning", Code: 3170, Message: "Memory capacity of 1000 bytes for 'range_optimizer_max_mem_size' exceeded. Range optimization was not done for this query."},
+		}, warnings.List)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("keeps at most maxExplainWarnings warnings and says when there were more", func(t *testing.T) {
+		conn, mock := newConn(t)
+		rows := sqlmock.NewRows(showWarningsColumns)
+		for range maxExplainWarnings + 1 {
+			rows.AddRow("Warning", int64(1287), "deprecated")
+		}
+		expectShowWarnings(mock, rows)
+
+		warnings, err := fetchExplainWarnings(t.Context(), conn)
+		require.NoError(t, err)
+		require.Len(t, warnings.List, maxExplainWarnings)
+		require.True(t, warnings.Truncated)
+	})
+
+	t.Run("does not say there were more when there are exactly maxExplainWarnings", func(t *testing.T) {
+		conn, mock := newConn(t)
+		rows := sqlmock.NewRows(showWarningsColumns)
+		for range maxExplainWarnings {
+			rows.AddRow("Warning", int64(1287), "deprecated")
+		}
+		// The rewritten query comes last and is not a warning that counts.
+		rows.AddRow("Note", int64(1003), "/* select#1 */ select 1")
+		expectShowWarnings(mock, rows)
+
+		warnings, err := fetchExplainWarnings(t.Context(), conn)
+		require.NoError(t, err)
+		require.Len(t, warnings.List, maxExplainWarnings)
+		require.False(t, warnings.Truncated)
+	})
+
+	t.Run("returns no warnings for a statement without any", func(t *testing.T) {
+		conn, mock := newConn(t)
+		expectShowWarnings(mock, sqlmock.NewRows(showWarningsColumns))
+
+		warnings, err := fetchExplainWarnings(t.Context(), conn)
+		require.NoError(t, err)
+		require.Empty(t, warnings.List)
+	})
+
+	t.Run("returns the error of the statement", func(t *testing.T) {
+		conn, mock := newConn(t)
+		mock.ExpectQuery(showWarnings).WillReturnError(fmt.Errorf("connection reset"))
+
+		_, err := fetchExplainWarnings(t.Context(), conn)
+		require.ErrorContains(t, err, "connection reset")
+	})
+}
+
+// newWarningsTestExplainPlans returns a collector with one digest to explain, whose EXPLAIN is
+// already expected. The caller registers what follows the EXPLAIN.
+func newWarningsTestExplainPlans(t *testing.T, level logging.Level, logWarnings bool) (c *ExplainPlans, mock sqlmock.Sqlmock, logs *syncbuffer.Buffer, received func() int) {
+	t.Helper()
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	lastSeen := time.Now().Add(-time.Hour)
+	lokiClient := loki.NewCollectingHandler()
+	t.Cleanup(lokiClient.Stop)
+
+	logs = &syncbuffer.Buffer{}
+	logger, err := logging.New(logs, logging.Options{Level: level, Format: logging.FormatLogfmt})
+	require.NoError(t, err)
+
+	c, err = NewExplainPlans(ExplainPlansArguments{
+		DB:              db,
+		Logger:          logger.Slog(),
+		ScrapeInterval:  time.Second,
+		PerScrapeRatio:  1,
+		EntryHandler:    lokiClient,
+		InitialLookback: lastSeen,
+		LogWarnings:     logWarnings,
+	})
+	require.NoError(t, err)
+
+	mock.ExpectQuery(fmt.Sprintf(selectDigestsForExplainPlan, exclusionClause)).WithArgs(lastSeen).RowsWillBeClosed().
+		WillReturnRows(sqlmock.NewRows([]string{"schema_name", "digest", "query_sample_text", "last_seen"}).
+			AddRow("some_schema", "some_digest", "select * from some_table where id = 1", lastSeen))
+	mock.ExpectExec("USE `some_schema`").WithoutArgs().WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(selectExplainPlanPrefix + "select * from some_table where id = 1").
+		WillReturnRows(sqlmock.NewRows([]string{"json"}).AddRow([]byte(`{"query_block": {"select_id": 1}}`)))
+
+	return c, mock, logs, func() int { return len(lokiClient.Received()) }
+}
+
+func TestExplainPlansLogsWarningsWhenEnabledAtDebugLevel(t *testing.T) {
+	c, mock, logs, received := newWarningsTestExplainPlans(t, logging.LevelDebug, true)
+	expectShowWarnings(mock, sqlmock.NewRows(showWarningsColumns).
+		AddRow("Warning", int64(1739), "Cannot use ref access on index 'ks' due to type or collation conversion on field 's'").
+		AddRow("Warning", int64(1064), "Optimizer hint syntax error near 'abc) */ * FROM t1 WHERE s = 'secret_value'' at line 1").
+		AddRow("Note", int64(1003), "/* select#1 */ select `t1`.`id` AS `id` from `t1` where (`t1`.`s` = 'secret_value')"))
+
+	require.NoError(t, c.fetchExplainPlans(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	out := logs.String()
+	require.Contains(t, out, "db_native_explain_warnings=")
+	require.Contains(t, out, "truncated=false")
+	require.Contains(t, out, "type or collation conversion on field")
+	require.Contains(t, out, `\"code\":1064`, "a warning without a known message is kept by its code")
+
+	// Nothing from the query reaches the log: not the hint error, which quotes the query, and not
+	// the rewritten query.
+	require.NotContains(t, out, "secret_value")
+	require.NotContains(t, out, "Optimizer hint syntax error")
+	require.NotContains(t, out, `\"code\":1003`)
+	require.NotContains(t, out, "level=error")
+
+	// The plan sent to Loki is the one it always was.
+	require.Eventually(t, func() bool { return received() == 1 }, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestExplainPlansSaysWhenWarningsWereTruncated(t *testing.T) {
+	c, mock, logs, received := newWarningsTestExplainPlans(t, logging.LevelDebug, true)
+	rows := sqlmock.NewRows(showWarningsColumns)
+	for range maxExplainWarnings + 5 {
+		rows.AddRow("Warning", int64(1287), "deprecated")
+	}
+	expectShowWarnings(mock, rows)
+
+	require.NoError(t, c.fetchExplainPlans(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Contains(t, logs.String(), "truncated=true")
+	require.Eventually(t, func() bool { return received() == 1 }, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestExplainPlansKeepsThePlanWhenWarningsCannotBeRead(t *testing.T) {
+	c, mock, logs, received := newWarningsTestExplainPlans(t, logging.LevelDebug, true)
+	mock.ExpectQuery(showWarnings).WillReturnError(fmt.Errorf("connection reset"))
+
+	require.NoError(t, c.fetchExplainPlans(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	out := logs.String()
+	require.Contains(t, out, "failed to fetch explain warnings")
+	require.Contains(t, out, "db_native_explain_plan=")
+	require.NotContains(t, out, "db_native_explain_warnings")
+	require.NotContains(t, out, "level=error")
+	require.Eventually(t, func() bool { return received() == 1 }, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestExplainPlansDoesNotReadWarningsUnlessEnabledAtDebugLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		level       logging.Level
+		logWarnings bool
+	}{
+		{name: "debug level, warnings not enabled", level: logging.LevelDebug, logWarnings: false},
+		{name: "info level, warnings enabled", level: logging.LevelInfo, logWarnings: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, mock, logs, received := newWarningsTestExplainPlans(t, tc.level, tc.logWarnings)
+			expectShowWarnings(mock, sqlmock.NewRows(showWarningsColumns))
+
+			require.NoError(t, c.fetchExplainPlans(t.Context()))
+			require.Eventually(t, func() bool { return received() == 1 }, 5*time.Second, 10*time.Millisecond)
+
+			// The one expectation left unmet is the SHOW WARNINGS: it was never run.
+			err := mock.ExpectationsWereMet()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "SHOW WARNINGS")
+			require.NotContains(t, logs.String(), "db_native_explain_warnings")
+		})
+	}
 }

@@ -1,8 +1,8 @@
 name: Check Windows release build
 
 # Builds alloy-windows-amd64.exe through the same toolchain the real release
-# pipeline uses (grafana/alloy-build-image, cross-compiling from Linux via
-# viceroy), then actually runs it on Windows to make sure it starts
+# pipeline uses (grafana/alloy-build-image, cross-compiling from Linux with
+# Zig), then actually runs it on Windows to make sure it starts
 on:
   push:
     branches:
@@ -30,7 +30,7 @@ permissions:
 jobs:
   build_windows_binary:
     name: Build alloy-windows-amd64.exe
-    container: grafana/alloy-build-image:v0.1.35@sha256:9fa2a341b53503ce42cf9900c401d689a68ea67cdec6a20f53d72e3665fb8dc6
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
     runs-on:
       labels: github-hosted-ubuntu-x64-large
     steps:

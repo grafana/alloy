@@ -11,10 +11,11 @@ import (
 
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/component/database_observability"
-	"github.com/grafana/alloy/internal/component/database_observability/postgres/collector"
 	"github.com/grafana/alloy/internal/component/discovery"
 	http_service "github.com/grafana/alloy/internal/service/http"
+	"github.com/grafana/alloy/internal/util/postgresdsn"
 	"github.com/grafana/alloy/syntax/alloytypes"
 )
 
@@ -29,6 +30,10 @@ type databaseConfig struct {
 	// form. It's always empty for `database_instance` blocks, which embed
 	// their own postgres_exporter.
 	targets []discovery.Target
+	// rules holds the relabel rules applied to this database's metrics and
+	// logs. It's always empty in the top-level single-DSN form, which monitors
+	// a single database and so can be relabeled downstream instead.
+	rules []*relabel.Config
 }
 
 // databaseConfigs returns one databaseConfig per monitored database. When no
@@ -49,6 +54,7 @@ func (a Arguments) databaseConfigs() []databaseConfig {
 			name:          db.Name,
 			dsn:           db.DataSourceName,
 			cloudProvider: db.CloudProvider,
+			rules:         db.Rules,
 		})
 	}
 	return cfgs
@@ -144,7 +150,7 @@ func getBaseTarget(opts component.Options, instanceKey, name string) (discovery.
 // instanceKey returns network(hostname:port)/dbname of the Postgres server.
 // This is the same key as used by the postgres static integration.
 func instanceKey(dsn string) (string, error) {
-	s, err := collector.ParseURL(dsn)
+	s, err := postgresdsn.Parse(dsn)
 	if err != nil {
 		return "", fmt.Errorf("cannot parse DSN: %w", err)
 	}

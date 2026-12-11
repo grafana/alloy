@@ -35,7 +35,7 @@ func (splunkhecExporterConverter) ConvertAndAppend(state *State, id componentsta
 		switch val.(type) {
 		case extension.ExtensionHandler:
 			queue := cfg.(*splunkhecexporter.Config).QueueSettings.GetOrInsertDefault()
-			ext := state.LookupExtension(*queue.StorageID)
+			ext := state.LookupExtension(queue.StorageID.Get().ComponentID())
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		}
 		return common.GetAlloyTypesOverrideHook()(val)
@@ -72,23 +72,19 @@ func toSplunkHecExporter(cfg *splunkhecexporter.Config) *splunkhec_config.Splunk
 }
 
 func toSplunkHecHTTPClientArguments(cfg *splunkhecexporter.Config) splunkhec_config.SplunkHecClientArguments {
+	keepalive := effectiveClientKeepalive(cfg.ClientConfig)
 	return splunkhec_config.SplunkHecClientArguments{
-		Endpoint:        cfg.ClientConfig.Endpoint,
-		Timeout:         cfg.ClientConfig.Timeout,
-		ReadBufferSize:  cfg.ClientConfig.ReadBufferSize,
-		WriteBufferSize: cfg.ClientConfig.WriteBufferSize,
-		// Deprecated fields remain the source of truth for an already-unmarshaled ClientConfig.
-		//nolint:staticcheck
-		MaxIdleConns: cfg.ClientConfig.MaxIdleConns,
-		//nolint:staticcheck
-		MaxIdleConnsPerHost: cfg.ClientConfig.MaxIdleConnsPerHost,
+		Endpoint:            cfg.ClientConfig.Endpoint,
+		Timeout:             cfg.ClientConfig.Timeout,
+		ReadBufferSize:      cfg.ClientConfig.ReadBufferSize,
+		WriteBufferSize:     cfg.ClientConfig.WriteBufferSize,
+		MaxIdleConns:        keepalive.MaxIdleConns,
+		MaxIdleConnsPerHost: keepalive.MaxIdleConnsPerHost,
 		MaxConnsPerHost:     cfg.ClientConfig.MaxConnsPerHost,
-		//nolint:staticcheck
-		IdleConnTimeout: cfg.ClientConfig.IdleConnTimeout,
-		//nolint:staticcheck
-		DisableKeepAlives:  cfg.ClientConfig.DisableKeepAlives,
-		InsecureSkipVerify: cfg.ClientConfig.TLS.Insecure,
-		ForceAttemptHTTP2:  cfg.ClientConfig.ForceAttemptHTTP2,
+		IdleConnTimeout:     keepalive.IdleConnTimeout,
+		DisableKeepAlives:   keepalive.Disabled,
+		InsecureSkipVerify:  cfg.ClientConfig.TLS.Insecure,
+		ForceAttemptHTTP2:   cfg.ClientConfig.ForceAttemptHTTP2,
 	}
 }
 

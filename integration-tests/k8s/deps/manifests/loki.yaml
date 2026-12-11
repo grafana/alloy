@@ -62,7 +62,7 @@ spec:
     spec:
       containers:
         - name: loki
-          image: grafana/loki:3.5.5
+          image: grafana/loki:3.5.5@sha256:31628519045e7f28692a7ae73b4a3fd293dccb425585ed5d16ceea3b5c9592e6
           args:
             - "-config.file=/etc/loki/loki.yaml"
             - "-target=all"

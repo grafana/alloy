@@ -306,7 +306,7 @@ The `performance_counters.yaml` file should be a YAML file that represents an ar
 ```
 
 [documentation]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.performancecounter.md
-[raw-strings]: ../../../../get-started/configuration-syntax/expressions/types_and_values/#raw-strings
+[raw-strings]: ../../../../get-started/expressions/types_and_values/#raw-strings
 
 ### `physical_disk`
 
