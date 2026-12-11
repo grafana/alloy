@@ -17,7 +17,24 @@ clean-dist:
 # reference time. Earlier iterations of this file had each target explicitly
 # list these, but it's too easy to forget to set on so this is used to ensure
 # everything needed is always passed through.
-PACKAGING_VARS = RELEASE_BUILD=1 GO_TAGS="$(GO_TAGS)" GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) GOEXPERIMENT=$(GOEXPERIMENT)
+PACKAGING_VARS = RELEASE_BUILD=1 GO_TAGS="$(GO_TAGS)" GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) GOEXPERIMENT=$(GOEXPERIMENT) CGO_LDFLAGS="$(CGO_LDFLAGS)"
+
+# The alloy-build-image container cross-compiles Windows binaries on Linux with Zig (zigcc, x86_64-windows-gnu).
+# Linking statically avoids runtime dependencies on MinGW DLLs such as libssp-0.dll or libwinpthread-1.dll (see grafana/alloy#6972).
+#
+# -lssp comes from the toolchain used before Zig: viceroy's GCC-based mingw-w64 (Debian bullseye).
+# It needed libssp, GCC's stack protector runtime, to resolve the __stack_chk_fail symbol.
+# Zig bundles its own mingw-w64 and links with LLVM, so it doesn't need -lssp.
+# The flag is harmless there and kept so the flags match earlier releases.
+#
+# Native Windows runners use a different, newer mingw64 toolchain. For
+# example, the Windows service integration test job builds natively on a
+# windows-latest runner. That toolchain resolves __stack_chk_fail on its
+# own. It has no standalone libssp.a to link against. Passing -lssp there
+# fails the link with "cannot find -lssp".
+#
+# Add -static -lssp only when the build does not run natively on Windows.
+WINDOWS_CGO_LDFLAGS := $(if $(filter windows,$(shell go env GOHOSTOS)),,-static -lssp)
 
 .PHONY: dist-alloy-mixin-zip
 dist-alloy-mixin-zip:
@@ -32,8 +49,6 @@ dist-alloy-binaries: dist/alloy-linux-amd64                    \
                      dist/alloy-linux-arm64                    \
                      dist/alloy-linux-ppc64le                  \
                      dist/alloy-linux-s390x                    \
-                     dist/alloy-darwin-amd64                   \
-                     dist/alloy-darwin-arm64                   \
                      dist/alloy-windows-amd64.exe              \
                      dist/alloy-freebsd-amd64
 
@@ -61,16 +76,38 @@ dist/alloy-linux-s390x: GOARCH  := s390x
 dist/alloy-linux-s390x: generate-ui
 	$(PACKAGING_VARS) ALLOY_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy
 
+#
+# Alloy release binaries for macOS
+#
+# macOS binaries are built natively on a Mac only. They are not part of `dist`,
+# which runs on Linux inside the build image, so they must be built explicitly
+# with `make alloy-darwin`.
+#
+
+# Fails unless the host running make is macOS. Listed before generate-ui so
+# the check runs before the UI build.
+.PHONY: require-darwin-host
+require-darwin-host:
+ifneq ($(shell go env GOHOSTOS),darwin)
+	$(error macOS binaries must be built natively on a Mac (host is $(shell go env GOHOSTOS)))
+endif
+
+.PHONY: alloy-darwin
+alloy-darwin: dist/alloy-darwin-amd64 \
+              dist/alloy-darwin-arm64
+
 dist/alloy-darwin-amd64: GO_TAGS += netgo embedalloyui
 dist/alloy-darwin-amd64: GOOS    := darwin
 dist/alloy-darwin-amd64: GOARCH  := amd64
-dist/alloy-darwin-amd64: generate-ui
+dist/alloy-darwin-amd64: require-darwin-host generate-ui
 	$(PACKAGING_VARS) ALLOY_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy
 
-dist/alloy-darwin-arm64: GO_TAGS += netgo embedalloyui
-dist/alloy-darwin-arm64: GOOS    := darwin
-dist/alloy-darwin-arm64: GOARCH  := arm64
-dist/alloy-darwin-arm64: generate-ui
+# -ld_classic matches the native arm64 build in .github/workflows/build.yml.
+dist/alloy-darwin-arm64: GO_TAGS     += netgo embedalloyui
+dist/alloy-darwin-arm64: GOOS        := darwin
+dist/alloy-darwin-arm64: GOARCH      := arm64
+dist/alloy-darwin-arm64: CGO_LDFLAGS += -ld_classic
+dist/alloy-darwin-arm64: require-darwin-host generate-ui
 	$(PACKAGING_VARS) ALLOY_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy
 
 # NOTE(rfratto): do not use netgo when building Windows binaries, which
@@ -78,9 +115,10 @@ dist/alloy-darwin-arm64: generate-ui
 #
 # TODO(rfratto): add netgo back to Windows builds if a version of Go is
 # released which natively supports resolving DNS short names on Windows.
-dist/alloy-windows-amd64.exe: GO_TAGS += embedalloyui
-dist/alloy-windows-amd64.exe: GOOS    := windows
-dist/alloy-windows-amd64.exe: GOARCH  := amd64
+dist/alloy-windows-amd64.exe: GO_TAGS    += embedalloyui
+dist/alloy-windows-amd64.exe: GOOS       := windows
+dist/alloy-windows-amd64.exe: GOARCH     := amd64
+dist/alloy-windows-amd64.exe: CGO_LDFLAGS := $(WINDOWS_CGO_LDFLAGS)
 dist/alloy-windows-amd64.exe: generate-ui generate-winmanifest
 	$(PACKAGING_VARS) ALLOY_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy
 
@@ -128,9 +166,10 @@ dist/alloy-boringcrypto-linux-arm64: generate-ui
 
 dist-alloy-service-binaries: dist.temp/alloy-service-windows-amd64.exe
 
-dist.temp/alloy-service-windows-amd64.exe: GO_TAGS += embedalloyui
-dist.temp/alloy-service-windows-amd64.exe: GOOS    := windows
-dist.temp/alloy-service-windows-amd64.exe: GOARCH  := amd64
+dist.temp/alloy-service-windows-amd64.exe: GO_TAGS    += embedalloyui
+dist.temp/alloy-service-windows-amd64.exe: GOOS       := windows
+dist.temp/alloy-service-windows-amd64.exe: GOARCH     := amd64
+dist.temp/alloy-service-windows-amd64.exe: CGO_LDFLAGS := $(WINDOWS_CGO_LDFLAGS)
 dist.temp/alloy-service-windows-amd64.exe: generate-ui generate-winmanifest
 	$(PACKAGING_VARS) SERVICE_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy-service
 
@@ -155,12 +194,15 @@ define generate_alloy_fpm =
 		--after-install packaging/$(1)/control/postinst \
 		--before-remove packaging/$(1)/control/prerm \
 		--config-files /etc/alloy/config.alloy \
+		--config-files /etc/alloy/config.yaml \
 		--config-files $(ALLOY_ENVIRONMENT_FILE_$(1)) \
 		--rpm-rpmbuild-define "_build_id_links none" \
 		--package $(4) \
 			dist/alloy-linux-$(3)=/usr/bin/alloy \
 			packaging/config.alloy=/etc/alloy/config.alloy \
+			packaging/config.yaml=/etc/alloy/config.yaml \
 			packaging/environment-file=$(ALLOY_ENVIRONMENT_FILE_$(1)) \
+			packaging/systemd/alloy-wrapper=/usr/lib/alloy/alloy-wrapper \
 			packaging/$(1)/alloy.service=/usr/lib/systemd/system/alloy.service
 endef
 

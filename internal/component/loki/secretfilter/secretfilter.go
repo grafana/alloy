@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -13,25 +14,27 @@ import (
 	"sync"
 	"time"
 
-	"github.com/grafana/alloy/internal/component"
-	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/featuregate"
-	"github.com/grafana/alloy/internal/sampling"
-	"github.com/grafana/alloy/internal/service/livedebugging"
-	"github.com/grafana/alloy/internal/util"
-	"github.com/grafana/alloy/syntax"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/spf13/viper"
 	"github.com/zricethezav/gitleaks/v8/config"
 	"github.com/zricethezav/gitleaks/v8/detect"
 	"github.com/zricethezav/gitleaks/v8/report"
+
+	"github.com/grafana/alloy/internal/component"
+	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/featuregate"
+	"github.com/grafana/alloy/internal/sampling"
+	"github.com/grafana/alloy/internal/service/livedebugging"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
+	"github.com/grafana/alloy/internal/util"
+	"github.com/grafana/alloy/syntax"
 )
 
 func init() {
 	component.Register(component.Registration{
 		Name:      "loki.secretfilter",
-		Stability: featuregate.StabilityPublicPreview,
+		Stability: featuregate.StabilityGenerallyAvailable,
 		Args:      Arguments{},
 		Exports:   Exports{},
 
@@ -89,17 +92,22 @@ var _ syntax.Validator = (*Arguments)(nil)
 var (
 	_ component.Component     = (*Component)(nil)
 	_ component.LiveDebugging = (*Component)(nil)
+	_ loki.Consumer           = (*Component)(nil)
 )
 
 // Component implements the loki.secretfilter component.
 type Component struct {
-	opts component.Options
-	log  *slog.Logger
+	opts       component.Options
+	log        *slog.Logger
+	pipelineV2 bool
 
-	mut      sync.RWMutex
-	args     Arguments
 	receiver loki.LogsReceiver
 	fanout   *loki.Fanout
+	fanoutV2 *loki.FanoutV2
+
+	mut      sync.RWMutex
+	stopped  bool
+	args     Arguments
 	detector secretDetector
 
 	// redactPercent is the effective percentage (1-100) for gitleaks-style redaction when redact_with is not set. Set at build/update.
@@ -245,17 +253,33 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		return nil, err
 	}
 
+	svc, err := o.GetServiceData(lokipipelinev2.ServiceName)
+	if err != nil {
+		return nil, err
+	}
+
 	c := &Component{
 		opts:               o,
 		log:                o.Logger,
-		receiver:           loki.NewLogsReceiver(loki.WithComponentID(o.ID)),
-		fanout:             loki.NewFanout(args.ForwardTo),
+		pipelineV2:         svc.(lokipipelinev2.Data).PipelineV2Enabled(),
 		metrics:            newMetrics(o.Registerer),
 		debugDataPublisher: debugDataPublisher.(livedebugging.DebugDataPublisher),
 	}
 
-	// Call to Update() once at the start.
+	if c.pipelineV2 {
+		c.fanoutV2 = loki.NewFanoutV2(args.ForwardTo)
+		c.receiver = loki.NewLogsReceiverV2(c, o.ID)
+	} else {
+		c.fanout = loki.NewFanout(args.ForwardTo)
+		c.receiver = loki.NewLogsReceiver(loki.WithComponentID(o.ID))
+	}
+
+	// Export when New returns, also on failure. A failed New exports a stopped
+	// receiver, so dependents retry until the component is rebuilt.
+	defer o.OnStateChange(Exports{Receiver: c.receiver})
+
 	if err := c.Update(args); err != nil {
+		c.stopped = true
 		return nil, err
 	}
 
@@ -271,100 +295,224 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		"label_timed_out", args.LabelTimedOut,
 	)
 
-	// Immediately export the receiver which remains the same for the component
-	// lifetime.
-	o.OnStateChange(Exports{Receiver: c.receiver})
-
 	return c, nil
 }
 
 // Run implements component.Component.
 func (c *Component) Run(ctx context.Context) error {
-	componentID := livedebugging.ComponentID(c.opts.ID)
+	defer func() {
+		c.mut.Lock()
+		defer c.mut.Unlock()
+		c.stopped = true
+	}()
+
+	if c.pipelineV2 {
+		<-ctx.Done()
+		return nil
+	}
+
 	loki.ConsumeAndProcess(ctx, c.receiver, c.fanout, func(entry loki.Entry) (loki.Entry, bool) {
 		c.mut.RLock()
 		defer c.mut.RUnlock()
 
-		if c.shouldProcessEntry() {
-			newEntry, dropped := c.processEntry(ctx, entry)
-			if dropped {
-				c.log.Debug("entry dropped", "reason", "processing_timeout")
-				return loki.Entry{}, false
-			}
-			c.debugDataPublisher.PublishIfActive(livedebugging.NewData(
-				componentID,
-				livedebugging.LokiLog,
-				1,
-				func() string {
-					return fmt.Sprintf("%s => %s", entry.Line, newEntry.Line)
-				},
-			))
-			return newEntry, true
+		newEntry, err := c.processor().processEntry(ctx, entry)
+		if err != nil {
+			return loki.Entry{}, false
 		}
 
-		c.metrics.entriesBypassedTotal.Inc()
-		c.log.Debug("entry bypassed by sampling", "rate", c.args.Rate)
-		return entry, true
+		c.debugDataPublisher.PublishIfActive(livedebugging.NewData(
+			livedebugging.ComponentID(c.opts.ID),
+			livedebugging.LokiLog,
+			1,
+			func() string {
+				return fmt.Sprintf("%s => %s", entry.Line, newEntry.Line)
+			},
+		))
+		return newEntry, true
 	})
+
 	return nil
 }
 
+// Consume implements loki.Consumer.
+func (c *Component) Consume(ctx context.Context, batch loki.Batch) error {
+	c.mut.RLock()
+	stopped, p := c.stopped, c.processor()
+	c.mut.RUnlock()
+
+	if stopped {
+		return fmt.Errorf("%s: %w", c.opts.ID, loki.ErrConsumerStopped)
+	}
+
+	var terminalErr error
+	batch.FilterMap(func(entry loki.Entry) (loki.Entry, bool) {
+		if terminalErr != nil {
+			return entry, false
+		}
+
+		newEntry, err := p.processEntry(ctx, entry)
+		if err != nil {
+			if !errors.Is(err, errProcessingTimeout) {
+				terminalErr = err
+			}
+			return entry, false
+		}
+
+		c.debugDataPublisher.PublishIfActive(livedebugging.NewData(
+			livedebugging.ComponentID(c.opts.ID),
+			livedebugging.LokiLog,
+			1,
+			func() string {
+				return fmt.Sprintf("%s => %s", entry.Line, newEntry.Line)
+			},
+		))
+		return newEntry, true
+	})
+
+	if terminalErr != nil {
+		return terminalErr
+	}
+
+	if batch.EntryLen() == 0 {
+		return nil
+	}
+
+	return c.fanoutV2.Consume(ctx, batch)
+}
+
+// Update implements component.Component.
+func (c *Component) Update(args component.Arguments) error {
+	newArgs := args.(Arguments)
+
+	if c.pipelineV2 {
+		c.fanoutV2.UpdateChildren(newArgs.ForwardTo)
+	} else {
+		c.fanout.UpdateChildren(newArgs.ForwardTo)
+	}
+
+	detector, err := newDetectorFromArgs(newArgs)
+	if err != nil {
+		return fmt.Errorf("failed to create gitleaks detector: %w", err)
+	}
+
+	c.mut.Lock()
+	defer c.mut.Unlock()
+
+	c.args = newArgs
+	c.detector = detector
+	if newArgs.RedactPercent >= 1 && newArgs.RedactPercent <= 100 {
+		c.redactPercent = newArgs.RedactPercent
+	} else {
+		c.redactPercent = defaultRedactPercent
+	}
+
+	c.sampler = sampling.NewSampler(newArgs.Rate)
+
+	c.log.Debug(
+		"loki.secretfilter config updated",
+		"origin_label", newArgs.OriginLabel,
+		"redact_with", newArgs.RedactWith,
+		"redact_percent", c.redactPercent,
+		"gitleaks_config", newArgs.GitleaksConfig,
+		"rate", newArgs.Rate,
+		"processing_timeout", newArgs.ProcessingTimeout,
+		"drop_on_timeout", newArgs.DropOnTimeout,
+		"label_timed_out", newArgs.LabelTimedOut,
+	)
+
+	return nil
+}
+
+func (c *Component) LiveDebugging() {}
+
+// processor must be called with c.mut held.
+func (c *Component) processor() processor {
+	return processor{
+		log:           c.log,
+		args:          c.args,
+		detector:      c.detector,
+		redactPercent: c.redactPercent,
+		sampler:       c.sampler,
+		metrics:       c.metrics,
+	}
+}
+
+// processor holds the state needed to process entries, so Consume can process
+// a batch without holding c.mut.
+type processor struct {
+	log           *slog.Logger
+	args          Arguments
+	detector      secretDetector
+	redactPercent uint
+	sampler       *sampling.Sampler
+	metrics       *metrics
+}
+
 // shouldProcessEntry returns true if this entry should be processed through the secret filter (rate = probability of process).
-func (c *Component) shouldProcessEntry() bool {
+func (c processor) shouldProcessEntry() bool {
 	if c.sampler == nil {
 		return true
 	}
 	return c.sampler.ShouldSample()
 }
 
-// processEntry scans the log entry for secrets and redacts them. Returns the
-// processed entry and a boolean indicating whether the entry should be dropped.
-// If processing_timeout is exceeded and drop_on_timeout is false (default),
-// the original unredacted entry is forwarded. If processing_timeout is
-// exceeded and drop_on_timeout is true, the entry is dropped.
-func (c *Component) processEntry(ctx context.Context, entry loki.Entry) (loki.Entry, bool) {
+var errProcessingTimeout = errors.New("processing timeout exceeded")
+
+// processEntry scans the log entry for secrets and redacts any it finds.
+//
+// A nil error means the returned entry should be forwarded. errProcessingTimeout
+// means processing_timeout was exceeded with drop_on_timeout set and the entry
+// should be dropped, without drop_on_timeout the entry is returned with any
+// partial findings redacted. Any other error means the caller's context was
+// cancelled and the entry was never fully scanned.
+func (c processor) processEntry(ctx context.Context, entry loki.Entry) (loki.Entry, error) {
+	if !c.shouldProcessEntry() {
+		c.metrics.entriesBypassedTotal.Inc()
+		c.log.Debug("entry bypassed by sampling", "rate", c.args.Rate)
+		return entry, nil
+	}
+
 	start := time.Now()
 	defer func() {
 		c.metrics.processingDuration.Observe(time.Since(start).Seconds())
 	}()
 
-	if timeout := c.args.ProcessingTimeout; timeout > 0 {
+	if c.args.ProcessingTimeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
+		ctx, cancel = context.WithTimeoutCause(ctx, c.args.ProcessingTimeout, errProcessingTimeout)
 		defer cancel()
 	}
 
 	//nolint:staticcheck // DetectContext still requires detect.Fragment in v8
 	findings := c.detector.DetectContext(ctx, detect.Fragment{Raw: entry.Line})
 
-	if ctx.Err() != nil {
+	if err := context.Cause(ctx); err != nil {
+		if !errors.Is(err, errProcessingTimeout) {
+			return loki.Entry{}, err
+		}
+
 		c.metrics.linesTimedOutTotal.Inc()
 		c.log.Debug("processing timeout exceeded", "drop_on_timeout", c.args.DropOnTimeout, "partial_findings", len(findings))
 		if c.args.DropOnTimeout {
+			c.log.Debug("entry dropped", "reason", "processing_timeout")
 			c.metrics.linesDroppedTotal.Inc()
-			return loki.Entry{}, true
+			return loki.Entry{}, err
 		}
 
 		if c.args.LabelTimedOut {
 			entry = withLabel(entry, "secretfilter", "timed-out")
 		}
-
-		// Redact any partial findings before forwarding, even if the timeout was hit.
-		if len(findings) > 0 {
-			return c.redactLine(entry, findings), false
-		}
-		return entry, false
 	}
 
 	if len(findings) == 0 {
-		return entry, false
+		return entry, nil
 	}
 	c.log.Debug("secrets detected in line", "findings", len(findings))
-	return c.redactLine(entry, findings), false
+	return c.redactLine(entry, findings), nil
 }
 
 // redactLine redacts each finding in the log line and records metrics.
-func (c *Component) redactLine(entry loki.Entry, findings []report.Finding) loki.Entry {
+func (c processor) redactLine(entry loki.Entry, findings []report.Finding) loki.Entry {
 	line := entry.Line
 
 	originValue := ""
@@ -413,50 +561,3 @@ func withLabel(entry loki.Entry, name, value string) loki.Entry {
 	entry.Labels = newLabels
 	return entry
 }
-
-// Update implements component.Component.
-func (c *Component) Update(args component.Arguments) error {
-	newArgs := args.(Arguments)
-
-	detector, err := newDetectorFromArgs(newArgs)
-	if err != nil {
-		return fmt.Errorf("failed to create gitleaks detector: %w", err)
-	}
-
-	c.mut.Lock()
-	defer c.mut.Unlock()
-
-	c.args = newArgs
-	c.fanout.UpdateChildren(newArgs.ForwardTo)
-	c.detector = detector
-	if newArgs.RedactPercent >= 1 && newArgs.RedactPercent <= 100 {
-		c.redactPercent = newArgs.RedactPercent
-	} else {
-		c.redactPercent = defaultRedactPercent
-	}
-	if c.sampler == nil {
-		if err := sampling.ValidateRate(newArgs.Rate); err != nil {
-			return fmt.Errorf("failed to create gitleaks sampler: %w", err)
-		}
-		c.sampler = sampling.NewSampler(newArgs.Rate)
-	} else {
-		c.sampler.Update(newArgs.Rate)
-	}
-	c.metrics = newMetrics(c.opts.Registerer)
-
-	c.log.Debug(
-		"loki.secretfilter config updated",
-		"origin_label", newArgs.OriginLabel,
-		"redact_with", newArgs.RedactWith,
-		"redact_percent", c.redactPercent,
-		"gitleaks_config", newArgs.GitleaksConfig,
-		"rate", newArgs.Rate,
-		"processing_timeout", newArgs.ProcessingTimeout,
-		"drop_on_timeout", newArgs.DropOnTimeout,
-		"label_timed_out", newArgs.LabelTimedOut,
-	)
-
-	return nil
-}
-
-func (c *Component) LiveDebugging() {}

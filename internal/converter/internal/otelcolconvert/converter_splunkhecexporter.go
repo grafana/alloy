@@ -35,7 +35,7 @@ func (splunkhecExporterConverter) ConvertAndAppend(state *State, id componentsta
 		switch val.(type) {
 		case extension.ExtensionHandler:
 			queue := cfg.(*splunkhecexporter.Config).QueueSettings.GetOrInsertDefault()
-			ext := state.LookupExtension(*queue.StorageID)
+			ext := state.LookupExtension(queue.StorageID.Get().ComponentID())
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		}
 		return common.GetAlloyTypesOverrideHook()(val)
@@ -72,18 +72,19 @@ func toSplunkHecExporter(cfg *splunkhecexporter.Config) *splunkhec_config.Splunk
 }
 
 func toSplunkHecHTTPClientArguments(cfg *splunkhecexporter.Config) splunkhec_config.SplunkHecClientArguments {
+	keepalive := effectiveClientKeepalive(cfg.ClientConfig)
 	return splunkhec_config.SplunkHecClientArguments{
-		Endpoint:            cfg.Endpoint,
-		Timeout:             cfg.Timeout,
-		ReadBufferSize:      cfg.ReadBufferSize,
-		WriteBufferSize:     cfg.WriteBufferSize,
-		MaxIdleConns:        cfg.MaxIdleConns,
-		MaxIdleConnsPerHost: cfg.MaxIdleConnsPerHost,
-		MaxConnsPerHost:     cfg.MaxConnsPerHost,
-		IdleConnTimeout:     cfg.IdleConnTimeout,
-		DisableKeepAlives:   cfg.DisableKeepAlives,
-		InsecureSkipVerify:  cfg.TLS.Insecure,
-		ForceAttemptHTTP2:   cfg.ForceAttemptHTTP2,
+		Endpoint:            cfg.ClientConfig.Endpoint,
+		Timeout:             cfg.ClientConfig.Timeout,
+		ReadBufferSize:      cfg.ClientConfig.ReadBufferSize,
+		WriteBufferSize:     cfg.ClientConfig.WriteBufferSize,
+		MaxIdleConns:        keepalive.MaxIdleConns,
+		MaxIdleConnsPerHost: keepalive.MaxIdleConnsPerHost,
+		MaxConnsPerHost:     cfg.ClientConfig.MaxConnsPerHost,
+		IdleConnTimeout:     keepalive.IdleConnTimeout,
+		DisableKeepAlives:   keepalive.Disabled,
+		InsecureSkipVerify:  cfg.ClientConfig.TLS.Insecure,
+		ForceAttemptHTTP2:   cfg.ClientConfig.ForceAttemptHTTP2,
 	}
 }
 

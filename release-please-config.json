@@ -18,8 +18,8 @@
   "tag-separator": "/",
   "force-tag-creation": true,
   "draft-pull-request": true,
-  "separate-pull-requests": true,
-  "plugins": ["release-pr-output"],
+  "separate-pull-requests": false,
+  "group-pull-request-title-pattern": "chore${scope}: Release ${version}",
   "pull-request-title-pattern": "chore${scope}: Release${component} ${version}",
   "packages": {
     ".": {
@@ -41,6 +41,10 @@
         {
           "type": "generic",
           "path": "collector/VERSION"
+        },
+        {
+          "type": "generic",
+          "path": "operations/helm/charts/alloy/Chart.yaml"
         }
       ]
     },
@@ -49,14 +53,21 @@
       "release-type": "go",
       "versioning": "minor-breaking",
       "changelog-path": "CHANGELOG.md",
-      "draft": false,
-      "pull-request-title-pattern": "fix(syntax): Release${component} ${version}",
+      "skip-github-release": true,
       "extra-files": [
         {
           "type": "generic",
           "path": "/go.mod"
         }
       ]
+    },
+    "operations/helm/charts/alloy": {
+      "component": "helm-chart",
+      "package-name": "alloy",
+      "release-type": "helm",
+      "include-component-in-tag": true,
+      "include-v-in-tag": false,
+      "skip-github-release": true
     }
   }
 }

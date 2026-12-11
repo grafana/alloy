@@ -33,7 +33,7 @@ func TestLokiSourceKubernetesEvents(t *testing.T) {
 		Dependencies: []harness.Dependency{namespace, eventsNS, loki, gen, alloy},
 	})
 
-	loki.QueryLogs(t, "loki-source-kubernetes_events",
+	loki.AssertLogCounts(t, "loki-source-kubernetes_events",
 		deps.ExpectedLogResult{
 			EntryCount:         1,
 			Labels:             map[string]string{"reason": "Started", "level": "Info"},

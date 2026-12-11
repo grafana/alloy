@@ -1,10 +1,13 @@
 package otelcol
 
 import (
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/alecthomas/units"
 	"github.com/grafana/alloy/internal/component/otelcol/auth"
+	"github.com/grafana/alloy/syntax"
 	otelcomponent "go.opentelemetry.io/collector/component"
 	otelconfigauth "go.opentelemetry.io/collector/config/configauth"
 	"go.opentelemetry.io/collector/config/configcompression"
@@ -38,6 +41,10 @@ type HTTPServerArguments struct {
 	ReadTimeout       time.Duration `alloy:"read_timeout,attr,optional"`
 	WriteTimeout      time.Duration `alloy:"write_timeout,attr,optional"`
 	ReadHeaderTimeout time.Duration `alloy:"read_header_timeout,attr,optional"`
+
+	// Keepalive configures HTTP keep-alive settings. When set, it takes
+	// precedence over the deprecated idle_timeout attribute above.
+	Keepalive *HTTPKeepaliveServerArguments `alloy:"keepalive,block,optional"`
 }
 
 var DefaultCompressionAlgorithms = []string{"", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"}
@@ -63,6 +70,11 @@ func (args *HTTPServerArguments) Convert() (configoptional.Optional[otelconfight
 		return configoptional.None[otelconfighttp.ServerConfig](), nil
 	}
 
+	// The upstream server always enables keep-alives, so this can't be honored.
+	if args.KeepAlivesEnabled != nil && !*args.KeepAlivesEnabled {
+		return configoptional.None[otelconfighttp.ServerConfig](), fmt.Errorf("keep_alives_enabled can't be false; the OpenTelemetry Collector no longer supports disabling HTTP server keep-alives, so remove the argument")
+	}
+
 	// If auth is set by the user retrieve the associated extension from the handler.
 	// if the extension does not support server auth an error will be returned.
 	var authentication configoptional.Optional[otelconfighttp.AuthConfig]
@@ -79,25 +91,25 @@ func (args *HTTPServerArguments) Convert() (configoptional.Optional[otelconfight
 		})
 	}
 
-	// Default true boolean
-	keepAliveEnabled := true
-	if args.KeepAlivesEnabled != nil {
-		keepAliveEnabled = *args.KeepAlivesEnabled
+	// Upstream removed the flat keep-alive fields, so fold the legacy attributes into the
+	// Keepalive section.
+	keepalive := args.Keepalive.Convert()
+	if args.Keepalive == nil {
+		keepalive = configoptional.Some(otelconfighttp.KeepaliveServerConfig{IdleTimeout: args.IdleTimeout})
 	}
 
 	return configoptional.Some(otelconfighttp.ServerConfig{
 		NetAddr:               confignet.AddrConfig{Endpoint: args.Endpoint, Transport: confignet.TransportTypeTCP},
 		TLS:                   args.TLS.Convert(),
-		KeepAlivesEnabled:     keepAliveEnabled,
 		CORS:                  args.CORS.Convert(),
 		MaxRequestBodySize:    int64(args.MaxRequestBodySize),
 		IncludeMetadata:       args.IncludeMetadata,
 		CompressionAlgorithms: copyStringSlice(args.CompressionAlgorithms),
 		Auth:                  authentication,
-		IdleTimeout:           args.IdleTimeout,
 		ReadHeaderTimeout:     args.ReadHeaderTimeout,
 		WriteTimeout:          args.WriteTimeout,
 		ReadTimeout:           args.ReadTimeout,
+		Keepalive:             keepalive,
 	}), nil
 }
 
@@ -121,11 +133,41 @@ func (args *HTTPServerArguments) Extensions() map[otelcomponent.ID]otelcomponent
 	return m
 }
 
+// HTTPKeepaliveServerArguments configures HTTP keep-alive settings for an HTTP
+// server.
+type HTTPKeepaliveServerArguments struct {
+	IdleTimeout time.Duration `alloy:"idle_timeout,attr,optional"`
+}
+
+var _ syntax.Defaulter = (*HTTPKeepaliveServerArguments)(nil)
+
+// DefaultKeepaliveServerIdleTimeout matches otelconfighttp.NewDefaultKeepaliveServerConfig().
+const DefaultKeepaliveServerIdleTimeout = 1 * time.Minute
+
+// SetToDefault implements syntax.Defaulter.
+func (args *HTTPKeepaliveServerArguments) SetToDefault() {
+	*args = HTTPKeepaliveServerArguments{
+		IdleTimeout: DefaultKeepaliveServerIdleTimeout,
+	}
+}
+
+// Convert converts args into the upstream type.
+func (args *HTTPKeepaliveServerArguments) Convert() configoptional.Optional[otelconfighttp.KeepaliveServerConfig] {
+	if args == nil {
+		return configoptional.None[otelconfighttp.KeepaliveServerConfig]()
+	}
+
+	return configoptional.Some(otelconfighttp.KeepaliveServerConfig{
+		IdleTimeout: args.IdleTimeout,
+	})
+}
+
 // CORSArguments holds shared CORS settings for components which launch HTTP
 // servers.
 type CORSArguments struct {
 	AllowedOrigins []string `alloy:"allowed_origins,attr,optional"`
 	AllowedHeaders []string `alloy:"allowed_headers,attr,optional"`
+	ExposedHeaders []string `alloy:"exposed_headers,attr,optional"`
 
 	MaxAge int `alloy:"max_age,attr,optional"`
 }
@@ -139,6 +181,7 @@ func (args *CORSArguments) Convert() configoptional.Optional[otelconfighttp.CORS
 	return configoptional.Some(otelconfighttp.CORSConfig{
 		AllowedOrigins: copyStringSlice(args.AllowedOrigins),
 		AllowedHeaders: copyStringSlice(args.AllowedHeaders),
+		ExposedHeaders: copyStringSlice(args.ExposedHeaders),
 		MaxAge:         args.MaxAge,
 	})
 }
@@ -174,12 +217,58 @@ type HTTPClientArguments struct {
 	Authentication *auth.Handler `alloy:"auth,attr,optional"`
 
 	Cookies *Cookies `alloy:"cookies,block,optional"`
+
+	// Keepalive configures HTTP keep-alive settings. When set, it takes
+	// precedence over the deprecated idle_conn_timeout, max_idle_conns, and
+	// max_idle_conns_per_host attributes above.
+	Keepalive *KeepaliveArguments `alloy:"keepalive,block,optional"`
+}
+
+// KeepaliveArguments configures HTTP keep-alive settings for an HTTP client.
+type KeepaliveArguments struct {
+	IdleConnTimeout     time.Duration `alloy:"idle_conn_timeout,attr,optional"`
+	MaxIdleConns        int           `alloy:"max_idle_conns,attr,optional"`
+	MaxIdleConnsPerHost int           `alloy:"max_idle_conns_per_host,attr,optional"`
+}
+
+var _ syntax.Defaulter = (*KeepaliveArguments)(nil)
+
+// Default values match net/http.DefaultTransport, mirroring the exporter-level
+// defaults for the deprecated idle_conn_timeout/max_idle_conns attributes.
+const (
+	DefaultKeepaliveIdleConnTimeout = 90 * time.Second
+	DefaultKeepaliveMaxIdleConns    = 100
+)
+
+// SetToDefault implements syntax.Defaulter.
+func (args *KeepaliveArguments) SetToDefault() {
+	*args = KeepaliveArguments{
+		IdleConnTimeout: DefaultKeepaliveIdleConnTimeout,
+		MaxIdleConns:    DefaultKeepaliveMaxIdleConns,
+	}
+}
+
+// Convert converts args into the upstream type.
+func (args *KeepaliveArguments) Convert() configoptional.Optional[otelconfighttp.KeepaliveClientConfig] {
+	if args == nil {
+		return configoptional.None[otelconfighttp.KeepaliveClientConfig]()
+	}
+
+	return configoptional.Some(otelconfighttp.KeepaliveClientConfig{
+		IdleConnTimeout:     args.IdleConnTimeout,
+		MaxIdleConns:        args.MaxIdleConns,
+		MaxIdleConnsPerHost: args.MaxIdleConnsPerHost,
+	})
 }
 
 // Convert converts args into the upstream type.
 func (args *HTTPClientArguments) Convert() (*otelconfighttp.ClientConfig, error) {
 	if args == nil {
 		return nil, nil
+	}
+
+	if args.DisableKeepAlives && args.Keepalive != nil {
+		return nil, fmt.Errorf("disable_keep_alives can't be true when keepalive is also configured; keepalive always re-enables keep-alives")
 	}
 
 	// Configure the authentication if args.Auth is set.
@@ -197,6 +286,20 @@ func (args *HTTPClientArguments) Convert() (*otelconfighttp.ClientConfig, error)
 		opaqueHeaders.Set(headerName, configopaque.String(headerVal))
 	}
 
+	// Upstream removed the flat keep-alive fields. The legacy attributes are folded into the
+	// Keepalive section. A None value disables keep-alives.
+	keepalive := args.Keepalive.Convert()
+	if args.Keepalive == nil {
+		keepalive = configoptional.None[otelconfighttp.KeepaliveClientConfig]()
+		if !args.DisableKeepAlives {
+			keepalive = configoptional.Some(otelconfighttp.KeepaliveClientConfig{
+				IdleConnTimeout:     args.IdleConnTimeout,
+				MaxIdleConns:        args.MaxIdleConns,
+				MaxIdleConnsPerHost: args.MaxIdleConnsPerHost,
+			})
+		}
+	}
+
 	v := otelconfighttp.ClientConfig{
 		Endpoint: args.Endpoint,
 
@@ -210,18 +313,15 @@ func (args *HTTPClientArguments) Convert() (*otelconfighttp.ClientConfig, error)
 		WriteBufferSize:      int(args.WriteBufferSize),
 		Timeout:              args.Timeout,
 		Headers:              opaqueHeaders,
-		MaxIdleConns:         args.MaxIdleConns,
-		MaxIdleConnsPerHost:  args.MaxIdleConnsPerHost,
 		MaxConnsPerHost:      args.MaxConnsPerHost,
-		IdleConnTimeout:      args.IdleConnTimeout,
-		DisableKeepAlives:    args.DisableKeepAlives,
 		HTTP2ReadIdleTimeout: args.HTTP2ReadIdleTimeout,
 		HTTP2PingTimeout:     args.HTTP2PingTimeout,
 		ForceAttemptHTTP2:    args.ForceAttemptHTTP2,
 
 		Auth: authentication,
 
-		Cookies: args.Cookies.Convert(),
+		Cookies:   args.Cookies.Convert(),
+		Keepalive: keepalive,
 	}
 
 	if args.CompressionParams != nil {
@@ -244,8 +344,21 @@ func (args *HTTPClientArguments) Extensions() map[otelcomponent.ID]otelcomponent
 	return m
 }
 
+var _ DeprecationLogger = (*HTTPClientArguments)(nil)
+
+// LogDeprecations logs a warning for each deprecated client setting in use.
+// Call it from the embedding component's own LogDeprecations.
+func (args *HTTPClientArguments) LogDeprecations(logger *slog.Logger) {
+	if logger == nil || args == nil {
+		return
+	}
+	if args.Cookies != nil && args.Cookies.Enabled != nil {
+		logger.Warn("client.cookies.enabled is deprecated and has no effect; the cookies block being present turns cookies on")
+	}
+}
+
 type Cookies struct {
-	Enabled bool `alloy:"enabled,attr,optional"`
+	Enabled *bool `alloy:"enabled,attr,optional"` // Deprecated: no-op, upstream turns cookies on whenever the block is present.
 }
 
 func (c *Cookies) Convert() configoptional.Optional[otelconfighttp.CookiesConfig] {

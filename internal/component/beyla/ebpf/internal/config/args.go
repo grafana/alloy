@@ -8,40 +8,49 @@ import (
 
 // Arguments configures the Beyla component.
 type Arguments struct {
+	Exceptions *Exceptions `alloy:"exceptions,block,optional"`
 	// Deprecated: Use discovery.services instead.
 	Port string `alloy:"open_port,attr,optional"`
 	// Deprecated: Use discovery.services instead.
-	ExecutableName    string                     `alloy:"executable_name,attr,optional"`
-	Debug             bool                       `alloy:"debug,attr,optional"`
-	LogLevel          string                     `alloy:"log_level,attr,optional"`
-	TracePrinter      string                     `alloy:"trace_printer,attr,optional"`
-	EnforceSysCaps    bool                       `alloy:"enforce_sys_caps,attr,optional"`
-	Routes            Routes                     `alloy:"routes,block,optional"`
-	Attributes        Attributes                 `alloy:"attributes,block,optional"`
-	Discovery         Discovery                  `alloy:"discovery,block,optional"`
-	Metrics           Metrics                    `alloy:"metrics,block,optional"`
-	Traces            Traces                     `alloy:"traces,block,optional"`
-	EBPF              EBPF                       `alloy:"ebpf,block,optional"`
-	Filters           Filters                    `alloy:"filters,block,optional"`
-	Output            *otelcol.ConsumerArguments `alloy:"output,block,optional"`
-	Injector          Injector                   `alloy:"injector,block,optional"`
-	Stats             Stats                      `alloy:"stats,block,optional"`
-	InternalMetrics   InternalMetrics            `alloy:"internal_metrics,block,optional"`
-	Javaagent         Javaagent                  `alloy:"javaagent,block,optional"`
-	Nodejs            Nodejs                     `alloy:"nodejs,block,optional"`
-	JVMRuntimeMetrics JVMRuntimeMetrics          `alloy:"jvm_runtime_metrics,block,optional"`
+	ExecutableName       string                     `alloy:"executable_name,attr,optional"`
+	Debug                bool                       `alloy:"debug,attr,optional"`
+	LogLevel             string                     `alloy:"log_level,attr,optional"`
+	TracePrinter         string                     `alloy:"trace_printer,attr,optional"`
+	EnforceSysCaps       bool                       `alloy:"enforce_sys_caps,attr,optional"`
+	Routes               Routes                     `alloy:"routes,block,optional"`
+	Attributes           Attributes                 `alloy:"attributes,block,optional"`
+	Discovery            Discovery                  `alloy:"discovery,block,optional"`
+	Metrics              Metrics                    `alloy:"metrics,block,optional"`
+	Traces               Traces                     `alloy:"traces,block,optional"`
+	EBPF                 EBPF                       `alloy:"ebpf,block,optional"`
+	Filters              Filters                    `alloy:"filters,block,optional"`
+	Output               *otelcol.ConsumerArguments `alloy:"output,block,optional"`
+	Injector             Injector                   `alloy:"injector,block,optional"`
+	Stats                Stats                      `alloy:"stats,block,optional"`
+	InternalMetrics      InternalMetrics            `alloy:"internal_metrics,block,optional"`
+	Javaagent            Javaagent                  `alloy:"javaagent,block,optional"`
+	Nodejs               Nodejs                     `alloy:"nodejs,block,optional"`
+	Rust                 Rust                       `alloy:"rust,block,optional"`
+	JVMRuntimeMetrics    JVMRuntimeMetrics          `alloy:"jvm_runtime_metrics,block,optional"`
+	DotnetRuntimeMetrics DotnetRuntimeMetrics       `alloy:"dotnet_runtime_metrics,block,optional"`
+	CloudMetadata        CloudMetadata              `alloy:"cloud_metadata,block,optional"`
+	NameResolver         NameResolver               `alloy:"name_resolver,block,optional"`
+	PeerMetadata         PeerMetadata               `alloy:"peer_metadata,block,optional"`
 }
 
 type Attributes struct {
-	Kubernetes                    KubernetesDecorator `alloy:"kubernetes,block"`
-	InstanceID                    InstanceIDConfig    `alloy:"instance_id,block,optional"`
-	Select                        Selections          `alloy:"select,block,optional"`
-	HostID                        HostIDConfig        `alloy:"host_id,block,optional"`
-	MetadataRetry                 RetryConfig         `alloy:"metadata_retry,block,optional"`
-	MetricSpanNamesLimit          int                 `alloy:"metric_span_names_limit,attr,optional"`
-	RenameUnresolvedHosts         string              `alloy:"rename_unresolved_hosts,attr,optional"`
-	RenameUnresolvedHostsIncoming string              `alloy:"rename_unresolved_hosts_incoming,attr,optional"`
-	RenameUnresolvedHostsOutgoing string              `alloy:"rename_unresolved_hosts_outgoing,attr,optional"`
+	ExtraGroupAttributes          map[string][]string  `alloy:"extra_group_attributes,attr,optional"`
+	SensitiveQueryParams          SensitiveQueryParams `alloy:"sensitive_query_params,block,optional"`
+	Kubernetes                    KubernetesDecorator  `alloy:"kubernetes,block"`
+	InstanceID                    InstanceIDConfig     `alloy:"instance_id,block,optional"`
+	Select                        Selections           `alloy:"select,block,optional"`
+	HostID                        HostIDConfig         `alloy:"host_id,block,optional"`
+	MetadataRetry                 RetryConfig          `alloy:"metadata_retry,block,optional"`
+	MetricSpanNamesLimit          int                  `alloy:"metric_span_names_limit,attr,optional"`
+	RenameUnresolvedHosts         string               `alloy:"rename_unresolved_hosts,attr,optional"`
+	RenameUnresolvedHostsIncoming string               `alloy:"rename_unresolved_hosts_incoming,attr,optional"`
+	RenameUnresolvedHostsOutgoing string               `alloy:"rename_unresolved_hosts_outgoing,attr,optional"`
+	SanitizeSQLQueryText          bool                 `alloy:"sanitize_sql_query_text,attr,optional"`
 }
 
 type HostIDConfig struct {
@@ -55,6 +64,7 @@ type RetryConfig struct {
 }
 
 type KubernetesDecorator struct {
+	MetaSourceLabels         MetaSourceLabels    `alloy:"meta_source_labels,block,optional"`
 	Enable                   string              `alloy:"enable,attr"`
 	ClusterName              string              `alloy:"cluster_name,attr,optional"`
 	InformersSyncTimeout     time.Duration       `alloy:"informers_sync_timeout,attr,optional"`
@@ -86,19 +96,29 @@ type Selections []Selection
 type Services []Service
 
 type Service struct {
-	Name           string            `alloy:"name,attr,optional"`
-	Namespace      string            `alloy:"namespace,attr,optional"`
-	OpenPorts      string            `alloy:"open_ports,attr,optional"`
-	Path           string            `alloy:"exe_path,attr,optional"`
-	CmdArgs        string            `alloy:"cmd_args,attr,optional"`
-	Kubernetes     KubernetesService `alloy:"kubernetes,block,optional"`
-	ContainersOnly bool              `alloy:"containers_only,attr,optional"`
-	ExportModes    []string          `alloy:"exports,attr,optional"`
-	Sampler        SamplerConfig     `alloy:"sampler,block,optional"`
-	Languages      string            `alloy:"languages,attr,optional"`
+	ContainerName string         `alloy:"container_name,attr,optional"`
+	TargetPIDs    []uint32       `alloy:"target_pids,attr,optional"`
+	Metrics       ServiceMetrics `alloy:"metrics,block,optional"`
+	Routes        ServiceRoutes  `alloy:"routes,block,optional"`
+	// Pointers distinguish an omitted predicate from an invalid empty pattern.
+	ServiceName      *string           `alloy:"service_name,attr,optional"`
+	ServiceNamespace *string           `alloy:"service_namespace,attr,optional"`
+	Name             string            `alloy:"name,attr,optional"`
+	Namespace        string            `alloy:"namespace,attr,optional"`
+	OpenPorts        string            `alloy:"open_ports,attr,optional"`
+	Path             string            `alloy:"exe_path,attr,optional"`
+	CmdArgs          string            `alloy:"cmd_args,attr,optional"`
+	Kubernetes       KubernetesService `alloy:"kubernetes,block,optional"`
+	ContainersOnly   bool              `alloy:"containers_only,attr,optional"`
+	ExportModes      []string          `alloy:"exports,attr,optional"`
+	Sampler          SamplerConfig     `alloy:"sampler,block,optional"`
+	Languages        string            `alloy:"languages,attr,optional"`
 }
 
 type KubernetesService struct {
+	ContainerName   string            `alloy:"container_name,attr,optional"`
+	CronJobName     string            `alloy:"cronjob_name,attr,optional"`
+	JobName         string            `alloy:"job_name,attr,optional"`
 	Namespace       string            `alloy:"namespace,attr,optional"`
 	PodName         string            `alloy:"pod_name,attr,optional"`
 	DeploymentName  string            `alloy:"deployment_name,attr,optional"`
@@ -111,13 +131,14 @@ type KubernetesService struct {
 }
 
 type Metrics struct {
+	DisableBuildInfo                bool                  `alloy:"disable_build_info,attr,optional"`
+	ServiceCacheSize                int                   `alloy:"service_cache_size,attr,optional"`
 	Features                        []string              `alloy:"features,attr,optional"`
 	Instrumentations                []string              `alloy:"instrumentations,attr,optional"`
 	AllowServiceGraphSelfReferences bool                  `alloy:"allow_service_graph_self_references,attr,optional"`
 	Network                         Network               `alloy:"network,block,optional"`
 	ExtraResourceLabels             []string              `alloy:"extra_resource_labels,attr,optional"`
 	ExtraSpanResourceLabels         []string              `alloy:"extra_span_resource_labels,attr,optional"`
-	NativeHistograms                bool                  `alloy:"native_histograms,attr,optional"`
 	ExemplarFilter                  string                `alloy:"exemplar_filter,attr,optional"`
 	TTL                             time.Duration         `alloy:"ttl,attr,optional"`
 	Buckets                         Buckets               `alloy:"buckets,block,optional"`
@@ -131,6 +152,8 @@ type Buckets struct {
 	StatTCPRTTHistogram                   []float64 `alloy:"stat_tcp_rtt_histogram,attr,optional"`
 	GenAIClientOperationDurationHistogram []float64 `alloy:"gen_ai_client_operation_duration_histogram,attr,optional"`
 	GenAIClientTokenUsageHistogram        []float64 `alloy:"gen_ai_client_token_usage_histogram,attr,optional"`
+	JVMGCDurationHistogram                []float64 `alloy:"jvm_gc_duration_histogram,attr,optional"`
+	V8JSGCDurationHistogram               []float64 `alloy:"v8js_gc_duration_histogram,attr,optional"`
 }
 
 type NativeHistogramConfig struct {
@@ -171,8 +194,9 @@ type Network struct {
 }
 
 type InternalMetrics struct {
-	BpfMetricScrapeInterval time.Duration `alloy:"bpf_metric_scrape_interval,attr,optional"`
-	Exporter                string        `alloy:"exporter,attr,optional"`
+	AvoidedServices         AvoidedServices `alloy:"avoided_services,block,optional"`
+	BpfMetricScrapeInterval time.Duration   `alloy:"bpf_metric_scrape_interval,attr,optional"`
+	Exporter                string          `alloy:"exporter,attr,optional"`
 }
 
 type OpenAIPayloadExtraction struct {
@@ -184,6 +208,7 @@ type AnthropicPayloadExtraction struct {
 }
 
 type Filters struct {
+	Stats       AttributeFamilies `alloy:"stats,block,optional"`
 	Application AttributeFamilies `alloy:"application,block,optional"`
 	Network     AttributeFamilies `alloy:"network,block,optional"`
 }

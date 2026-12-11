@@ -30,7 +30,26 @@
     "enabled": true
   },
 
+  // The k8s integration test manifests have no default file pattern.
+  "kubernetes": {
+    "managerFilePatterns": ["/^integration-tests/k8s/.+\\.yaml$/"]
+  },
+
   "packageRules": [
+    {
+      // The deps load these images into kind from the manifests, so the
+      // manifests are the only place to update them.
+      "matchManagers": ["kubernetes"],
+      "groupName": "k8s integration test images",
+      "pinDigests": true,
+      "enabled": true
+    },
+    {
+      // Built from this repo by the k8s test runner, not pulled.
+      "matchManagers": ["kubernetes"],
+      "matchPackageNames": ["otel-gen", "prom-gen", "__ALLOY_IMAGE__"],
+      "enabled": false
+    },
     {
       "matchManagers": ["docker-compose"],
       "groupName": "docker-compose dependencies",
@@ -86,6 +105,7 @@
         "github.com/google/cadvisor",
         "github.com/grafana/beyla/v3",
         "github.com/grafana/jfr-parser/pprof",
+        "github.com/grafana/loki/v3", // k324 release
         "github.com/hashicorp/vault/api/**",
         "github.com/influxdata/telegraf", // v1.38.3+ require hashicorp/vault/api/auth/** >= v0.12 which is held
         "github.com/jaegertracing/jaeger-idl",

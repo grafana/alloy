@@ -63,6 +63,7 @@ You can use the following blocks with `otelcol.receiver.jaeger`:
 | `protocols` > `grpc` > `keepalive` > [`server_parameters`][server_parameters]   | Server parameters used to configure keepalive settings.                    | no       |
 | `protocols` > `grpc` > `keepalive` > [`enforcement_policy`][enforcement_policy] | Enforcement policy for keepalive settings.                                 | no       |
 | `protocols` > [`thrift_http`][thrift_http]                                      | Configures a Thrift HTTP server to receive traces.                         | no       |
+| `protocols` > `thrift_http` > [`keepalive` http][keepalive_http]                | Configures keepalive settings for the `thrift_http` server.                | no       |
 | `protocols` > `thrift_http` > [`cors`][cors]                                    | Configures CORS for the Thrift HTTP server.                                | no       |
 | `protocols` > `thrift_http` > [`tls`][tls]                                      | Configures TLS for the Thrift HTTP server.                                 | no       |
 | `protocols` > `thrift_http` > `tls` > [`tpm`][tpm]                              | Configures TPM settings for the TLS `key_file`.                            | no       |
@@ -75,6 +76,7 @@ You can use the following blocks with `otelcol.receiver.jaeger`:
 [tls]: #tls
 [tpm]: #tpm
 [keepalive]: #keepalive
+[keepalive_http]: #keepalive-http
 [server_parameters]: #server_parameters
 [enforcement_policy]: #enforcement_policy
 [thrift_http]: #thrift_http
@@ -172,18 +174,24 @@ If the `thrift_http` block isn't specified, an HTTP server isn't started.
 
 The following arguments are supported:
 
-| Name                     | Type                       | Description                                                                  | Default                                                    | Required |
-|--------------------------|----------------------------|------------------------------------------------------------------------------|------------------------------------------------------------|----------|
-| `auth`                   | `capsule(otelcol.Handler)` | Handler from an `otelcol.auth` component to use for authenticating requests. |                                                            | no       |
-| `compression_algorithms` | `list(string)`             | A list of compression algorithms the server can accept.                      | `["", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"]` | no       |
-| `endpoint`               | `string`                   | `host:port` to listen for traffic on.                                        | `"0.0.0.0:14268"`                                          | no       |
-| `idle_timeout`           | `duration`                 | Maximum idle time before closing a keep-alive connection.                    | `"1m"`                                                     | no       |
-| `include_metadata`       | `boolean`                  | Propagate incoming connection metadata to downstream consumers.              |                                                            | no       |
-| `keep_alives_enabled`    | `boolean`                  | Whether or not HTTP keep-alives are enabled                                  | `true`                                                     | no       |
-| `max_request_body_size`  | `string`                   | Maximum request body size the server will allow.                             | `"20MiB"`                                                  | no       |
-| `read_header_timeout`    | `duration`                 | Maximum time allowed to read request headers.                                | `"1m"`                                                     | no       |
-| `read_timeout`           | `duration`                 | Maximum time allowed to read an HTTP request, including the body.            | `""`                                                       | no       |
-| `write_timeout`          | `duration`                 | Maximum time allowed to write an HTTP response.                              | `"30s"`                                                    | no       |
+| Name                     | Type                       | Description                                                                                                                     | Default                                                    | Required |
+|--------------------------|----------------------------|---------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------|----------|
+| `auth`                   | `capsule(otelcol.Handler)` | Handler from an `otelcol.auth` component to use for authenticating requests.                                                    |                                                            | no       |
+| `compression_algorithms` | `list(string)`             | A list of compression algorithms the server can accept.                                                                         | `["", "gzip", "zstd", "zlib", "snappy", "deflate", "lz4"]` | no       |
+| `endpoint`               | `string`                   | `host:port` to listen for traffic on.                                                                                           | `"0.0.0.0:14268"`                                          | no       |
+| `idle_timeout`           | `duration`                 | Maximum idle time before closing a keep-alive connection.                                                                       | `"1m"`                                                     | no       |
+| `include_metadata`       | `boolean`                  | Propagate incoming connection metadata to downstream consumers.                                                                 |                                                            | no       |
+| `keep_alives_enabled`    | `boolean`                  | Deprecated. HTTP keep-alives are always on. If you set this argument to `false`, {{< param "PRODUCT_NAME" >}} returns an error. | `true`                                                     | no       |
+| `max_request_body_size`  | `string`                   | Maximum request body size the server allows.                                                                                    | `"20MiB"`                                                  | no       |
+| `read_header_timeout`    | `duration`                 | Maximum time allowed to read request headers.                                                                                   | `"1m"`                                                     | no       |
+| `read_timeout`           | `duration`                 | Maximum time allowed to read an HTTP request, including the body.                                                               | `""`                                                       | no       |
+| `write_timeout`          | `duration`                 | Maximum time allowed to write an HTTP response.                                                                                 | `"30s"`                                                    | no       |
+
+### `keepalive` http
+
+The `keepalive` block configures HTTP keep-alive settings for the `thrift_http` server.
+
+{{< docs/shared lookup="reference/components/otelcol-keepalive-server-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 ### `cors`
 
@@ -191,11 +199,12 @@ The `cors` block configures CORS settings for an HTTP server.
 
 The following arguments are supported:
 
-| Name              | Type           | Description                                              | Default                | Required |
-|-------------------|----------------|----------------------------------------------------------|------------------------|----------|
-| `allowed_headers` | `list(string)` | Accepted headers from CORS requests.                     | `["X-Requested-With"]` | no       |
-| `allowed_origins` | `list(string)` | Allowed values for the `Origin` header.                  |                        | no       |
-| `max_age`         | `number`       | Configures the `Access-Control-Max-Age` response header. |                        | no       |
+| Name              | Type           | Description                                                     | Default                | Required |
+|-------------------|----------------|-----------------------------------------------------------------|------------------------|----------|
+| `allowed_headers` | `list(string)` | Accepted headers from CORS requests.                            | `["X-Requested-With"]` | no       |
+| `allowed_origins` | `list(string)` | Allowed values for the `Origin` header.                         |                        | no       |
+| `exposed_headers` | `list(string)` | Configures the `Access-Control-Expose-Headers` response header. |                        | no       |
+| `max_age`         | `number`       | Configures the `Access-Control-Max-Age` response header.        |                        | no       |
 
 The `allowed_headers` specifies which headers are acceptable from a CORS request.
 The following headers are always implicitly allowed:

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/google/go-github/v57/github"
 	"golang.org/x/oauth2"
@@ -45,9 +44,8 @@ type CreateBranchParams struct {
 
 // CreateTagParams holds parameters for CreateTag.
 type CreateTagParams struct {
-	Tag     string
-	SHA     string
-	Message string
+	Tag string
+	SHA string
 }
 
 // FindCherryPickedCommitParams holds parameters for FindCherryPickedCommit.
@@ -125,11 +123,7 @@ func (c *Client) Repo() string {
 func (c *Client) BranchExists(ctx context.Context, branch string) (bool, error) {
 	_, resp, err := c.api.Repositories.GetBranch(ctx, c.owner, c.repo, branch, 0)
 	if err != nil {
-		if resp != nil && resp.StatusCode == http.StatusNotFound {
-			return false, nil
-		}
-		var errResp *github.ErrorResponse
-		if errors.As(err, &errResp) && errResp.Response.StatusCode == http.StatusNotFound {
+		if isNotFound(resp, err) {
 			return false, nil
 		}
 		return false, err
@@ -146,16 +140,8 @@ func (c *Client) GetRefSHA(ctx context.Context, ref string) (string, error) {
 	}
 
 	// Try as a tag
-	tagRef, _, err := c.api.Git.GetRef(ctx, c.owner, c.repo, "tags/"+ref)
-	if err == nil {
-		sha := tagRef.GetObject().GetSHA()
-		if tagRef.GetObject().GetType() == "tag" {
-			tagObj, _, tagErr := c.api.Git.GetTag(ctx, c.owner, c.repo, sha)
-			if tagErr != nil {
-				return "", fmt.Errorf("dereferencing annotated tag %s: %w", ref, tagErr)
-			}
-			sha = tagObj.GetObject().GetSHA()
-		}
+	sha, tagErr := c.GetTagSHA(ctx, ref)
+	if tagErr == nil {
 		return sha, nil
 	}
 
@@ -169,64 +155,49 @@ func (c *Client) GetRefSHA(ctx context.Context, ref string) (string, error) {
 		return sha, nil
 	}
 
-	return "", fmt.Errorf("could not resolve ref: %s", ref)
+	return "", fmt.Errorf("could not resolve ref %s: %w", ref, tagErr)
+}
+
+// GetTagSHA resolves a tag to its commit SHA.
+func (c *Client) GetTagSHA(ctx context.Context, tag string) (string, error) {
+	tagRef, _, err := c.api.Git.GetRef(ctx, c.owner, c.repo, "tags/"+tag)
+	if err != nil {
+		return "", fmt.Errorf("resolving tag %s: %w", tag, err)
+	}
+	sha := tagRef.GetObject().GetSHA()
+	if tagRef.GetObject().GetType() == "tag" {
+		tagObj, _, err := c.api.Git.GetTag(ctx, c.owner, c.repo, sha)
+		if err != nil {
+			return "", fmt.Errorf("dereferencing annotated tag %s: %w", tag, err)
+		}
+		sha = tagObj.GetObject().GetSHA()
+	}
+	return sha, nil
 }
 
 // CreateBranch creates a new branch from the given SHA.
 func (c *Client) CreateBranch(ctx context.Context, p CreateBranchParams) error {
+	return c.createRef(ctx, "refs/heads/"+p.Branch, p.SHA)
+}
+
+// CreateTag creates a lightweight tag ref pointing at the given commit SHA,
+// matching release-please force-tag-creation.
+func (c *Client) CreateTag(ctx context.Context, p CreateTagParams) error {
+	return c.createRef(ctx, "refs/tags/"+p.Tag, p.SHA)
+}
+
+func (c *Client) createRef(ctx context.Context, refName, sha string) error {
 	ref := &github.Reference{
-		Ref: github.String("refs/heads/" + p.Branch),
+		Ref: github.String(refName),
 		Object: &github.GitObject{
-			SHA: github.String(p.SHA),
+			SHA: github.String(sha),
 		},
 	}
 
 	_, _, err := c.api.Git.CreateRef(ctx, c.owner, c.repo, ref)
 	if err != nil {
-		return fmt.Errorf("creating branch ref: %w", err)
+		return fmt.Errorf("creating ref %s: %w", refName, err)
 	}
-
-	return nil
-}
-
-// CreateTag creates an annotated tag ref for the given SHA.
-func (c *Client) CreateTag(ctx context.Context, p CreateTagParams) error {
-	identity, err := c.GetAppIdentity(ctx)
-	if err != nil {
-		return fmt.Errorf("getting app identity for tagger: %w", err)
-	}
-
-	tagObj := &github.Tag{
-		Tag:     github.String(p.Tag),
-		Message: github.String(p.Message),
-		Tagger: &github.CommitAuthor{
-			Name:  github.String(identity.Name),
-			Email: github.String(identity.Email),
-			Date:  &github.Timestamp{Time: time.Now().UTC()},
-		},
-		Object: &github.GitObject{
-			SHA:  github.String(p.SHA),
-			Type: github.String("commit"),
-		},
-	}
-
-	created, _, err := c.api.Git.CreateTag(ctx, c.owner, c.repo, tagObj)
-	if err != nil {
-		return fmt.Errorf("creating tag object: %w", err)
-	}
-
-	ref := &github.Reference{
-		Ref: github.String("refs/tags/" + p.Tag),
-		Object: &github.GitObject{
-			SHA: github.String(created.GetSHA()),
-		},
-	}
-
-	_, _, err = c.api.Git.CreateRef(ctx, c.owner, c.repo, ref)
-	if err != nil {
-		return fmt.Errorf("creating tag ref: %w", err)
-	}
-
 	return nil
 }
 
@@ -348,6 +319,38 @@ func (c *Client) GetReleaseByTag(ctx context.Context, tag string) (*github.Repos
 		return nil, fmt.Errorf("getting release for tag %s: %w", tag, err)
 	}
 	return release, nil
+}
+
+// HasRelease reports whether a GitHub Release exists for the given tag.
+func (c *Client) HasRelease(ctx context.Context, tag string) (bool, error) {
+	_, resp, err := c.api.Repositories.GetReleaseByTag(ctx, c.owner, c.repo, tag)
+	if err != nil {
+		if isNotFound(resp, err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("checking release %s: %w", tag, err)
+	}
+	return true, nil
+}
+
+// HasTag reports whether a git tag exists in the repository.
+func (c *Client) HasTag(ctx context.Context, tag string) (bool, error) {
+	_, resp, err := c.api.Git.GetRef(ctx, c.owner, c.repo, "tags/"+tag)
+	if err != nil {
+		if isNotFound(resp, err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("checking tag %s: %w", tag, err)
+	}
+	return true, nil
+}
+
+func isNotFound(resp *github.Response, err error) bool {
+	if resp != nil && resp.StatusCode == http.StatusNotFound {
+		return true
+	}
+	var errResp *github.ErrorResponse
+	return errors.As(err, &errResp) && errResp.Response != nil && errResp.Response.StatusCode == http.StatusNotFound
 }
 
 // UpdateReleaseBody updates only the body of a release.

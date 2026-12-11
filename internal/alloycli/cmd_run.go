@@ -3,6 +3,7 @@ package alloycli
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -27,10 +28,10 @@ import (
 	"go.opentelemetry.io/otel"
 	"golang.org/x/exp/maps"
 
+	"github.com/grafana/alloy/internal/alloycli/clifeature"
 	"github.com/grafana/alloy/internal/alloyseed"
 	"github.com/grafana/alloy/internal/boringcrypto"
 	"github.com/grafana/alloy/internal/component"
-	"github.com/grafana/alloy/internal/converter"
 	convert_diag "github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/nodeconf/importsource"
@@ -42,21 +43,21 @@ import (
 	httpservice "github.com/grafana/alloy/internal/service/http"
 	"github.com/grafana/alloy/internal/service/labelstore"
 	"github.com/grafana/alloy/internal/service/livedebugging"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 	otel_service "github.com/grafana/alloy/internal/service/otel"
 	remotecfgservice "github.com/grafana/alloy/internal/service/remotecfg"
 	uiservice "github.com/grafana/alloy/internal/service/ui"
 	"github.com/grafana/alloy/internal/static/config/instrumentation"
 	"github.com/grafana/alloy/internal/usagestats"
+	"github.com/grafana/alloy/internal/useragent"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/internal/util/windowspriority"
 	"github.com/grafana/alloy/syntax/diag"
-
-	// Install Components
-	_ "github.com/grafana/alloy/internal/component/all"
 )
 
-func newAlloyRun() *alloyRun {
+func newAlloyRun(converter *clifeature.Converter) *alloyRun {
 	return &alloyRun{
+		converter:             converter,
 		inMemoryAddr:          "alloy.internal:12345",
 		httpListenAddr:        "127.0.0.1:12345",
 		storagePath:           "data-alloy/",
@@ -74,19 +75,19 @@ func newAlloyRun() *alloyRun {
 	}
 }
 
-func RunCommand() *cobra.Command {
-	r := newAlloyRun()
+func runCommand(converter *clifeature.Converter) *cobra.Command {
+	r := newAlloyRun(converter)
 
 	cmd := &cobra.Command{
-		Use:   "run [flags] path",
+		Use:   "run [flags] [path]",
 		Short: "Run Grafana Alloy with Default Engine",
 		Long: `The run subcommand runs Grafana Alloy in the foreground until an interrupt
 is received.
 
-run must be provided an argument pointing at the Alloy configuration
-directory or file path to use. If the configuration directory or file path
-wasn't specified, can't be loaded, or contains errors, run will exit
-immediately.
+run must be provided exactly one source of the Alloy configuration: an
+argument pointing at the configuration directory or file path to use, or the
+--config.base64.from-env flag. If the configuration wasn't specified, can't be
+loaded, or contains errors, run will exit immediately.
 
 If path is a directory, all *.alloy files in that directory will be combined
 into a single unit. Subdirectories are not recursively searched for further merging.
@@ -107,16 +108,21 @@ If reloading the config dir/file-path fails, Grafana Alloy will continue running
 its last valid state. Components which failed may be be listed as unhealthy,
 depending on the nature of the reload error.
 `,
-		Args:         cobra.ExactArgs(1),
+		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return r.runCommand(cmd, args[0])
+			return r.runCommand(cmd, args)
 		},
 	}
 
 	mountRunFlags(r, cmd.Flags())
+	mountConfigSourceFlags(r, cmd.Flags())
 	return cmd
+}
+
+func mountConfigSourceFlags(r *alloyRun, fset *pflag.FlagSet) {
+	fset.BoolVar(&r.configBase64FromEnv, "config.base64.from-env", r.configBase64FromEnv, fmt.Sprintf("Read the base64-encoded Alloy configuration from the %s environment variable instead of a path argument. Mutually exclusive with the path argument", configBase64EnvVar))
 }
 
 type ExtensionModeParams struct {
@@ -137,7 +143,9 @@ type ExtensionModeParams struct {
 //   - Config reload on NOHUP signal is disabled.
 //   - Alloy config contents passed directly, instead of file path cli argument.
 func NewRunAsExtensionCommand(params ExtensionModeParams) *cobra.Command {
-	r := newAlloyRun()
+	// Configs are passed in directly as Alloy configs, so the converter is
+	// never used.
+	r := newAlloyRun(nil)
 
 	cmd := &cobra.Command{
 		SilenceUsage: true,
@@ -224,14 +232,12 @@ func mountRunFlags(r *alloyRun, fset *pflag.FlagSet) {
 	fset.
 		StringVar(&r.clusterTLSServerName, "cluster.tls-server-name", r.clusterTLSServerName, "Server name to use for TLS communication")
 	fset.
-		IntVar(&r.clusterWaitForSize, "cluster.wait-for-size", r.clusterWaitForSize, "Wait for the cluster to reach the specified number of instances before allowing components that use clustering to begin processing. Zero means disabled")
+		IntVar(&r.clusterWaitForSize, "cluster.wait-for-size", r.clusterWaitForSize, "Wait for the cluster to reach the specified number of instances before allowing components that use clustering to begin processing. After the cluster reaches this size, processing continues even if the cluster shrinks below it. Zero means disabled")
 	fset.
 		DurationVar(&r.clusterWaitTimeout, "cluster.wait-timeout", 0, "Maximum duration to wait for minimum cluster size before proceeding with available nodes. Zero means wait forever, no timeout")
 
 	// Config flags
-	fset.StringVar(&r.configFormat, "config.format", r.configFormat, fmt.Sprintf("The format of the source file. Supported formats: %s.", supportedFormatsList()))
-	fset.BoolVar(&r.configBypassConversionErrors, "config.bypass-conversion-errors", r.configBypassConversionErrors, "Enable bypassing errors when converting")
-	fset.StringVar(&r.configExtraArgs, "config.extra-args", r.configExtraArgs, "Extra arguments from the original format used by the converter. Multiple arguments can be passed by separating them with a space.")
+	mountConfigFormatFlags(fset, r.converter, &r.configFormat, &r.configBypassConversionErrors, &r.configExtraArgs)
 
 	// Misc flags
 	fset.
@@ -247,10 +253,16 @@ func mountRunFlags(r *alloyRun, fset *pflag.FlagSet) {
 	fset.DurationVar(&r.taskShutdownDeadline, "feature.component-shutdown-deadline", r.taskShutdownDeadline, "Maximum duration to wait for a component to shut down before giving up and logging an error")
 	fset.BoolVar(&r.enableDirectFanout, "feature.prometheus.direct-fanout.enabled", r.enableDirectFanout, "Enable experimental direct fanout for metric forwarding without a global label store")
 
+	fset.BoolVar(&r.enableLokiPipelineV2, "feature.loki.pipeline-v2.enabled", r.enableLokiPipelineV2, "Enable experimental pipeline v2 for passing logs between Loki components")
+	// Hidden until the Loki components are migrated to pipeline v2.
+	_ = fset.MarkHidden("feature.loki.pipeline-v2.enabled")
+
 	addDeprecatedFlags(fset)
 }
 
 type alloyRun struct {
+	converter *clifeature.Converter
+
 	inMemoryAddr                 string
 	httpListenAddr               string
 	storagePath                  string
@@ -277,12 +289,14 @@ type alloyRun struct {
 	configFormat                 string
 	configBypassConversionErrors bool
 	configExtraArgs              string
+	configBase64FromEnv          bool
 	disableSupportBundle         bool
 	windowsPriority              string
 	// Feature flags
 	enableCommunityComps    bool
 	taskShutdownDeadline    time.Duration
 	enableDirectFanout      bool
+	enableLokiPipelineV2    bool
 	enableGraphQL           bool
 	enableGraphQLPlayground bool
 }
@@ -298,6 +312,10 @@ func (fr *alloyRun) checkExperimentalFlags() error {
 		return fmt.Errorf("'--feature.prometheus.direct-fanout.enabled' %s", errMsg)
 	}
 
+	if fr.enableLokiPipelineV2 {
+		return fmt.Errorf("'--feature.loki.pipeline-v2.enabled' %s", errMsg)
+	}
+
 	if fr.enableGraphQL {
 		return fmt.Errorf("'--server.http.enable-graphql' %s", errMsg)
 	}
@@ -309,22 +327,100 @@ func (fr *alloyRun) checkExperimentalFlags() error {
 	return nil
 }
 
-func (fr *alloyRun) runCommand(cmd *cobra.Command, configPath string) error {
-	if configPath == "" {
-		return fmt.Errorf("path argument not provided")
+const (
+	// configBase64EnvVar is the environment variable read when
+	// --config.base64.from-env is set.
+	configBase64EnvVar = "ALLOY_CONFIG_BASE64"
+
+	// inlineConfigName is the name under which a configuration passed through
+	// --config.base64.from-env is shown in the UI, the support bundle and
+	// diagnostics.
+	inlineConfigName = "config.alloy"
+)
+
+// configSource reads the root configuration. It is called on startup and on
+// every reload, so that changes to the underlying source are picked up.
+type configSource struct {
+	// description identifies the source in error messages.
+	description string
+
+	// path is the config file or directory path, or empty if the configuration
+	// is passed inline.
+	path string
+
+	read func() (map[string][]byte, error)
+}
+
+// configSource validates that exactly one of the path argument and
+// --config.base64.from-env is used, and returns the matching source.
+func (fr *alloyRun) configSource(args []string) (configSource, error) {
+	switch {
+	case len(args) > 0 && fr.configBase64FromEnv:
+		return configSource{}, errors.New("only one config source can be used at a time, but got the path argument and --config.base64.from-env")
+
+	case fr.configBase64FromEnv:
+		if fr.configFormat != "alloy" {
+			return configSource{}, fmt.Errorf("--config.format=%s can't be used with --config.base64.from-env, only the alloy format is supported", fr.configFormat)
+		}
+		return configSource{
+			description: fmt.Sprintf("base64 config from the %s environment variable", configBase64EnvVar),
+			read: func() (map[string][]byte, error) {
+				encoded := os.Getenv(configBase64EnvVar)
+				if encoded == "" {
+					return nil, fmt.Errorf("environment variable %s is not set or empty", configBase64EnvVar)
+				}
+				return loadInlineSource(encoded)
+			},
+		}, nil
+
+	case len(args) == 0:
+		return configSource{}, errors.New("no config source provided: set the path argument or --config.base64.from-env")
+
+	case args[0] == "":
+		return configSource{}, errors.New("path argument not provided")
+
+	default:
+		path := args[0]
+		return configSource{
+			description: fmt.Sprintf("config path %q", path),
+			path:        path,
+			read: func() (map[string][]byte, error) {
+				return loadSourceFiles(path, fr.converter, fr.configFormat, fr.configBypassConversionErrors, fr.configExtraArgs)
+			},
+		}, nil
 	}
+}
+
+// loadInlineSource decodes a base64-encoded configuration. Line breaks and
+// other whitespace are ignored, so the output of tools that wrap lines, such
+// as base64(1), can be used as is.
+func loadInlineSource(encoded string) (map[string][]byte, error) {
+	decoded, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(encoded), ""))
+	if err != nil {
+		// Only the decoding error is returned, never the (possibly secret) input.
+		return nil, fmt.Errorf("decoding base64: %w", err)
+	}
+	return map[string][]byte{inlineConfigName: decoded}, nil
+}
+
+func (fr *alloyRun) runCommand(cmd *cobra.Command, args []string) error {
+	src, err := fr.configSource(args)
+	if err != nil {
+		return err
+	}
+	configPath := src.path
 
 	loadConfig := func(rt *alloy_runtime.Runtime, httpSvc *httpservice.Service) (map[string][]byte, error) {
-		sources, err := loadSourceFiles(configPath, fr.configFormat, fr.configBypassConversionErrors, fr.configExtraArgs)
+		sources, err := src.read()
 		if err != nil {
 			instrumentation.InstrumentConfig(false, [32]byte{}, fr.clusterName)
-			return nil, fmt.Errorf("reading config path %q: %w", configPath, err)
+			return nil, fmt.Errorf("reading %s: %w", src.description, err)
 		}
 
 		alloySource, err := alloy_runtime.ParseSources(sources)
 		defer instrumentation.InstrumentConfig(err == nil, hashSourceFiles(sources), fr.clusterName)
 		if err != nil {
-			return sources, fmt.Errorf("reading config path %q: %w", configPath, err)
+			return sources, fmt.Errorf("reading %s: %w", src.description, err)
 		}
 
 		httpSvc.SetSources(alloySource.SourceFiles())
@@ -359,22 +455,20 @@ func (fr *alloyRun) runCommand(cmd *cobra.Command, configPath string) error {
 	return fr.run(cmd.Context(), cmd.Flags(), rp)
 }
 
-// getEnabledComponentsFunc returns a function that gets the current enabled components
-func getEnabledComponentsFunc(f *alloy_runtime.Runtime) func() map[string]any {
-	return func() map[string]any {
-		components := component.GetAllComponents(f, component.InfoOptions{})
-		if remoteCfgHost, err := remotecfgservice.GetHost(f); err == nil {
-			components = append(components, component.GetAllComponents(remoteCfgHost, component.InfoOptions{})...)
-		}
-		componentNames := map[string]struct{}{}
-		for _, c := range components {
-			if c.Type != component.TypeBuiltin {
-				continue
-			}
-			componentNames[c.ComponentName] = struct{}{}
-		}
-		return map[string]any{"enabled-components": maps.Keys(componentNames)}
+// getEnabledComponents returns the names of the currently enabled builtin components.
+func getEnabledComponents(f *alloy_runtime.Runtime) []string {
+	components := component.GetAllComponents(f, component.InfoOptions{})
+	if remoteCfgHost, err := remotecfgservice.GetHost(f); err == nil {
+		components = append(components, component.GetAllComponents(remoteCfgHost, component.InfoOptions{})...)
 	}
+	componentNames := map[string]struct{}{}
+	for _, c := range components {
+		if c.Type != component.TypeBuiltin {
+			continue
+		}
+		componentNames[c.ComponentName] = struct{}{}
+	}
+	return maps.Keys(componentNames)
 }
 
 type runParams struct {
@@ -561,6 +655,7 @@ func (fr *alloyRun) run(ctx context.Context, fset *pflag.FlagSet, params runPara
 	}
 
 	labelService := labelstore.New(slogger, reg, !fr.enableDirectFanout)
+	lokiService := lokipipelinev2.New(lokipipelinev2.Options{PipelineV2: fr.enableLokiPipelineV2})
 	alloyseed.Init(fr.storagePath, slogger)
 
 	f, err := alloy_runtime.New(alloy_runtime.Options{
@@ -575,6 +670,7 @@ func (fr *alloyRun) run(ctx context.Context, fset *pflag.FlagSet, params runPara
 			httpService,
 			labelService,
 			liveDebuggingService,
+			lokiService,
 			otelService,
 			remoteCfgService,
 			uiService,
@@ -596,18 +692,21 @@ func (fr *alloyRun) run(ctx context.Context, fset *pflag.FlagSet, params runPara
 		f.Run(ctx)
 	})
 
-	// Report usage of enabled components
-	if !fr.disableReporting {
-		reporter, err := usagestats.NewReporter(slogger)
-		if err != nil {
-			return fmt.Errorf("failed to create reporter: %w", err)
-		}
-		go func() {
-			err := reporter.Start(ctx, getEnabledComponentsFunc(f))
-			if err != nil && !errors.Is(err, context.Canceled) {
-				slogger.Error("failed to start reporter", "err", err)
-			}
-		}()
+	// Report usage of enabled components.
+	if useragent.GetEngineMode() == useragent.EngineOTel {
+		// Running embedded in the OTel Collector via the alloyengine extension (the
+		// only way run() executes under `alloy otel`): feed the Default Engine
+		// components to the process-wide tracker instead of starting a second
+		// reporter, so the single `alloy otel` report lists them under
+		// "alloyengine-components".
+		usagestats.GlobalTracker.SetAlloyEngineComponentsFunc(func() []string {
+			return getEnabledComponents(f)
+		})
+	} else if !fr.disableReporting {
+		usagestats.GlobalTracker.SetEnabledComponentsFunc(func() []string {
+			return getEnabledComponents(f)
+		})
+		usagestats.StartReporter(ctx, slogger, fr.storagePath, usagestats.GlobalTracker)
 	}
 
 	// Perform the initial load. This is done after starting the HTTP server so
@@ -668,7 +767,7 @@ func (fr *alloyRun) run(ctx context.Context, fset *pflag.FlagSet, params runPara
 	}
 }
 
-func loadSourceFiles(path string, converterSourceFormat string, converterBypassErrors bool, configExtraArgs string) (map[string][]byte, error) {
+func loadSourceFiles(path string, converter *clifeature.Converter, converterSourceFormat string, converterBypassErrors bool, configExtraArgs string) (map[string][]byte, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -708,13 +807,17 @@ func loadSourceFiles(path string, converterSourceFormat string, converterBypassE
 		return nil, err
 	}
 	if converterSourceFormat != "alloy" {
+		if converter == nil {
+			return nil, errors.New("config conversion is not included in this build of Alloy")
+		}
+
 		var diags convert_diag.Diagnostics
 		ea, err := parseExtraArgs(configExtraArgs)
 		if err != nil {
 			return nil, err
 		}
 
-		bb, diags = converter.Convert(bb, converter.Input(converterSourceFormat), ea)
+		bb, diags = converter.Convert(bb, converterSourceFormat, ea)
 		hasError := hasErrorLevel(diags, convert_diag.SeverityLevelError)
 		hasCritical := hasErrorLevel(diags, convert_diag.SeverityLevelCritical)
 		if hasCritical || (!converterBypassErrors && hasError) {

@@ -22,6 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/metadata"
 	"github.com/prometheus/prometheus/prompb"
@@ -122,16 +123,13 @@ func TestForwardsMetrics(t *testing.T) {
 
 	actualSamples := make(chan testSample, 100)
 
-	// Start the component
-	port, err := freeport.GetFreePort()
-	require.NoError(t, err)
 	args := Arguments{
 		Server: &fnet.ServerConfig{
 			HTTP: &fnet.HTTPConfig{
 				ListenAddress: "localhost",
-				ListenPort:    port,
+				ListenPort:    0,
 			},
-			GRPC: testGRPCConfig(t),
+			GRPC: testGRPCConfig(),
 		},
 		AcceptedRemoteWriteProtobufMessages: []string{string(remote.WriteV1MessageType)},
 		ForwardTo:                           testAppendable(actualSamples),
@@ -145,7 +143,7 @@ func TestForwardsMetrics(t *testing.T) {
 		require.NoError(t, comp.Run(ctx))
 	}()
 
-	verifyExpectations(t, input, expected, actualSamples, args, ctx)
+	verifyExpectations(t, input, expected, actualSamples, comp.server.HTTPListenAddr(), ctx)
 }
 
 func TestForwardsMetricsTLS(t *testing.T) {
@@ -179,20 +177,17 @@ func TestForwardsMetricsTLS(t *testing.T) {
 	testCert, testKey, err := generateTestCertAndKey()
 	require.NoError(t, err)
 
-	// Start the component with TLS configuration
-	port, err := freeport.GetFreePort()
-	require.NoError(t, err)
 	args := Arguments{
 		Server: &fnet.ServerConfig{
 			HTTP: &fnet.HTTPConfig{
 				ListenAddress: "localhost",
-				ListenPort:    port,
+				ListenPort:    0,
 				TLSConfig: &fnet.TLSConfig{
 					Cert: testCert,
 					Key:  alloytypes.Secret(testKey),
 				},
 			},
-			GRPC: testGRPCConfig(t),
+			GRPC: testGRPCConfig(),
 		},
 		AcceptedRemoteWriteProtobufMessages: []string{string(remote.WriteV1MessageType)},
 		ForwardTo:                           testAppendable(actualSamples),
@@ -205,7 +200,7 @@ func TestForwardsMetricsTLS(t *testing.T) {
 		require.NoError(t, comp.Run(ctx))
 	}()
 
-	verifyExpectationsTLS(t, input, expected, actualSamples, args, ctx)
+	verifyExpectationsTLS(t, input, expected, actualSamples, comp.server.HTTPListenAddr(), ctx)
 }
 
 func verifyExpectationsTLS(
@@ -213,18 +208,14 @@ func verifyExpectationsTLS(
 	input []prompb.TimeSeries,
 	expected []testSample,
 	actualSamples chan testSample,
-	args Arguments,
+	addr string,
 	ctx context.Context,
 ) {
 	// In case server didn't start yet
-	waitForServerToBeReady(t, args)
+	waitForServerToBeReady(t, addr, &tls.Config{InsecureSkipVerify: true})
 
 	// Send the input time series to the component using HTTPS
-	endpoint := fmt.Sprintf(
-		"https://%s:%d/api/v1/metrics/write",
-		args.Server.HTTP.ListenAddress,
-		args.Server.HTTP.ListenPort,
-	)
+	endpoint := fmt.Sprintf("https://%s/api/v1/metrics/write", addr)
 	err := requestTLS(ctx, endpoint, &prompb.WriteRequest{Timeseries: input})
 	require.NoError(t, err)
 
@@ -312,16 +303,13 @@ func TestUpdate(t *testing.T) {
 
 	actualSamples := make(chan testSample, 100)
 
-	// Start the component
-	port, err := freeport.GetFreePort()
-	require.NoError(t, err)
 	args := Arguments{
 		Server: &fnet.ServerConfig{
 			HTTP: &fnet.HTTPConfig{
 				ListenAddress: "localhost",
-				ListenPort:    port,
+				ListenPort:    0,
 			},
-			GRPC: testGRPCConfig(t),
+			GRPC: testGRPCConfig(),
 		},
 		AcceptedRemoteWriteProtobufMessages: []string{string(remote.WriteV1MessageType)},
 		ForwardTo:                           testAppendable(actualSamples),
@@ -334,28 +322,28 @@ func TestUpdate(t *testing.T) {
 		require.NoError(t, comp.Run(ctx))
 	}()
 
-	verifyExpectations(t, input01, expected01, actualSamples, args, ctx)
+	verifyExpectations(t, input01, expected01, actualSamples, comp.server.HTTPListenAddr(), ctx)
 
-	otherPort, err := freeport.GetFreePort()
-	require.NoError(t, err)
 	args = Arguments{
 		Server: &fnet.ServerConfig{
 			HTTP: &fnet.HTTPConfig{
 				ListenAddress: "localhost",
-				ListenPort:    otherPort,
+				ListenPort:    0,
 			},
-			GRPC: testGRPCConfig(t),
+			GRPC: testGRPCConfig(),
 		},
 		ForwardTo: testAppendable(actualSamples),
 	}
 	err = comp.Update(args)
 	require.NoError(t, err)
 
-	verifyExpectations(t, input02, expected02, actualSamples, args, ctx)
+	verifyExpectations(t, input02, expected02, actualSamples, comp.server.HTTPListenAddr(), ctx)
 }
 
-func testGRPCConfig(t *testing.T) *fnet.GRPCConfig {
-	return &fnet.GRPCConfig{ListenAddress: "127.0.0.1", ListenPort: getFreePort(t)}
+// GRPC is never dialed in these tests, so ListenPort 0 avoids racing a
+// separately probed port against other tests.
+func testGRPCConfig() *fnet.GRPCConfig {
+	return &fnet.GRPCConfig{ListenAddress: "127.0.0.1", ListenPort: 0}
 }
 
 func TestServerRestarts(t *testing.T) {
@@ -378,14 +366,14 @@ func TestServerRestarts(t *testing.T) {
 					HTTP: &fnet.HTTPConfig{ListenAddress: "localhost", ListenPort: port},
 				},
 				AcceptedRemoteWriteProtobufMessages: []string{string(remote.WriteV1MessageType)},
-				ForwardTo:                           []storage.Appendable{},
+				ForwardTo:                           []storage.AppendableV2{},
 			},
 			newArgs: Arguments{
 				Server: &fnet.ServerConfig{
 					HTTP: &fnet.HTTPConfig{ListenAddress: "localhost", ListenPort: port},
 				},
 				AcceptedRemoteWriteProtobufMessages: []string{string(remote.WriteV1MessageType)},
-				ForwardTo:                           []storage.Appendable{},
+				ForwardTo:                           []storage.AppendableV2{},
 			},
 			shouldRestart: false,
 		},
@@ -396,7 +384,7 @@ func TestServerRestarts(t *testing.T) {
 					HTTP: &fnet.HTTPConfig{ListenAddress: "localhost", ListenPort: port},
 				},
 				AcceptedRemoteWriteProtobufMessages: []string{string(remote.WriteV1MessageType)},
-				ForwardTo:                           []storage.Appendable{},
+				ForwardTo:                           []storage.AppendableV2{},
 			},
 			newArgs: Arguments{
 				Server: &fnet.ServerConfig{
@@ -414,7 +402,7 @@ func TestServerRestarts(t *testing.T) {
 					HTTP: &fnet.HTTPConfig{ListenAddress: "localhost", ListenPort: port},
 				},
 				AcceptedRemoteWriteProtobufMessages: []string{string(remote.WriteV1MessageType)},
-				ForwardTo:                           []storage.Appendable{},
+				ForwardTo:                           []storage.AppendableV2{},
 			},
 			newArgs: Arguments{
 				Server: &fnet.ServerConfig{
@@ -431,7 +419,7 @@ func TestServerRestarts(t *testing.T) {
 					HTTP: &fnet.HTTPConfig{ListenAddress: "localhost", ListenPort: port},
 				},
 				AcceptedRemoteWriteProtobufMessages: []string{string(remote.WriteV1MessageType)},
-				ForwardTo:                           []storage.Appendable{},
+				ForwardTo:                           []storage.AppendableV2{},
 			},
 			newArgs: Arguments{
 				Server: &fnet.ServerConfig{
@@ -457,7 +445,7 @@ func TestServerRestarts(t *testing.T) {
 				serverExit <- comp.Run(ctx)
 			}()
 
-			waitForServerToBeReady(t, comp.args)
+			waitForServerToBeReady(t, comp.server.HTTPListenAddr(), nil)
 
 			initialServer := comp.server
 			require.NotNil(t, initialServer)
@@ -465,7 +453,7 @@ func TestServerRestarts(t *testing.T) {
 			err = comp.Update(tc.newArgs)
 			require.NoError(t, err)
 
-			waitForServerToBeReady(t, comp.args)
+			waitForServerToBeReady(t, comp.server.HTTPListenAddr(), nil)
 
 			require.NotNil(t, comp.server)
 			restarted := initialServer != comp.server
@@ -492,25 +480,16 @@ type testSample struct {
 	l   labels.Labels
 }
 
-func waitForServerToBeReady(t *testing.T, args Arguments) {
+// waitForServerToBeReady polls addr until it responds. Pass a non-nil
+// tlsConfig to poll over HTTPS.
+func waitForServerToBeReady(t *testing.T, addr string, tlsConfig *tls.Config) {
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		// Determine if TLS is enabled to choose the right protocol
 		protocol := "http"
-		var tlsConfig *tls.Config
-
-		if args.Server.HTTP.TLSConfig != nil {
+		if tlsConfig != nil {
 			protocol = "https"
-			tlsConfig = &tls.Config{
-				InsecureSkipVerify: true,
-			}
 		}
 
-		url := fmt.Sprintf(
-			"%s://%v:%d/wrong/path",
-			protocol,
-			args.Server.HTTP.ListenAddress,
-			args.Server.HTTP.ListenPort,
-		)
+		url := fmt.Sprintf("%s://%s/wrong/path", protocol, addr)
 
 		var resp *http.Response
 		var err error
@@ -541,18 +520,14 @@ func verifyExpectations(
 	input []prompb.TimeSeries,
 	expected []testSample,
 	actualSamples chan testSample,
-	args Arguments,
+	addr string,
 	ctx context.Context,
 ) {
 	// In case server didn't start yet
-	waitForServerToBeReady(t, args)
+	waitForServerToBeReady(t, addr, nil)
 
 	// Send the input time series to the component
-	endpoint := fmt.Sprintf(
-		"http://%s:%d/api/v1/metrics/write",
-		args.Server.HTTP.ListenAddress,
-		args.Server.HTTP.ListenPort,
-	)
+	endpoint := fmt.Sprintf("http://%s/api/v1/metrics/write", addr)
 	err := request(ctx, endpoint, &prompb.WriteRequest{Timeseries: input})
 	require.NoError(t, err)
 
@@ -573,7 +548,7 @@ func verifyExpectations(
 	}
 }
 
-func testAppendable(actualSamples chan testSample) []storage.Appendable {
+func testAppendable(actualSamples chan testSample) []storage.AppendableV2 {
 	hookFn := func(
 		ref storage.SeriesRef,
 		l labels.Labels,
@@ -586,7 +561,7 @@ func testAppendable(actualSamples chan testSample) []storage.Appendable {
 		return ref, nil
 	}
 
-	return []storage.Appendable{alloyprom.NewInterceptor(
+	return []storage.AppendableV2{alloyprom.NewInterceptor(
 		nil,
 		alloyprom.WithAppendHook(
 			hookFn))}
@@ -652,12 +627,6 @@ func testOptions(t *testing.T) component.Options {
 	}
 }
 
-func getFreePort(t *testing.T) int {
-	p, err := freeport.GetFreePort()
-	require.NoError(t, err)
-	return p
-}
-
 func TestRemoteWriteV2(t *testing.T) {
 	timestamp := time.Now().Add(time.Second).UnixMilli()
 
@@ -686,8 +655,9 @@ func TestRemoteWriteV2(t *testing.T) {
 				// http_requests_total{method="GET", status="200"}
 				LabelsRefs: []uint32{1, 2, 3, 4, 5, 6}, // __name__=http_requests_total, method=GET, status=200
 				Samples: []writev2.Sample{
-					{Timestamp: timestamp, Value: 100},
-					{Timestamp: timestamp + 1, Value: 150},
+					// The start timestamp must not create an extra zero sample.
+					{StartTimestamp: timestamp - 10, Timestamp: timestamp, Value: 100},
+					{StartTimestamp: timestamp - 10, Timestamp: timestamp + 1, Value: 150},
 				},
 				Metadata: writev2.Metadata{
 					Type:    writev2.Metadata_METRIC_TYPE_COUNTER,
@@ -794,16 +764,13 @@ func TestRemoteWriteV2(t *testing.T) {
 			actualSamples := make(chan testSample, 100)
 			actualMetadata := make(chan testMetadata, 10)
 
-			// Start the component
-			port, err := freeport.GetFreePort()
-			require.NoError(t, err)
 			args := Arguments{
 				Server: &fnet.ServerConfig{
 					HTTP: &fnet.HTTPConfig{
 						ListenAddress: "localhost",
-						ListenPort:    port,
+						ListenPort:    0,
 					},
-					GRPC: testGRPCConfig(t),
+					GRPC: testGRPCConfig(),
 				},
 				ForwardTo:                           testAppendableWithMetadata(actualSamples, actualMetadata),
 				AppendMetadata:                      tc.appendMetadata,
@@ -818,15 +785,13 @@ func TestRemoteWriteV2(t *testing.T) {
 				require.NoError(t, comp.Run(ctx))
 			}()
 
+			addr := comp.server.HTTPListenAddr()
+
 			// Wait for server to be ready
-			waitForServerToBeReady(t, args)
+			waitForServerToBeReady(t, addr, nil)
 
 			// Send the remote write v2 request
-			endpoint := fmt.Sprintf(
-				"http://%s:%d/api/v1/metrics/write",
-				args.Server.HTTP.ListenAddress,
-				args.Server.HTTP.ListenPort,
-			)
+			endpoint := fmt.Sprintf("http://%s/api/v1/metrics/write", addr)
 			err = requestV2(ctx, endpoint, input)
 			require.NoError(t, err)
 
@@ -842,13 +807,15 @@ func TestRemoteWriteV2(t *testing.T) {
 
 			// Verify metadata if expected
 			if tc.expectedMetadata != nil {
+				// The component forwards metadata with every sample of a series.
+				// Repeated messages for the same metric are fine.
 				receivedMetadata := make(map[string]testMetadata)
-				for i := 0; i < len(tc.expectedMetadata); i++ {
+				for len(receivedMetadata) < len(tc.expectedMetadata) {
 					select {
 					case m := <-actualMetadata:
 						receivedMetadata[m.metricName] = m
 					case <-time.After(2 * time.Second):
-						t.Fatalf("timeout waiting for metadata, received %d of %d", i, len(tc.expectedMetadata))
+						t.Fatalf("timeout waiting for metadata, received %d of %d", len(receivedMetadata), len(tc.expectedMetadata))
 					}
 				}
 				require.Equal(t, tc.expectedMetadata, receivedMetadata)
@@ -862,14 +829,110 @@ func TestRemoteWriteV2(t *testing.T) {
 			}
 
 			// Ensure no unexpected metadata
-			select {
-			case unexpected := <-actualMetadata:
-				if tc.expectedMetadata == nil {
-					t.Fatalf("unexpected metadata received when append_metadata=false: %v", unexpected)
-				} else {
-					t.Fatalf("unexpected extra metadata received: %v", unexpected)
+			for {
+				select {
+				case unexpected := <-actualMetadata:
+					if tc.expectedMetadata == nil {
+						t.Fatalf("unexpected metadata received when append_metadata=false: %v", unexpected)
+					}
+					require.Equal(t, tc.expectedMetadata[unexpected.metricName], unexpected, "unexpected extra metadata")
+					continue
+				default:
 				}
-			default:
+				break
+			}
+		})
+	}
+}
+
+func TestForwardsExemplars(t *testing.T) {
+	timestamp := time.Now().Add(time.Second).UnixMilli()
+	series := labels.FromStrings("__name__", "test_metric", "foo", "bar")
+	wantExemplar := exemplar.Exemplar{
+		Labels: labels.FromStrings("trace_id", "abc"),
+		Value:  7,
+		Ts:     timestamp,
+		HasTs:  true,
+	}
+
+	tests := []struct {
+		name    string
+		message remote.WriteMessageType
+		send    func(ctx context.Context, endpoint string) error
+	}{
+		{
+			name:    "remote write 1.0",
+			message: remote.WriteV1MessageType,
+			send: func(ctx context.Context, endpoint string) error {
+				return request(ctx, endpoint, &prompb.WriteRequest{Timeseries: []prompb.TimeSeries{{
+					Labels:    []prompb.Label{{Name: "__name__", Value: "test_metric"}, {Name: "foo", Value: "bar"}},
+					Samples:   []prompb.Sample{{Timestamp: timestamp, Value: 1}},
+					Exemplars: []prompb.Exemplar{{Labels: []prompb.Label{{Name: "trace_id", Value: "abc"}}, Value: 7, Timestamp: timestamp}},
+				}}})
+			},
+		},
+		{
+			name:    "remote write 2.0",
+			message: remote.WriteV2MessageType,
+			send: func(ctx context.Context, endpoint string) error {
+				return requestV2(ctx, endpoint, &writev2.Request{
+					Symbols: []string{"", "__name__", "test_metric", "foo", "bar", "trace_id", "abc"},
+					Timeseries: []writev2.TimeSeries{{
+						LabelsRefs: []uint32{1, 2, 3, 4},
+						Samples:    []writev2.Sample{{Timestamp: timestamp, Value: 1}},
+						Exemplars:  []writev2.Exemplar{{LabelsRefs: []uint32{5, 6}, Value: 7, Timestamp: timestamp}},
+					}},
+				})
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			samples := make(chan testSample, 10)
+			exemplars := make(chan exemplar.Exemplar, 10)
+			exemplarHook := func(ref storage.SeriesRef, l labels.Labels, e exemplar.Exemplar, next storage.Appender) (storage.SeriesRef, error) {
+				exemplars <- e
+				return ref, nil
+			}
+			appendHook := func(ref storage.SeriesRef, l labels.Labels, ts int64, val float64, next storage.Appender) (storage.SeriesRef, error) {
+				samples <- testSample{ts: ts, val: val, l: l}
+				return ref, nil
+			}
+
+			comp, err := New(testOptions(t), Arguments{
+				Server: &fnet.ServerConfig{
+					HTTP: &fnet.HTTPConfig{ListenAddress: "localhost", ListenPort: 0},
+					GRPC: testGRPCConfig(),
+				},
+				AcceptedRemoteWriteProtobufMessages: []string{string(remote.WriteV1MessageType), string(remote.WriteV2MessageType)},
+				ForwardTo: []storage.AppendableV2{alloyprom.NewInterceptor(nil,
+					alloyprom.WithAppendHook(appendHook),
+					alloyprom.WithExemplarHook(exemplarHook),
+				)},
+			})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			go func() {
+				require.NoError(t, comp.Run(ctx))
+			}()
+
+			addr := comp.server.HTTPListenAddr()
+			waitForServerToBeReady(t, addr, nil)
+			require.NoError(t, tc.send(ctx, fmt.Sprintf("http://%s/api/v1/metrics/write", addr)))
+
+			select {
+			case got := <-samples:
+				require.Equal(t, testSample{ts: timestamp, val: 1, l: series}, got)
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for the sample")
+			}
+			select {
+			case got := <-exemplars:
+				require.True(t, exemplar.Exemplar.Equals(got, wantExemplar), "got %+v", got)
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for the exemplar")
 			}
 		})
 	}
@@ -882,7 +945,7 @@ type testMetadata struct {
 	unit       string
 }
 
-func testAppendableWithMetadata(actualSamples chan testSample, actualMetadata chan testMetadata) []storage.Appendable {
+func testAppendableWithMetadata(actualSamples chan testSample, actualMetadata chan testMetadata) []storage.AppendableV2 {
 	appendHook := func(
 		ref storage.SeriesRef,
 		l labels.Labels,
@@ -912,10 +975,24 @@ func testAppendableWithMetadata(actualSamples chan testSample, actualMetadata ch
 		return ref, nil
 	}
 
-	return []storage.Appendable{alloyprom.NewInterceptor(
+	// A start timestamp zero sample is reported as a sample with a zero value.
+	// The test fails on it because it is not in the expected samples.
+	stZeroHook := func(
+		ref storage.SeriesRef,
+		l labels.Labels,
+		_, st int64,
+		next storage.Appender,
+	) (storage.SeriesRef, error) {
+
+		actualSamples <- testSample{ts: st, val: 0, l: l}
+		return ref, nil
+	}
+
+	return []storage.AppendableV2{alloyprom.NewInterceptor(
 		nil,
 		alloyprom.WithAppendHook(appendHook),
 		alloyprom.WithMetadataHook(metadataHook),
+		alloyprom.WithSTZeroSampleHook(stZeroHook),
 	)}
 }
 
@@ -976,18 +1053,15 @@ func TestAcceptedRemoteWriteProtobufMessages(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			port, err := freeport.GetFreePort()
-			require.NoError(t, err)
-
 			args := Arguments{
 				Server: &fnet.ServerConfig{
 					HTTP: &fnet.HTTPConfig{
 						ListenAddress: "localhost",
-						ListenPort:    port,
+						ListenPort:    0,
 					},
-					GRPC: testGRPCConfig(t),
+					GRPC: testGRPCConfig(),
 				},
-				ForwardTo:                           []storage.Appendable{alloyprom.NewFanout(nil, "", prometheus.NewRegistry(), nil)},
+				ForwardTo:                           []storage.AppendableV2{alloyprom.NewFanout(nil, "", prometheus.NewRegistry(), nil)},
 				AcceptedRemoteWriteProtobufMessages: tc.acceptedRemoteWriteProtobufMessages,
 			}
 

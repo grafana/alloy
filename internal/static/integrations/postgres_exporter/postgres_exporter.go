@@ -3,12 +3,12 @@ package postgres_exporter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 
-	"github.com/lib/pq"
 	"github.com/prometheus-community/postgres_exporter/collector"
 	postgres_exporter "github.com/prometheus-community/postgres_exporter/exporter"
 	config_util "github.com/prometheus/common/config"
@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/alloy/internal/static/integrations"
 	integrations_v2 "github.com/grafana/alloy/internal/static/integrations/v2"
 	"github.com/grafana/alloy/internal/static/integrations/v2/metricsutils"
+	"github.com/grafana/alloy/internal/util/postgresdsn"
 )
 
 // Config controls the postgres_exporter integration.
@@ -76,7 +77,7 @@ func (c *Config) InstanceKey(_ string) (string, error) {
 		return "", fmt.Errorf("can't automatically determine a value for `instance` with %d DSN. either use 1 DSN or manually assign a value for `instance` in the integration config", len(dsn))
 	}
 
-	s, err := parsePostgresURL(dsn[0])
+	s, err := postgresdsn.Parse(dsn[0])
 	if err != nil {
 		return "", fmt.Errorf("cannot parse DSN: %w", err)
 	}
@@ -97,39 +98,39 @@ func (c *Config) InstanceKey(_ string) (string, error) {
 	return fmt.Sprintf("postgresql://%s/%s", hostport, s["dbname"]), nil
 }
 
-func parsePostgresURL(url string) (map[string]string, error) {
-	if url == "postgresql://" || url == "postgres://" {
-		return map[string]string{}, nil
-	}
+// errInvalidDSN is returned for a DSN that is not a postgres:// URL and that
+// postgres_exporter cannot read as a key-value connection string either.
+var errInvalidDSN = errors.New("the DSN must be a postgres:// URL or a key-value connection string such as \"host=localhost user=postgres\", without spaces around '=', in values, or around the DSN")
 
-	raw, err := pq.ParseURL(url) //nolint:staticcheck // pq.ParseURL is deprecated but needed to extract DSN key-value pairs
-	if err != nil {
-		return nil, err
-	}
-
-	res := map[string]string{}
-
-	unescaper := strings.NewReplacer(`\'`, `'`, `\\`, `\`)
-
-	for keypair := range strings.SplitSeq(raw, " ") {
-		parts := strings.SplitN(keypair, "=", 2)
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("unexpected keypair %s from pq", keypair)
+// validateDataSourceNames checks every DSN, which InstanceKey only does when
+// there is a single one. postgres_exporter logs a DSN it cannot parse with
+// the password included, on every scrape.
+func validateDataSourceNames(dsns []string) error {
+	for i, dsn := range dsns {
+		_, err := postgresdsn.Parse(dsn)
+		if errors.Is(err, postgresdsn.ErrInvalidScheme) {
+			if isKeyValue(dsn) {
+				continue
+			}
+			err = errInvalidDSN
 		}
-
-		key := parts[0]
-		value := parts[1]
-
-		// Undo all the transformations ParseURL did: remove wrapping
-		// quotes and then unescape the escaped characters.
-		value = strings.TrimPrefix(value, "'")
-		value = strings.TrimSuffix(value, "'")
-		value = unescaper.Replace(value)
-
-		res[key] = value
+		if err != nil {
+			return fmt.Errorf("cannot parse DSN %d: %w", i+1, err)
+		}
 	}
+	return nil
+}
 
-	return res, nil
+// isKeyValue reports whether postgres_exporter can read dsn as a key-value
+// connection string. It splits a DSN that is not a postgres:// URL on spaces
+// and fails, quoting the whole DSN, on a piece without '='.
+func isKeyValue(dsn string) bool {
+	for piece := range strings.SplitSeq(dsn, " ") {
+		if !strings.Contains(piece, "=") {
+			return false
+		}
+	}
+	return true
 }
 
 // getDataSourceNames loads data source names from the config or from the
@@ -163,6 +164,9 @@ func New(logger *slog.Logger, cfg *Config) (integrations.Integration, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validateDataSourceNames(dsns); err != nil {
+		return nil, err
+	}
 
 	e := postgres_exporter.NewExporter(
 		dsns,
@@ -186,6 +190,7 @@ func New(logger *slog.Logger, cfg *Config) (integrations.Integration, error) {
 		// Don't include the collector metrics if the default metrics are disabled.
 		return integrations.NewCollectorIntegration(
 			cfg.Name(),
+			integrations.WithLogger(logger),
 			integrations.WithCollectors(e),
 			integrations.WithRunner(run),
 		), nil
@@ -222,6 +227,7 @@ func New(logger *slog.Logger, cfg *Config) (integrations.Integration, error) {
 
 	return integrations.NewCollectorIntegration(
 		cfg.Name(),
+		integrations.WithLogger(logger),
 		integrations.WithCollectors(e, c),
 		integrations.WithRunner(run),
 	), nil

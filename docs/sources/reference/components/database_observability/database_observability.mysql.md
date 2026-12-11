@@ -29,12 +29,13 @@ You can use the following arguments with `database_observability.mysql`:
 
 | Name                                       | Type                 | Description                                                                 | Default | Required |
 |--------------------------------------------|----------------------|-----------------------------------------------------------------------------|---------|----------|
-| `data_source_name`                         | `secret`             | [Data Source Name][] for the MySQL server to connect to.                    |         | yes      |
+| `data_source_name`                         | `secret`             | [Data Source Name][] for the MySQL server to connect to. Required when no `database_instance` blocks are defined. |         | no       |
 | `forward_to`                               | `list(LogsReceiver)` | Where to forward log entries after processing.                              |         | yes      |
 | `targets`                                  | `list(map(string))`  | List of external targets to scrape.                                         |         | no       |
 | `disable_collectors`                       | `list(string)`       | A list of collectors to disable from the default set.                       |         | no       |
 | `enable_collectors`                        | `list(string)`       | A list of collectors to enable on top of the default set.                   |         | no       |
-| `exclude_schemas`                          | `list(string)`       | A list of schemas to exclude from monitoring.                               | `["alloydbadmin", "alloydbmetadata", "azure_maintenance", "azure_sys", "cloudsqladmin", "rdsadmin"]` | no       |
+| `exclude_schemas`                          | `list(string)`       | A list of schemas to exclude from monitoring on top of the default exclusions. | `["alloydbadmin", "alloydbmetadata", "azure_maintenance", "azure_sys", "cloudsqladmin", "rdsadmin"]` | no       |
+| `include_schemas`                          | `list(string)`       | A list of schemas to monitor. When empty, all non-excluded schemas are monitored. Items in `include_schemas` override the default exclusions, but cannot overlap with `exclude_schemas` or system schemas (`mysql`, `performance_schema`, `sys`, `information_schema`). | `[]` | no       |
 | `allow_update_performance_schema_settings` | `boolean`            | Whether to allow updates to `performance_schema` settings in any collector. Enable this in conjunction with other collector-specific settings where required. | `false` | no       |
 
 The following collectors are configurable:
@@ -61,6 +62,10 @@ You can use the following blocks with `database_observability.mysql`:
 | `cloud_provider` > [`aws`][aws]                  | Provide AWS database host information.            | no       |
 | `cloud_provider` > [`azure`][azure]              | Provide Azure database host information.          | no       |
 | `cloud_provider` > [`gcp`][gcp]                  | Provide GCP database host information.            | no       |
+| [`database_instance`][database_instance]                           | Define one database to monitor. Repeat the block to monitor several databases. | no       |
+| `database_instance` > [`cloud_provider`][cloud_provider]  | Provide Cloud Provider information for one database. | no       |
+| `database_instance` > [`rule`][rule]                      | Relabel the metrics and logs of one database.        | no       |
+| [`clustering`][clustering]                       | Configure the component for when {{< param "PRODUCT_NAME" >}} is running in clustered mode. | no       |
 | [`setup_consumers`][setup_consumers]             | Configure the `setup_consumers` collector.        | no       |
 | [`setup_actors`][setup_actors]                   | Configure the `setup_actors` collector.           | no       |
 | [`query_details`][query_details]                 | Configure the queries collector.                  | no       |
@@ -75,6 +80,9 @@ You can use the following blocks with `database_observability.mysql`:
 [aws]: #aws
 [azure]: #azure
 [gcp]: #gcp
+[database_instance]: #database_instance
+[rule]: #rule
+[clustering]: #clustering
 [setup_consumers]: #setup_consumers
 [query_details]: #query_details
 [schema_details]: #schema_details
@@ -125,6 +133,93 @@ The `gcp` block supplies the identifying information for the GCP Cloud SQL datab
 |-------------------|----------|-----------------------------------------------------------------------------------------------------------------------------|---------|----------|
 | `connection_name` | `string` | The Cloud SQL instance connection name in the format `project:region:instance`, for example `my-project:us-central1:my-db`. |         | yes      |
 
+### `database_instance`
+
+The `database_instance` block defines one database server to monitor.
+Repeat the block to monitor several databases with a single component.
+The block label must be unique across `database_instance` blocks and identifies the database in the component's metrics endpoint path.
+Each `database_instance` block must also point to a distinct server: two blocks that resolve to the same host, port, and database name are rejected.
+
+| Name               | Type                | Description                                               | Default | Required |
+|--------------------|---------------------|-----------------------------------------------------------|---------|----------|
+| `data_source_name` | `secret`            | [Data Source Name][] for the MySQL server to connect to. |         | yes      |
+
+Each `database_instance` block can also contain a [`cloud_provider`][cloud_provider] block that applies to that database only, and [`rule`][rule] blocks that relabel the metrics and logs of that database only.
+
+The component always embeds a `mysqld_exporter` for each `database_instance` block and serves its metrics on the block's metrics path.
+Use the [`prometheus_exporter`][prometheus_exporter] block to configure it.
+External exporter targets are only supported in the top-level single-DSN form.
+
+When you define `database_instance` blocks, don't set the top-level `data_source_name`, `targets`, and `cloud_provider` arguments.
+They're mutually exclusive with `database_instance` blocks.
+All other arguments and blocks, such as collector settings and `prometheus_exporter`, apply to every configured database.
+
+The metrics for each database are served on a separate `/db/<LABEL>/metrics` path under the component's HTTP endpoint, and the exported targets point to the corresponding path.
+When you don't define `database_instance` blocks, the component serves metrics on its historical `/metrics` path.
+The metrics endpoints are served exactly at those paths: requests to any other path under the component's HTTP endpoint return HTTP 404.
+
+For example:
+
+```alloy
+database_observability.mysql "pool" {
+  forward_to = [loki.write.logs_service.receiver]
+
+  database_instance "orders" {
+    data_source_name = sys.env("ORDERS_DSN")
+
+    cloud_provider {
+      aws {
+        arn = "orders-rds-db-arn"
+      }
+    }
+
+    rule {
+      target_label = "environment"
+      replacement  = "production"
+    }
+  }
+
+  database_instance "billing" {
+    data_source_name = sys.env("BILLING_DSN")
+
+    rule {
+      target_label = "environment"
+      replacement  = "staging"
+    }
+  }
+}
+```
+
+In this example, the metrics and logs of the `orders` database carry `environment="production"`, and those of the `billing` database carry `environment="staging"`.
+
+### `rule`
+
+The `rule` block relabels the metrics and the logs of the `database_instance` block that contains it.
+Use it to tell the data of each monitored database apart, for example by environment, team, or tier.
+
+{{< docs/shared lookup="reference/components/rule-block-database-observability.md" source="alloy" version="<ALLOY_VERSION>" >}}
+
+### `clustering`
+
+| Name      | Type   | Description                                               | Default | Required |
+|-----------|--------|-----------------------------------------------------------|---------|----------|
+| `enabled` | `bool` | Enables distributing databases with other cluster nodes. | `false` | yes      |
+
+When {{< param "PRODUCT_NAME" >}} is [using clustering][], and `enabled` is set to true, then this `database_observability.mysql` component instance opts-in to distributing its configured databases between all cluster nodes.
+
+Clustering assumes that all cluster nodes are running with the same configuration file.
+All component instances opting in to clustering use the instance key of each configured database, `<network>(<host>:<port>)/<dbname>`, and a consistent hashing algorithm to determine ownership of each database between the cluster peers.
+Each peer then only collects from the subset of databases it's responsible for, and only exports the targets of those databases, so `prometheus.scrape` components on the same node scrape exactly the databases the node owns.
+When a node joins or leaves the cluster, every peer recalculates ownership: expect a short gap or a brief duplicate collection for a database while its ownership moves.
+This includes the collectors that update `performance_schema` settings, such as `setup_actors` and `setup_consumers`, which can briefly run from two nodes during the move: their updates are idempotent.
+While the cluster isn't yet ready to admit traffic, for example while it's still forming and waiting for the minimum cluster size, the component doesn't collect from any database.
+
+Clustering is also useful with a single database: when several cluster nodes run an identical configuration, exactly one node collects from the database at a time, which gives you a highly available setup without duplicate collection.
+
+If {{< param "PRODUCT_NAME" >}} is _not_ running in clustered mode, then the block is a no-op and `database_observability.mysql` collects from every configured database.
+
+[using clustering]: ../../../../get-started/clustering/
+
 ### `setup_consumers`
 
 | Name               | Type       | Description                                                                                   | Default | Required |
@@ -136,7 +231,9 @@ The `gcp` block supplies the identifying information for the GCP Cloud SQL datab
 | Name               | Type       | Description                                          | Default | Required |
 |--------------------|------------|------------------------------------------------------|---------|----------|
 | `collect_interval` | `duration` | How frequently to collect information from database. | `"1m"`  | no       |
-| `statements_limit` | `integer`  | Max number of recent queries to collect details for. | `250`   | no       |
+| `statements_limit` | `integer`  | Max number of recent queries to collect details for. | `100`   | no       |
+
+The collector throttles repeated emissions for the same schema and query digest.
 
 ### `schema_details`
 
@@ -151,11 +248,14 @@ The `cache_enabled`, `cache_size`, and `cache_ttl` settings are deprecated: they
 
 ### `explain_plans`
 
-| Name                           | Type           | Description                                                                     | Default | Required |
-| ------------------------------ | -------------- | ------------------------------------------------------------------------------- | ------- | -------- |
-| `collect_interval`             | `duration`     | How frequently to collect information from database.                            | `"1m"`  | no       |
-| `initial_lookback`             | `duration`     | How far back to look for explain plan queries on the first collection interval. | `"24h"` | no       |
-| `per_collect_ratio`            | `float`        | Ratio of explain plan queries to collect per collect interval.                  | `1.0`   | no       |
+| Name                   | Type       | Description                                                                     | Default | Required |
+| ---------------------- | ---------- | ------------------------------------------------------------------------------- | ------- | -------- |
+| `collect_interval`     | `duration` | How frequently to collect information from database.                            | `"1m"`  | no       |
+| `initial_lookback`     | `duration` | How far back to look for explain plan queries on the first collection interval. | `"24h"` | no       |
+| `per_collect_ratio`    | `float`    | Ratio of explain plan queries to collect per collect interval.                  | `1.0`   | no       |
+| `log_explain_warnings` | `bool`     | Log the warnings of each explain plan at debug level.                           | `false` | no       |
+
+When `log_explain_warnings` is `true` and the log level is `debug`, the collector runs `SHOW WARNINGS` on the monitored database after each `EXPLAIN` and logs the warnings next to the plan. The warnings explain plans that the plan alone doesn't, such as an index that can't be used because of a type or collation conversion. The collector logs the message of a warning only for the codes `1276`, `1287`, `1739`, and `3170`, and only the code of any other warning, because some messages quote the query. The plan sent to Loki doesn't change. The setting has no effect at other log levels.
 
 ### `locks`
 
@@ -174,7 +274,7 @@ The `cache_enabled`, `cache_size`, and `cache_ttl` settings are deprecated: they
 | `setup_consumers_check_interval` | `duration` | How frequently to check if `setup_consumers` are correctly enabled.            | `"1h"`  | no       |
 | `sample_min_duration`            | `duration` | Minimum duration for query samples to be collected. Set to "0s" to disable filtering and collect all samples regardless of their duration.| `"0s"`  | no       |
 | `wait_event_min_duration`        | `duration` | Minimum duration for a wait event to be collected. Set to "0s" to disable filtering and collect all wait events regardless of their duration.  | `"1us"` | no       |
-| `enable_pre_classified_wait_events` | `boolean` | When `true`, emits telemetry data with pre-classified wait event information. | `false` | no       |
+| `enable_pre_classified_wait_events` | `boolean` | When `true`, emits telemetry data with pre-classified wait event information. | `true` | no       |
 
 ### `setup_actors`
 
@@ -192,10 +292,19 @@ The `cache_enabled`, `cache_size`, and `cache_ttl` settings are deprecated: they
 
 ### `prometheus_exporter`
 
-The `prometheus_exporter` block configures the embedded mysqld_exporter scrapers.
+The `prometheus_exporter` block configures the embedded `mysqld_exporter` scrapers.
 The `data_source_name` is inherited from the parent block.
+By default, the embedded exporter enables only the collectors that Database Observability reads: `perf_schema.eventsstatements`, `global_status`, `global_variables`, and `slave_status`.
+The `limit` of the `perf_schema.eventsstatements` collector defaults to `100`.
+Use `enable_collectors` and `disable_collectors` to adjust this set, or `set_collectors` to replace it.
+The embedded `perf_schema.eventsstatements` collector inherits the top-level `exclude_schemas` list. Setting `prometheus_exporter > perf_schema.eventsstatements > exclude_schemas` is discouraged because it can cause the embedded exporter and the component's collectors to monitor different schemas.
+Configure the top-level `exclude_schemas` argument instead.
+The `include_schemas` argument applies only to `database_observability.mysql` collectors and isn't forwarded to the embedded `mysqld_exporter`.
 
 Refer to [`prometheus.exporter.mysql`](../../prometheus/prometheus.exporter.mysql/) docs for the full list of supported arguments and sub-blocks.
+
+Unlike in `prometheus.exporter.mysql`, the `text_limit` argument of the `perf_schema.eventsstatements` block defaults to `0`.
+The statement metrics then don't have a `digest_text` label, because the `query_details` collector sends the statement text as logs.
 
 ## Example
 
@@ -203,7 +312,6 @@ Refer to [`prometheus.exporter.mysql`](../../prometheus/prometheus.exporter.mysq
 database_observability.mysql "orders_db" {
   data_source_name = "user:pass@tcp(mysql:3306)/"
   forward_to       = [loki.relabel.orders_db.receiver]
-  targets          = prometheus.exporter.mysql.orders_db.targets
 
   enable_collectors = ["query_samples", "explain_plans"]
 
@@ -212,11 +320,6 @@ database_observability.mysql "orders_db" {
       arn = "your-rds-db-arn"
     }
   }
-}
-
-prometheus.exporter.mysql "orders_db" {
-  data_source_name  = "user:pass@tcp(mysql:3306)/"
-  enable_collectors = ["perf_schema.eventsstatements"]
 }
 
 loki.relabel "orders_db" {

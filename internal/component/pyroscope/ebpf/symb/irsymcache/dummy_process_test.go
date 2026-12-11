@@ -4,10 +4,10 @@ package irsymcache
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
-	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/process"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
 )
@@ -19,7 +19,7 @@ type dummyProcess struct {
 	mappingsError error
 }
 
-func (d *dummyProcess) GetProcessMeta(config process.MetaConfig) process.ProcessMeta {
+func (d *dummyProcess) GetProcessMeta(_ []process.MetaEnricher) process.Meta {
 	panic("implement me")
 }
 
@@ -61,12 +61,12 @@ func (d *dummyProcess) CalculateMappingFileID(m *process.RawMapping) (libpf.File
 	return libpf.FileIDFromExecutableFile(m.Path)
 }
 
-func (d *dummyProcess) OpenMappingFile(m *process.RawMapping) (process.ReadAtCloser, error) {
+func (d *dummyProcess) OpenMappingFile(m *process.RawMapping) (fs.File, error) {
 	return os.Open(m.Path)
 }
 
-func (d *dummyProcess) OpenELF(name string) (*pfelf.File, error) {
-	return pfelf.Open(name)
+func (d *dummyProcess) Open(name string) (fs.File, error) {
+	return os.Open("/" + name)
 }
 
 func (d *dummyProcess) Close() error {

@@ -1,4 +1,7 @@
 attributes:
+    extra_group_attributes:
+        x:
+            - x
     host_id:
         override: x
     instance_id:
@@ -15,6 +18,10 @@ attributes:
         kubeconfig_path: x
         meta_cache_address: x
         meta_restrict_local_node: true
+        meta_source_labels:
+            service_name: x
+            service_namespace: x
+        reconnect_initial_interval: 1s
         resource_labels:
             x:
                 - x
@@ -27,22 +34,40 @@ attributes:
     rename_unresolved_hosts: x
     rename_unresolved_hosts_incoming: x
     rename_unresolved_hosts_outgoing: x
+    sanitize_sql_query_text: true
     select:
         x:
             exclude:
                 - x
             include:
                 - x
+    sensitive_query_params:
+        add:
+            - x
+        remove:
+            - x
+cloud_metadata:
+    cluster_name: x
+    refresh_interval: 1s
+    region: x
+    route53:
+        hosted_zone_ids:
+            - x
+        refresh_interval: 1s
 discovery:
     bpf_pid_filter_off: true
     default_exclude_instrument:
         - cmd_args: x
+          container_name: x
           containers_only: true
           exe_path: x
           exports:
             - x
+          k8s_container_name: x
+          k8s_cronjob_name: x
           k8s_daemonset_name: x
           k8s_deployment_name: x
+          k8s_job_name: x
           k8s_namespace: x
           k8s_owner_name: x
           k8s_pod_annotations:
@@ -53,20 +78,36 @@ discovery:
           k8s_replicaset_name: x
           k8s_statefulset_name: x
           languages: x
+          metrics:
+            features:
+                - x
           name: x
           namespace: x
           open_ports: x
+          routes:
+            incoming:
+                - x
+            outgoing:
+                - x
           sampler:
             arg: x
             name: x
+          service_name: x
+          service_namespace: x
+          target_pids:
+            - 1
     default_exclude_services:
         - cmd_args: x
+          container_name: x
           containers_only: true
           exe_path: x
           exports:
             - x
+          k8s_container_name: x
+          k8s_cronjob_name: x
           k8s_daemonset_name: x
           k8s_deployment_name: x
+          k8s_job_name: x
           k8s_namespace: x
           k8s_owner_name: x
           k8s_pod_annotations:
@@ -77,23 +118,39 @@ discovery:
           k8s_replicaset_name: x
           k8s_statefulset_name: x
           languages: x
+          metrics:
+            features:
+                - x
           name: x
           namespace: x
           open_ports: x
+          routes:
+            incoming:
+                - x
+            outgoing:
+                - x
           sampler:
             arg: x
             name: x
+          service_name: x
+          service_namespace: x
+          target_pids:
+            - 1
     default_otlp_grpc_port: 1
     disabled_route_harvesters:
         - x
     exclude_instrument:
         - cmd_args: x
+          container_name: x
           containers_only: true
           exe_path: x
           exports:
             - x
+          k8s_container_name: x
+          k8s_cronjob_name: x
           k8s_daemonset_name: x
           k8s_deployment_name: x
+          k8s_job_name: x
           k8s_namespace: x
           k8s_owner_name: x
           k8s_pod_annotations:
@@ -104,22 +161,38 @@ discovery:
           k8s_replicaset_name: x
           k8s_statefulset_name: x
           languages: x
+          metrics:
+            features:
+                - x
           name: x
           namespace: x
           open_ports: x
+          routes:
+            incoming:
+                - x
+            outgoing:
+                - x
           sampler:
             arg: x
             name: x
+          service_name: x
+          service_namespace: x
+          target_pids:
+            - 1
     exclude_otel_instrumented_services: true
     exclude_otel_instrumented_services_span_metrics: true
     exclude_services:
         - cmd_args: x
+          container_name: x
           containers_only: true
           exe_path: x
           exports:
             - x
+          k8s_container_name: x
+          k8s_cronjob_name: x
           k8s_daemonset_name: x
           k8s_deployment_name: x
+          k8s_job_name: x
           k8s_namespace: x
           k8s_owner_name: x
           k8s_pod_annotations:
@@ -130,22 +203,38 @@ discovery:
           k8s_replicaset_name: x
           k8s_statefulset_name: x
           languages: x
+          metrics:
+            features:
+                - x
           name: x
           namespace: x
           open_ports: x
+          routes:
+            incoming:
+                - x
+            outgoing:
+                - x
           sampler:
             arg: x
             name: x
+          service_name: x
+          service_namespace: x
+          target_pids:
+            - 1
     excluded_linux_system_paths:
         - x
     instrument:
         - cmd_args: x
+          container_name: x
           containers_only: true
           exe_path: x
           exports:
             - x
+          k8s_container_name: x
+          k8s_cronjob_name: x
           k8s_daemonset_name: x
           k8s_deployment_name: x
+          k8s_job_name: x
           k8s_namespace: x
           k8s_owner_name: x
           k8s_pod_annotations:
@@ -156,25 +245,43 @@ discovery:
           k8s_replicaset_name: x
           k8s_statefulset_name: x
           languages: x
+          metrics:
+            features:
+                - x
           name: x
           namespace: x
           open_ports: x
+          routes:
+            incoming:
+                - x
+            outgoing:
+                - x
           sampler:
             arg: x
             name: x
+          service_name: x
+          service_namespace: x
+          target_pids:
+            - 1
+    instrument_all_local: true
     min_process_age: 1s
     poll_interval: 1s
+    process_context_poll_interval: 1s
     route_harvester_advanced:
         java_harvest_delay: 1s
     route_harvester_timeout: 1s
     services:
         - cmd_args: x
+          container_name: x
           containers_only: true
           exe_path: x
           exports:
             - x
+          k8s_container_name: x
+          k8s_cronjob_name: x
           k8s_daemonset_name: x
           k8s_deployment_name: x
+          k8s_job_name: x
           k8s_namespace: x
           k8s_owner_name: x
           k8s_pod_annotations:
@@ -185,21 +292,37 @@ discovery:
           k8s_replicaset_name: x
           k8s_statefulset_name: x
           languages: x
+          metrics:
+            features:
+                - x
           name: x
           namespace: x
           open_ports: x
+          routes:
+            incoming:
+                - x
+            outgoing:
+                - x
           sampler:
             arg: x
             name: x
+          service_name: x
+          service_namespace: x
+          target_pids:
+            - 1
     skip_go_specific_tracers: true
     survey:
         - cmd_args: x
+          container_name: x
           containers_only: true
           exe_path: x
           exports:
             - x
+          k8s_container_name: x
+          k8s_cronjob_name: x
           k8s_daemonset_name: x
           k8s_deployment_name: x
+          k8s_job_name: x
           k8s_namespace: x
           k8s_owner_name: x
           k8s_pod_annotations:
@@ -210,18 +333,35 @@ discovery:
           k8s_replicaset_name: x
           k8s_statefulset_name: x
           languages: x
+          metrics:
+            features:
+                - x
           name: x
           namespace: x
           open_ports: x
+          routes:
+            incoming:
+                - x
+            outgoing:
+                - x
           sampler:
             arg: x
             name: x
+          socket_apps:
+            enabled: true
+            non_root: true
+          target_pids:
+            - 1
+dotnet_runtime_metrics:
+    sampling_interval: 1s
+    timeout: 1s
 ebpf:
     batch_length: 1
     batch_timeout: 1s
     bpf_debug: true
     bpf_fs_path: x
     buffer_sizes:
+        aerospike: 1
         http: 1
         kafka: 1
         mssql: 1
@@ -233,41 +373,14 @@ ebpf:
     disable_black_box_cp: true
     dns_request_timeout: 1s
     force_bpf_map_reader: x
+    go_http_client_buffer_timeout: 1s
     heuristic_sql_detect: true
     high_request_volume: true
     http_request_timeout: 1s
     instrument_cuda: 1
+    kafka_consumer_group_cache_size: 1
+    kafka_consumer_group_ttl: 1s
     kafka_topic_uuid_cache_size: 1
-    log_enricher:
-        async_writer_channel_len: 1
-        async_writer_workers: 1
-        cache_size: 1
-        cache_ttl: 1s
-        services:
-            - service:
-                - cmd_args: x
-                  containers_only: true
-                  exe_path: x
-                  exports:
-                    - x
-                  k8s_daemonset_name: x
-                  k8s_deployment_name: x
-                  k8s_namespace: x
-                  k8s_owner_name: x
-                  k8s_pod_annotations:
-                    x: x
-                  k8s_pod_labels:
-                    x: x
-                  k8s_pod_name: x
-                  k8s_replicaset_name: x
-                  k8s_statefulset_name: x
-                  languages: x
-                  name: x
-                  namespace: x
-                  open_ports: x
-                  sampler:
-                    arg: x
-                    name: x
     maps_config:
         global_scale_factor: 1
     max_transaction_time: 1s
@@ -298,8 +411,16 @@ ebpf:
                             - x
                         patterns:
                             - x
+                        response_status_code:
+                            equals: 1
+                            greater_equals: 1
+                            greater_than: 1
+                            less_equals: 1
+                            less_than: 1
+                            not_equals: 1
                         url_path_patterns:
                             - x
+                      obfuscation_string: x
                       scope: x
                       type: x
             genai:
@@ -307,14 +428,24 @@ ebpf:
                     enabled: true
                 bedrock:
                     enabled: true
+                cohere:
+                    enabled: true
                 embedding:
                     enabled: true
                 gemini:
                     enabled: true
                 mcp:
                     enabled: true
+                ollama:
+                    enabled: true
                 openai:
                     enabled: true
+                openai_compatible:
+                    enabled: true
+                    gateways:
+                        - host: x
+                          port: 1
+                          provider: x
                 qwen:
                     enabled: true
                 rerank:
@@ -329,6 +460,7 @@ ebpf:
                 enabled: true
                 endpoint_patterns:
                     - x
+    populate_trace_context: true
     postgres_prepared_statements_cache_size: 1
     protocol_debug_print: true
     redis_db_cache:
@@ -339,6 +471,13 @@ ebpf:
     traffic_control_backend: x
     wakeup_len: 1
 enforce_sys_caps: true
+exceptions:
+    enabled: true
+    go:
+        formatted_errors: true
+        panics: true
+    python:
+        enabled: true
 filter:
     application:
         x:
@@ -360,6 +499,16 @@ filter:
             match: x
             not_equals: 1
             not_match: x
+    stats:
+        x:
+            equals: 1
+            greater_equals: 1
+            greater_than: 1
+            less_equals: 1
+            less_than: 1
+            match: x
+            not_equals: 1
+            not_match: x
 health_check:
     unix_socket_path: '@beyla-health'
 injector:
@@ -368,12 +517,16 @@ injector:
         - x
     exclude_instrument:
         - cmd_args: x
+          container_name: x
           containers_only: true
           exe_path: x
           exports:
             - x
+          k8s_container_name: x
+          k8s_cronjob_name: x
           k8s_daemonset_name: x
           k8s_deployment_name: x
+          k8s_job_name: x
           k8s_namespace: x
           k8s_owner_name: x
           k8s_pod_annotations:
@@ -384,23 +537,37 @@ injector:
           k8s_replicaset_name: x
           k8s_statefulset_name: x
           languages: x
+          metrics:
+            features:
+                - x
           name: x
           namespace: x
           open_ports: x
+          routes:
+            incoming:
+                - x
+            outgoing:
+                - x
           sampler:
             arg: x
             name: x
+          target_pids:
+            - 1
     exporter_otlp_endpoint: x
     exporter_otlp_protocol: x
     image_version: x
     instrument:
         - cmd_args: x
+          container_name: x
           containers_only: true
           exe_path: x
           exports:
             - x
+          k8s_container_name: x
+          k8s_cronjob_name: x
           k8s_daemonset_name: x
           k8s_deployment_name: x
+          k8s_job_name: x
           k8s_namespace: x
           k8s_owner_name: x
           k8s_pod_annotations:
@@ -411,12 +578,22 @@ injector:
           k8s_replicaset_name: x
           k8s_statefulset_name: x
           languages: x
+          metrics:
+            features:
+                - x
           name: x
           namespace: x
           open_ports: x
+          routes:
+            incoming:
+                - x
+            outgoing:
+                - x
           sampler:
             arg: x
             name: x
+          target_pids:
+            - 1
     otel_exported_signals:
         logs: true
         metrics: true
@@ -435,6 +612,9 @@ injector:
     webhook:
         external_deployment_name: x
 internal_metrics:
+    avoided_services:
+        disabled: true
+        limit: 1
     bpf_metric_scrape_interval: 1s
     exporter: x
 javaagent:
@@ -443,9 +623,20 @@ javaagent:
     debug_instrumentation: true
     enabled: true
 jvm_runtime_metrics:
-    enabled: true
     sampling_interval: 1s
 log_level: x
+name_resolver:
+    azure:
+        resource_group: x
+        subscription_id: x
+    cache_expiry: 1s
+    cache_len: 1
+    gce:
+        endpoint: x
+        project_id: x
+        zone: x
+    sources:
+        - x
 network:
     agent_ip: x
     agent_ip_iface: x
@@ -486,6 +677,10 @@ network:
     source: x
 nodejs:
     enabled: true
+    manual_spans: true
+otel_logs_export:
+    endpoint: unix://@beyla-otlp
+    protocol: http/protobuf
 otel_metrics_export:
     endpoint: unix://@beyla-otlp
     protocol: http/protobuf
@@ -497,6 +692,31 @@ otel_traces_export:
     sampler:
         arg: x
         name: x
+peer_metadata:
+    cache_ttl: 1s
+    caller_ttl: 1s
+    central:
+        address: x
+    enabled: true
+    listen_address: x
+    max_cache_bytes: 1
+    max_caller_entries: 1
+    max_concurrent: 1
+    max_peers: 1
+    max_response_bytes: 1
+    mode: x
+    peer_cidrs:
+        - x
+    port: 1
+    refresh_interval: 1s
+    request_timeout: 1s
+    tls:
+        ca_file: x
+        cert_file: x
+        enabled: true
+        key_file: x
+        server_name: x
+    token: x
 prometheus_export:
     allow_service_graph_self_references: true
     buckets:
@@ -506,12 +726,17 @@ prometheus_export:
             - 1
         gen_ai_client_token_usage_histogram:
             - 1
+        jvm_gc_duration_histogram:
+            - 1
         request_size_histogram:
             - 1
         response_size_histogram:
             - 1
         stat_tcp_rtt_histogram:
             - 1
+        v8js_gc_duration_histogram:
+            - 1
+    disable_build_info: true
     exemplar_filter: x
     extra_resource_attributes:
         - x
@@ -526,6 +751,7 @@ prometheus_export:
         max_bucket_number: 1
         min_reset_duration: 1s
     port: 12345
+    service_cache_size: 1
     ttl: 1s
 routes:
     ignore_mode: x
@@ -536,6 +762,8 @@ routes:
         - x
     unmatched: x
     wildcard_char: x
+rust:
+    enabled: true
 stats:
     agent_ip: x
     agent_ip_iface: x

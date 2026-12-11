@@ -132,6 +132,9 @@ Endpoints can be named for easier identification in debug metrics using the `nam
 If the `name` argument isn't provided, a name is generated based on a hash of the endpoint settings.
 
 When `send_native_histograms` is `true`, native Prometheus histogram samples sent to `prometheus.remote_write` are forwarded to the configured endpoint.
+
+For an end-to-end scrape-and-forward example, refer to [Collect Prometheus native histograms](../../../collect/prometheus-native-histograms/).
+
 If the endpoint doesn't support receiving native histogram samples, pushing metrics fails.
 
 {{< docs/shared lookup="reference/components/http-client-proxy-config-description.md" source="alloy" version="<ALLOY_VERSION>" >}}
@@ -297,9 +300,17 @@ In those cases, exported fields are kept at their last healthy values.
 * `prometheus_remote_storage_exemplars_total` (counter): Total number of exemplars sent to remote storage.
 * `prometheus_remote_storage_max_samples_per_send` (gauge): The maximum number of samples each shard is allowed to send in a single request.
 * `prometheus_remote_storage_metadata_bytes_total` (counter): Total number of bytes of metadata sent by queues after compression.
+  Only reported for Remote Write 1.0 queues.
+  Remote Write 2.0 sends metadata with the samples.
 * `prometheus_remote_storage_metadata_failed_total` (counter): Total number of metadata entries that failed to send to remote storage due to non-recoverable errors.
+  Only reported for Remote Write 1.0 queues.
+  Remote Write 2.0 sends metadata with the samples.
 * `prometheus_remote_storage_metadata_retried_total` (counter): Total number of metadata entries that failed to send to remote storage but were retried due to recoverable errors.
+  Only reported for Remote Write 1.0 queues.
+  Remote Write 2.0 sends metadata with the samples.
 * `prometheus_remote_storage_metadata_total` (counter): Total number of metadata entries sent to remote storage.
+  Only reported for Remote Write 1.0 queues.
+  Remote Write 2.0 sends metadata with the samples.
 * `prometheus_remote_storage_queue_highest_sent_timestamp_seconds` (gauge): Unix timestamp of the latest WAL sample successfully sent by a queue.
 * `prometheus_remote_storage_samples_dropped_total` (counter): Total number of samples which were dropped after being read from the WAL before being sent to `remote_write` because of an unknown reference ID.
 * `prometheus_remote_storage_samples_failed_total` (counter): Total number of samples that failed to send to remote storage due to non-recoverable errors.
