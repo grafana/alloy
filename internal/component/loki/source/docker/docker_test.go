@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/moby/moby/client"
@@ -200,7 +202,48 @@ func TestComponentStopWhileBlocked(t *testing.T) {
 	})
 }
 
-func TestComponentPrunesPersistedPositionsOnStartup(t *testing.T) {
+type pruningClient struct {
+	client.APIClient
+	lists atomic.Int32
+}
+
+func (c *pruningClient) ContainerList(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
+	c.lists.Add(1)
+	return client.ContainerListResult{}, nil
+}
+
+func TestComponentPruningInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		args := GetDefaultArguments()
+		args.Host = "tcp://127.0.0.1:9375"
+		cmp, err := New(component.Options{
+			Logger: logging.NewSlogNop(), Registerer: prometheus.NewRegistry(), DataPath: t.TempDir(),
+		}, args)
+		require.NoError(t, err)
+		docker := &pruningClient{APIClient: cmp.client}
+		cmp.client = docker
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- cmp.Run(ctx) }()
+		synctest.Wait()
+		assert.Zero(t, docker.lists.Load())
+		time.Sleep(5*time.Minute - time.Nanosecond)
+		synctest.Wait()
+		assert.Zero(t, docker.lists.Load())
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		assert.EqualValues(t, 1, docker.lists.Load())
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		assert.EqualValues(t, 2, docker.lists.Load())
+		cancel()
+		require.NoError(t, <-done)
+	})
+}
+
+func TestComponentPrunesPersistedPositions(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		listFail bool
@@ -235,19 +278,9 @@ func TestComponentPrunesPersistedPositionsOnStartup(t *testing.T) {
 				Logger: logger, Registerer: prometheus.NewRegistry(), DataPath: dataPath,
 			}, args)
 			require.NoError(t, err)
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() { done <- cmp.Run(ctx) }()
-
-			if tc.listFail {
-				assert.Eventually(t, func() bool { return server.ListCalls() > 0 }, time.Second, 10*time.Millisecond)
-			} else {
-				assert.Eventually(t, func() bool {
-					return cmp.posFile.GetString(positions.CursorKey(removedID), "{job=\"two\"}") == ""
-				}, time.Second, 10*time.Millisecond, "startup cleanup should prune the deleted container")
-			}
-			cancel()
-			require.NoError(t, <-done)
+			cmp.prunePositions(t.Context())
+			cmp.posFile.Stop()
+			assert.Equal(t, 1, server.ListCalls())
 
 			persisted, err := positions.New(logger, cfg)
 			require.NoError(t, err)

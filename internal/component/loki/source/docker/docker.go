@@ -155,8 +155,7 @@ func (c *Component) Run(ctx context.Context) error {
 	}()
 
 	wg.Go(func() {
-		c.prunePositions(ctx)
-		ticker := time.NewTicker(time.Minute)
+		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {
