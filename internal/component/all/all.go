@@ -6,7 +6,7 @@ import (
 	_ "github.com/grafana/alloy/internal/component/database_observability/mysql"             // Import database_observability.mysql
 	_ "github.com/grafana/alloy/internal/component/database_observability/postgres"          // Import database_observability.postgres
 	_ "github.com/grafana/alloy/internal/component/database_observability/sql_server"        // Import database_observability.sql_server
-	_ "github.com/grafana/alloy/internal/component/discovery/aws"                            // Import discovery.aws, discovery.ec2, and discovery.lightsail
+	_ "github.com/grafana/alloy/internal/component/discovery/aws"                            // Import discovery.aws
 	_ "github.com/grafana/alloy/internal/component/discovery/azure"                          // Import discovery.azure
 	_ "github.com/grafana/alloy/internal/component/discovery/consul"                         // Import discovery.consul
 	_ "github.com/grafana/alloy/internal/component/discovery/consulagent"                    // Import discovery.consulagent
@@ -14,6 +14,7 @@ import (
 	_ "github.com/grafana/alloy/internal/component/discovery/dns"                            // Import discovery.dns
 	_ "github.com/grafana/alloy/internal/component/discovery/docker"                         // Import discovery.docker
 	_ "github.com/grafana/alloy/internal/component/discovery/dockerswarm"                    // Import discovery.dockerswarm
+	_ "github.com/grafana/alloy/internal/component/discovery/ec2"                            // Import discovery.ec2
 	_ "github.com/grafana/alloy/internal/component/discovery/eureka"                         // Import discovery.eureka
 	_ "github.com/grafana/alloy/internal/component/discovery/file"                           // Import discovery.file
 	_ "github.com/grafana/alloy/internal/component/discovery/gce"                            // Import discovery.gce
@@ -23,6 +24,7 @@ import (
 	_ "github.com/grafana/alloy/internal/component/discovery/kubelet"                        // Import discovery.kubelet
 	_ "github.com/grafana/alloy/internal/component/discovery/kubernetes"                     // Import discovery.kubernetes
 	_ "github.com/grafana/alloy/internal/component/discovery/kuma"                           // Import discovery.kuma
+	_ "github.com/grafana/alloy/internal/component/discovery/lightsail"                      // Import discovery.lightsail
 	_ "github.com/grafana/alloy/internal/component/discovery/linode"                         // Import discovery.linode
 	_ "github.com/grafana/alloy/internal/component/discovery/marathon"                       // Import discovery.marathon
 	_ "github.com/grafana/alloy/internal/component/discovery/nerve"                          // Import discovery.nerve

@@ -55,6 +55,12 @@ type AWSArguments struct {
 	HTTPClientConfig config.HTTPClientConfig `alloy:",squash"`
 }
 
+// EC2Filter is the configuration for filtering EC2 instances.
+type EC2Filter struct {
+	Name   string   `alloy:"name,attr"`
+	Values []string `alloy:"values,attr"`
+}
+
 func (args AWSArguments) Convert() discovery.DiscovererConfig {
 	role := promaws.Role(args.Role)
 	secret := promcfg.Secret(args.SecretKey)
