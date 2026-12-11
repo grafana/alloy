@@ -320,15 +320,25 @@ func convertDrop(cfg any, diags *diag.Diagnostics) (stages.StageConfig, bool) {
 		}
 	}
 
-	return stages.StageConfig{DropConfig: &stages.DropConfig{
-		DropReason: defaultEmpty(pDrop.DropReason),
-		Source:     source,
-		Value:      defaultEmpty(pDrop.Value),
-		Expression: defaultEmpty(pDrop.Expression),
-		OlderThan:  olderThan,
-		LongerThan: longerThan,
-		Separator:  defaultEmpty(pDrop.Separator),
-	}}, true
+	fDrop := &stages.DropConfig{}
+	fDrop.SetToDefault()
+	fDrop.Source = source
+	fDrop.Value = defaultEmpty(pDrop.Value)
+	fDrop.OlderThan = olderThan
+	fDrop.LongerThan = longerThan
+	if r := defaultEmpty(pDrop.DropReason); r != "" {
+		fDrop.DropReason = r
+	}
+	if s := defaultEmpty(pDrop.Separator); s != "" {
+		fDrop.Separator = s
+	}
+	if e := defaultEmpty(pDrop.Expression); e != "" {
+		if err := fDrop.Expression.UnmarshalText([]byte(e)); err != nil {
+			addInvalidStageError(diags, cfg, err)
+			return stages.StageConfig{}, false
+		}
+	}
+	return stages.StageConfig{DropConfig: fDrop}, true
 }
 
 func convertTenant(cfg any, diags *diag.Diagnostics) (stages.StageConfig, bool) {
@@ -434,14 +444,16 @@ func convertTimestamp(cfg any, diags *diag.Diagnostics) (stages.StageConfig, boo
 		addInvalidStageError(diags, cfg, err)
 		return stages.StageConfig{}, false
 	}
-	return stages.StageConfig{TimestampConfig: &stages.TimestampConfig{
-		Source:          pTimestamp.Source,
-		Format:          pTimestamp.Format,
-		FallbackFormats: pTimestamp.FallbackFormats,
-		Location:        pTimestamp.Location,
-		ActionOnFailure: defaultEmpty(pTimestamp.ActionOnFailure),
-	},
-	}, true
+	timestampConfig := &stages.TimestampConfig{}
+	timestampConfig.SetToDefault()
+	timestampConfig.Source = pTimestamp.Source
+	timestampConfig.Format = pTimestamp.Format
+	timestampConfig.FallbackFormats = pTimestamp.FallbackFormats
+	timestampConfig.Location = pTimestamp.Location
+	if pTimestamp.ActionOnFailure != nil {
+		timestampConfig.ActionOnFailure = *pTimestamp.ActionOnFailure
+	}
+	return stages.StageConfig{TimestampConfig: timestampConfig}, true
 }
 
 func convertLabelDrop(cfg any, diags *diag.Diagnostics) (stages.StageConfig, bool) {

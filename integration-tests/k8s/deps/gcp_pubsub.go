@@ -23,7 +23,6 @@ const (
 	GCPPubSubTopic        = "gcplog-topic"
 	GCPPubSubSubscription = "gcplog-subscription"
 
-	gcpPubSubImage      = "thekevjames/gcloud-pubsub-emulator:592.0.0"
 	gcpPubSubSelector   = "app=gcp-pubsub"
 	gcpPubSubDeployment = "deployment/gcp-pubsub"
 )
@@ -52,15 +51,15 @@ func (p *GCPPubSub) Install(_ *harness.TestContext) error {
 	if p.opts.Namespace == "" {
 		return errors.New("gcp-pubsub namespace is required")
 	}
-	if err := ensureKindImage(gcpPubSubImage); err != nil {
+	if err := ensureKindImages(gcpPubSubManifest); err != nil {
 		return err
 	}
+	p.installed = true
 	if err := util.Step("apply gcp-pubsub manifest", func() error {
 		return harness.ApplyManifest(p.opts.Namespace, gcpPubSubManifest)
 	}); err != nil {
 		return err
 	}
-	p.installed = true
 
 	return util.Step("wait for gcp-pubsub pod ready", func() error {
 		return harness.WaitForReady(p.opts.Namespace, gcpPubSubSelector)

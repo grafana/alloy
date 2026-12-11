@@ -158,7 +158,11 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 		return nil
 	}
 
-	query, args, err := buildQueryTextStatement(hashes, c.excludeCurrentUser)
+	build := buildQueryTextStatement
+	if target.mode == queryStoreModePlanCache {
+		build = buildPlanCacheQueryTextStatement
+	}
+	query, args, err := build(hashes, c.excludeCurrentUser)
 	if err != nil {
 		return err
 	}
@@ -501,9 +505,22 @@ func (c *QueryDetails) pruneThrottle(seen map[queryMetricsKey]struct{}) {
 	}
 }
 
-// buildQueryTextStatement returns the query text statement plus its named
-// parameters, binding each 16-char hex hash back to its binary(8) form.
+// buildQueryTextStatement returns the Query Store query text statement plus
+// its named parameters, binding each 16-char hex hash back to its binary(8) form.
 func buildQueryTextStatement(hashes []string, excludeCurrentUser bool) (string, []any, error) {
+	return buildTrackedHashesStatement(selectQueryTextTemplate, hashes, excludeCurrentUser)
+}
+
+// buildPlanCacheQueryTextStatement returns the plan cache query text statement
+// plus its named parameters, for read-only replicas.
+func buildPlanCacheQueryTextStatement(hashes []string, excludeCurrentUser bool) (string, []any, error) {
+	return buildTrackedHashesStatement(selectPlanCacheQueryTextTemplate, hashes, excludeCurrentUser)
+}
+
+// buildTrackedHashesStatement fills template's IN (%s) list with one named
+// parameter per tracked hash, binding each 16-char hex hash back to its
+// binary(8) form, and appends the current-user exclusion parameters.
+func buildTrackedHashesStatement(template string, hashes []string, excludeCurrentUser bool) (string, []any, error) {
 	placeholders := make([]string, 0, len(hashes))
 	args := make([]any, 0, len(hashes))
 	for i, h := range hashes {
@@ -518,5 +535,5 @@ func buildQueryTextStatement(hashes []string, excludeCurrentUser bool) (string, 
 
 	args = append(args, sql.Named("exclude_current_user", excludeCurrentUser), sql.Named("collector_marker", QueryMarker))
 
-	return fmt.Sprintf(selectQueryTextTemplate, strings.Join(placeholders, ", ")), args, nil
+	return fmt.Sprintf(template, strings.Join(placeholders, ", ")), args, nil
 }

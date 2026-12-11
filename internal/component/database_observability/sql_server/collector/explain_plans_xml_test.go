@@ -475,6 +475,171 @@ func TestNewExplainPlanOutputFromShowPlanXML(t *testing.T) {
 			},
 		},
 		{
+			fixture: "stmt_cursor",
+			want: database_observability.ExplainPlanNode{
+				Operation: database_observability.ExplainPlanOutputOperationIndexScan,
+				Details: database_observability.ExplainPlanNodeDetails{
+					EstimatedRows: 1,
+					EstimatedCost: floatPtr(0.003),
+					TableName:     stringPtr("open_orders (cursor worktable)"),
+					KeyUsed:       stringPtr("CWT_PrimaryKey"),
+					AccessType:    accessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
+				},
+				Children: []database_observability.ExplainPlanNode{
+					{
+						Operation: database_observability.ExplainPlanOutputOperationInsert,
+						Details: database_observability.ExplainPlanNodeDetails{
+							EstimatedRows: 40,
+							EstimatedCost: floatPtr(0.01),
+							TableName:     stringPtr("open_orders (cursor worktable)"),
+							KeyUsed:       stringPtr("CWT_PrimaryKey"),
+						},
+						Children: []database_observability.ExplainPlanNode{
+							{
+								Operation: database_observability.ExplainPlanOutputOperationDuplicatesRemoval,
+								Details: database_observability.ExplainPlanNodeDetails{
+									EstimatedRows: 40,
+									EstimatedCost: floatPtr(0.015),
+									SortKeys:      []string{"CustomerID"},
+								},
+								Children: []database_observability.ExplainPlanNode{
+									{
+										Operation: database_observability.ExplainPlanOutputOperationIndexScan,
+										Details: database_observability.ExplainPlanNodeDetails{
+											EstimatedRows: 120,
+											EstimatedCost: floatPtr(0.025),
+											TableName:     stringPtr("Orders"),
+											KeyUsed:       stringPtr("PK_Orders"),
+											AccessType:    accessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
+											Condition:     stringPtr("[Shop].[dbo].[Orders].[Status]=N?"),
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			fixture: "stmt_cursor_keyset",
+			want: database_observability.ExplainPlanNode{
+				Operation: database_observability.ExplainPlanOutputOperationNestedLoopJoin,
+				Details: database_observability.ExplainPlanNodeDetails{
+					EstimatedRows: 1,
+					EstimatedCost: floatPtr(0.0004),
+					JoinAlgorithm: joinAlgorithmPtr(database_observability.ExplainPlanJoinAlgorithmNestedLoop),
+					JoinType:      stringPtr("Inner Join"),
+				},
+				Children: []database_observability.ExplainPlanNode{
+					{
+						Operation: database_observability.ExplainPlanOutputOperationIndexScan,
+						Details: database_observability.ExplainPlanNodeDetails{
+							EstimatedRows: 1,
+							EstimatedCost: floatPtr(0.0033),
+							TableName:     stringPtr("customer_orders (cursor worktable)"),
+							KeyUsed:       stringPtr("CWT_PrimaryKey"),
+							AccessType:    accessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
+						},
+						Children: []database_observability.ExplainPlanNode{
+							{
+								Operation: database_observability.ExplainPlanOutputOperationInsert,
+								Details: database_observability.ExplainPlanNodeDetails{
+									EstimatedRows: 15,
+									EstimatedCost: floatPtr(0.014),
+									TableName:     stringPtr("customer_orders (cursor worktable)"),
+									KeyUsed:       stringPtr("CWT_PrimaryKey"),
+								},
+								Children: []database_observability.ExplainPlanNode{
+									{
+										Operation: database_observability.ExplainPlanOutputOperationIndexScan,
+										Details: database_observability.ExplainPlanNodeDetails{
+											EstimatedRows: 15,
+											EstimatedCost: floatPtr(0.006),
+											TableName:     stringPtr("Orders"),
+											KeyUsed:       stringPtr("IX_Orders_CustomerID"),
+											AccessType:    accessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
+										},
+									},
+								},
+							},
+						},
+					},
+					{
+						Operation: database_observability.ExplainPlanOutputOperationIndexScan,
+						Details: database_observability.ExplainPlanNodeDetails{
+							EstimatedRows: 1,
+							EstimatedCost: floatPtr(0.0033),
+							TableName:     stringPtr("Orders"),
+							KeyUsed:       stringPtr("PK_Orders"),
+							AccessType:    accessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
+						},
+					},
+				},
+			},
+		},
+		{
+			fixture: "stmt_cursor_fetch_only",
+			want: database_observability.ExplainPlanNode{
+				Operation: database_observability.ExplainPlanOutputOperationIndexScan,
+				Details: database_observability.ExplainPlanNodeDetails{
+					EstimatedRows: 1,
+					EstimatedCost: floatPtr(0.0033),
+					TableName:     stringPtr("Orders"),
+					KeyUsed:       stringPtr("PK_Orders"),
+					AccessType:    accessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
+					Condition:     stringPtr("[Shop].[dbo].[Orders].[Status]=N?"),
+				},
+			},
+		},
+		{
+			fixture: "stmt_cursor_no_worktable_read",
+			want: database_observability.ExplainPlanNode{
+				Operation: database_observability.ExplainPlanOutputOperationInsert,
+				Details: database_observability.ExplainPlanNodeDetails{
+					EstimatedRows: 40,
+					EstimatedCost: floatPtr(0.01),
+					KeyUsed:       stringPtr("CWT_RenamedKey"),
+				},
+				Children: []database_observability.ExplainPlanNode{
+					{
+						Operation: database_observability.ExplainPlanOutputOperationIndexScan,
+						Details: database_observability.ExplainPlanNodeDetails{
+							EstimatedRows: 40,
+							EstimatedCost: floatPtr(0.02),
+							TableName:     stringPtr("Orders"),
+							KeyUsed:       stringPtr("PK_Orders"),
+							AccessType:    accessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
+						},
+					},
+				},
+			},
+		},
+		{
+			fixture: "stmt_cursor_populate_only",
+			want: database_observability.ExplainPlanNode{
+				Operation: database_observability.ExplainPlanOutputOperationInsert,
+				Details: database_observability.ExplainPlanNodeDetails{
+					EstimatedRows: 25,
+					EstimatedCost: floatPtr(0.008),
+					TableName:     stringPtr("order_snapshot (cursor worktable)"),
+					KeyUsed:       stringPtr("CWT_PrimaryKey"),
+				},
+				Children: []database_observability.ExplainPlanNode{
+					{
+						Operation: database_observability.ExplainPlanOutputOperationIndexScan,
+						Details: database_observability.ExplainPlanNodeDetails{
+							EstimatedRows: 25,
+							EstimatedCost: floatPtr(0.012),
+							TableName:     stringPtr("Orders"),
+							KeyUsed:       stringPtr("PK_Orders"),
+							AccessType:    accessTypePtr(database_observability.ExplainPlanAccessTypeIndex),
+						},
+					},
+				},
+			},
+		},
+		{
 			fixture: "stmt_cond",
 			want: database_observability.ExplainPlanNode{
 				Operation: database_observability.ExplainPlanOutputOperationComputeScalar,
@@ -517,13 +682,34 @@ func TestNewExplainPlanOutputFromShowPlanXML_Errors(t *testing.T) {
 
 	t.Run("no statements", func(t *testing.T) {
 		_, err := newExplainPlanOutputFromShowPlanXML([]byte(`<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><BatchSequence><Batch><Statements></Statements></Batch></BatchSequence></ShowPlanXML>`))
-		require.Error(t, err)
+		require.ErrorContains(t, err, "showplan xml has no statements")
+	})
+
+	t.Run("unsupported statement type", func(t *testing.T) {
+		_, err := newExplainPlanOutputFromShowPlanXML([]byte(`<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><BatchSequence><Batch><Statements><StmtReceive StatementType="RECEIVE" /></Statements></Batch></BatchSequence></ShowPlanXML>`))
+		require.ErrorContains(t, err, `unsupported showplan statement type "StmtReceive"`)
 	})
 
 	t.Run("stmt_cond without query plan", func(t *testing.T) {
 		_, err := newExplainPlanOutputFromShowPlanXML([]byte(`<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><BatchSequence><Batch><Statements><StmtCond><Condition /><Then><Statements /></Then></StmtCond></Statements></Batch></BatchSequence></ShowPlanXML>`))
 		require.ErrorContains(t, err, "showplan xml has no root RelOp")
 	})
+
+	for _, test := range []struct {
+		name       string
+		operations string
+	}{
+		{name: "without operations"},
+		{name: "without a root operator", operations: `<Operation OperationType="FetchQuery"><QueryPlan /></Operation>`},
+	} {
+		t.Run("stmt_cursor "+test.name, func(t *testing.T) {
+			showPlan := fmt.Sprintf(`<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan">
+  <BatchSequence><Batch><Statements><StmtCursor><CursorPlan>%s</CursorPlan></StmtCursor></Statements></Batch></BatchSequence>
+</ShowPlanXML>`, test.operations)
+			_, err := newExplainPlanOutputFromShowPlanXML([]byte(showPlan))
+			require.ErrorContains(t, err, "showplan xml cursor has no operation plans")
+		})
+	}
 }
 
 func TestRelOpToExplainPlanNodeClampsNegativeIncrementalCost(t *testing.T) {

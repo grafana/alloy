@@ -1,7 +1,9 @@
 package build
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/prometheus/common/model"
@@ -16,6 +18,7 @@ import (
 	"github.com/grafana/alloy/internal/converter/internal/common"
 	"github.com/grafana/alloy/internal/converter/internal/prometheusconvert"
 	"github.com/grafana/alloy/internal/static/config"
+	"github.com/grafana/alloy/internal/static/integrations"
 	agent_exporter "github.com/grafana/alloy/internal/static/integrations/agent"
 	"github.com/grafana/alloy/internal/static/integrations/apache_http"
 	"github.com/grafana/alloy/internal/static/integrations/azure_exporter"
@@ -42,6 +45,7 @@ import (
 	"github.com/grafana/alloy/internal/static/integrations/snowflake_exporter"
 	"github.com/grafana/alloy/internal/static/integrations/squid_exporter"
 	"github.com/grafana/alloy/internal/static/integrations/statsd_exporter"
+	integrations_v2 "github.com/grafana/alloy/internal/static/integrations/v2"
 	agent_exporter_v2 "github.com/grafana/alloy/internal/static/integrations/v2/agent"
 	apache_exporter_v2 "github.com/grafana/alloy/internal/static/integrations/v2/apache_http"
 	app_agent_receiver_v2 "github.com/grafana/alloy/internal/static/integrations/v2/app_agent_receiver"
@@ -66,7 +70,13 @@ func (b *ConfigBuilder) appendIntegrations() {
 }
 
 func (b *ConfigBuilder) appendV1Integrations() {
-	for _, integration := range b.cfg.Integrations.ConfigV1.Integrations {
+	// The parsed order follows integration registration, which is Go package
+	// initialization order and shifts when the import graph changes.
+	v1Integrations := slices.Clone(b.cfg.Integrations.ConfigV1.Integrations)
+	slices.SortStableFunc(v1Integrations, func(x, y integrations.UnmarshaledConfig) int {
+		return cmp.Compare(x.Name(), y.Name())
+	})
+	for _, integration := range v1Integrations {
 		if !integration.Common.Enabled {
 			continue
 		}
@@ -199,7 +209,12 @@ func (b *ConfigBuilder) appendExporter(commonConfig *int_config.Common, name str
 }
 
 func (b *ConfigBuilder) appendV2Integrations() {
-	for _, integration := range b.cfg.Integrations.ConfigV2.Configs {
+	// Stable, so that multiple instances of one integration keep their configured order.
+	v2Integrations := slices.Clone(b.cfg.Integrations.ConfigV2.Configs)
+	slices.SortStableFunc(v2Integrations, func(x, y integrations_v2.Config) int {
+		return cmp.Compare(x.Name(), y.Name())
+	})
+	for _, integration := range v2Integrations {
 		var exports discovery.Exports
 		var commonConfig common_v2.MetricsConfig
 

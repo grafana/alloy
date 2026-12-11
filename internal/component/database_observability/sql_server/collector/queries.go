@@ -88,6 +88,56 @@ WITH runtime_stats AS (
 ),
 `
 
+// selectPlanCacheQueryMetrics reads per-query totals from the connected
+// server's plan cache. It's used on read-only secondary replicas whose Query
+// Store only holds the primary's executions.
+//
+// The plan cache keeps cumulative totals per cached plan, with no intervals:
+// the top-N are ranked by their cached total duration among the queries
+// executed within the lookback window. last_execution_time is in the server's
+// local time zone, so the window is computed from GETDATE(). Totals drop when
+// a plan is evicted or the server restarts, which the state treats like a
+// Query Store cleanup. The plan cache doesn't record failed executions, so
+// errors is always 0 and isn't reported.
+const selectPlanCacheQueryMetrics = `
+WITH plan_stats AS (
+	SELECT ` + QueryMarker + `
+		qs.query_hash,
+		qs.execution_count,
+		qs.total_elapsed_time,
+		qs.last_execution_time
+	FROM sys.dm_exec_query_stats qs
+	CROSS APPLY (
+		SELECT CONVERT(int, pa.value) AS dbid
+		FROM sys.dm_exec_plan_attributes(qs.plan_handle) pa
+		WHERE pa.attribute = N'dbid'
+	) plan_db
+	WHERE plan_db.dbid = DB_ID()
+		AND qs.query_hash IS NOT NULL
+		AND (@exclude_current_user = 0 OR NOT EXISTS (
+			SELECT 1
+			FROM sys.dm_exec_sql_text(qs.sql_handle) st
+			WHERE CHARINDEX(@collector_marker, st.text) > 0
+		))
+),
+ranked AS (
+	SELECT TOP (@limit) query_hash
+	FROM plan_stats
+	GROUP BY query_hash
+	HAVING MAX(last_execution_time) >= DATEADD(SECOND, -CONVERT(int, @lookback_window), GETDATE())
+	ORDER BY SUM(CONVERT(float, total_elapsed_time)) DESC,
+		query_hash ASC
+)
+SELECT
+	ps.query_hash,
+	SUM(CONVERT(bigint, ps.execution_count)) AS executions,
+	CONVERT(bigint, 0) AS errors,
+	SUM(CONVERT(float, ps.total_elapsed_time)) AS total_duration_us
+FROM plan_stats ps
+JOIN ranked r ON r.query_hash = ps.query_hash
+GROUP BY ps.query_hash
+ORDER BY ps.query_hash ASC`
+
 // queryMetricsFilteredQueries opens the filtered_queries CTE. Each statement
 // can append further conditions to its WHERE clause before
 // queryMetricsRanked closes it.
@@ -187,6 +237,68 @@ const selectExplainPlansTemplate = `
 	FROM ranked_plans rp
 	JOIN sys.query_store_plan p ON p.plan_id = rp.plan_id
 	WHERE rp.rn = 1`
+
+// selectPlanCacheQueryTextTemplate returns the statement text for the tracked
+// query_hashes from the connected server's plan cache, for read-only replicas
+// whose Query Store doesn't hold the queries they run.
+const selectPlanCacheQueryTextTemplate = `
+	SELECT ` + QueryMarker + `
+		qs.query_hash,
+		SUBSTRING(
+			st.text,
+			(qs.statement_start_offset / 2) + 1,
+			(
+				CASE qs.statement_end_offset
+					WHEN -1 THEN DATALENGTH(st.text)
+					ELSE qs.statement_end_offset
+				END - qs.statement_start_offset
+			) / 2 + 1
+		) AS query_sql_text
+	FROM sys.dm_exec_query_stats qs
+	CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
+	CROSS APPLY (
+		SELECT CONVERT(int, pa.value) AS dbid
+		FROM sys.dm_exec_plan_attributes(qs.plan_handle) pa
+		WHERE pa.attribute = N'dbid'
+	) plan_db
+	WHERE plan_db.dbid = DB_ID()
+		AND st.text IS NOT NULL
+		AND qs.query_hash IN (%s)
+		AND (@exclude_current_user = 0 OR CHARINDEX(@collector_marker, st.text) = 0)`
+
+// selectPlanCacheExplainPlansTemplate resolves each tracked query_hash to the
+// statement-level ShowPlan XML of its most recently executed cached plan, for
+// read-only replicas whose Query Store doesn't hold the plans they run.
+const selectPlanCacheExplainPlansTemplate = `
+	WITH ranked_plans AS (
+		SELECT ` + QueryMarker + `
+			qs.query_hash,
+			qs.plan_handle,
+			qs.statement_start_offset,
+			qs.statement_end_offset,
+			ROW_NUMBER() OVER (
+				PARTITION BY qs.query_hash
+				ORDER BY qs.last_execution_time DESC, qs.creation_time DESC
+			) AS rn
+		FROM sys.dm_exec_query_stats qs
+		CROSS APPLY (
+			SELECT CONVERT(int, pa.value) AS dbid
+			FROM sys.dm_exec_plan_attributes(qs.plan_handle) pa
+			WHERE pa.attribute = N'dbid'
+		) plan_db
+		WHERE plan_db.dbid = DB_ID()
+			AND qs.query_hash IN (%s)
+			AND (@exclude_current_user = 0 OR NOT EXISTS (
+				SELECT 1
+				FROM sys.dm_exec_sql_text(qs.sql_handle) st
+				WHERE CHARINDEX(@collector_marker, st.text) > 0
+			))
+	)
+	SELECT rp.query_hash, tqp.query_plan
+	FROM ranked_plans rp
+	CROSS APPLY sys.dm_exec_text_query_plan(rp.plan_handle, rp.statement_start_offset, rp.statement_end_offset) tqp
+	WHERE rp.rn = 1
+		AND tqp.query_plan IS NOT NULL`
 
 const selectQuerySamplesTemplate = `
 WITH tracked_requests AS (
@@ -352,15 +464,18 @@ const (
 			AND name NOT IN %s
 		ORDER BY name`
 
+	// selectTablesTemplate must spell INFORMATION_SCHEMA identifiers in
+	// uppercase: under case-sensitive or binary collations they only
+	// resolve with their exact casing.
 	selectTablesTemplate = `
 		SELECT ` + QueryMarker + `
-			table_catalog,
-			table_schema,
-			table_name,
-			table_type
-		FROM information_schema.tables
-		WHERE table_schema NOT IN %s
-		ORDER BY table_schema, table_name`
+			TABLE_CATALOG,
+			TABLE_SCHEMA,
+			TABLE_NAME,
+			TABLE_TYPE
+		FROM INFORMATION_SCHEMA.TABLES
+		WHERE TABLE_SCHEMA NOT IN %s
+		ORDER BY TABLE_SCHEMA, TABLE_NAME`
 
 	// selectColumnsTemplate returns columns information for every table in
 	// the given IN-clause of table names, scoped to a single schema.

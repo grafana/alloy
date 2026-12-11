@@ -105,6 +105,6 @@ func TestLokiSourceGcplog(t *testing.T) {
 
 	gcpPubSub.Publish(t, messages...)
 
-	loki.QueryLogs(t, testName, expected...)
-	loki.QueryLabelsNotIndexed(t, testName, "severity", "log_name")
+	loki.AssertLogCounts(t, testName, expected...)
+	loki.AssertLabelsNotIndexed(t, testName, "severity", "log_name")
 }

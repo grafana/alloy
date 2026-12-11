@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
         - name: producer
-          image: apache/kafka:4.1.0
+          image: apache/kafka:4.1.0@sha256:bff074a5d0051dbc0bbbcd25b045bb1fe84833ec0d3c7c965d1797dd289ec88f
           imagePullPolicy: IfNotPresent
           command:
             - sh
@@ -29,7 +29,7 @@ spec:
               while true; do echo hello; sleep 1; done |
                 /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic __KAFKA_GEN_TOPIC__
         - name: consumer
-          image: apache/kafka:4.1.0
+          image: apache/kafka:4.1.0@sha256:bff074a5d0051dbc0bbbcd25b045bb1fe84833ec0d3c7c965d1797dd289ec88f
           imagePullPolicy: IfNotPresent
           command:
             - /opt/kafka/bin/kafka-console-consumer.sh
