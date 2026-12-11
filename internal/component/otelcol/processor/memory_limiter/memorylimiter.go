@@ -1,5 +1,5 @@
 // Package memorylimiter provides an otelcol.processor.memory_limiter component.
-package memorylimiter
+package memory_limiter
 
 import (
 	"errors"

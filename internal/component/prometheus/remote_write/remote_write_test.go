@@ -1,4 +1,4 @@
-package remotewrite_test
+package remote_write_test
 
 import (
 	"bytes"
@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/alloy/internal/component/prometheus/remotewrite"
+	"github.com/grafana/alloy/internal/component/prometheus/remote_write"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
@@ -655,7 +655,7 @@ func sendMetrics(
 	metrics []Appendable,
 ) {
 
-	rwExports := tc.Exports().(remotewrite.Exports)
+	rwExports := tc.Exports().(remote_write.Exports)
 	appender := rwExports.Receiver.(storage.Appendable).Appender(t.Context())
 
 	for _, metric := range metrics {
@@ -665,8 +665,8 @@ func sendMetrics(
 	require.NoError(t, appender.Commit())
 }
 
-func testArgs(t *testing.T, cfg string) remotewrite.Arguments {
-	var args remotewrite.Arguments
+func testArgs(t *testing.T, cfg string) remote_write.Arguments {
+	var args remote_write.Arguments
 	require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
 	return args
 }
