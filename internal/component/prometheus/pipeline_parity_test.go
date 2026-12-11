@@ -18,7 +18,7 @@ import (
 
 	"github.com/grafana/alloy/internal/component/prometheus"
 	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
-	"github.com/grafana/alloy/internal/component/prometheus/remotewrite"
+	"github.com/grafana/alloy/internal/component/prometheus/remote_write"
 	"github.com/grafana/alloy/internal/service/labelstore"
 )
 
@@ -87,7 +87,7 @@ func parityPipelines() []parityPipeline {
 			children := make([]storage.AppendableV2, n)
 			for i := range n {
 				dests[i] = newRecordingStorage()
-				children[i] = remotewrite.NewInterceptor("rw"+string(rune('a'+i)), &atomic.Bool{}, noopDebugDataPublisher{}, ls, dests[i])
+				children[i] = remote_write.NewInterceptor("rw"+string(rune('a'+i)), &atomic.Bool{}, noopDebugDataPublisher{}, ls, dests[i])
 			}
 			return prometheus.NewFanout(children, "test", promclient.NewRegistry(), ls), dests, nil
 		}

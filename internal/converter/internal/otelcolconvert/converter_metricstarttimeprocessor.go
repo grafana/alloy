@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/grafana/alloy/internal/component/otelcol"
-	"github.com/grafana/alloy/internal/component/otelcol/processor/metricstarttime"
+	"github.com/grafana/alloy/internal/component/otelcol/processor/metric_start_time"
 	"github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/converter/internal/common"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/metricstarttimeprocessor"
@@ -44,14 +44,14 @@ func (metricStartTimeProcessorConverter) ConvertAndAppend(state *State, id compo
 	return diags
 }
 
-func toMetricStartTimeProcessor(state *State, id componentstatus.InstanceID, cfg *metricstarttimeprocessor.Config) *metricstarttime.Arguments {
+func toMetricStartTimeProcessor(state *State, id componentstatus.InstanceID, cfg *metricstarttimeprocessor.Config) *metric_start_time.Arguments {
 	var (
 		nextMetrics = state.Next(id, pipeline.SignalMetrics)
 		nextLogs    = state.Next(id, pipeline.SignalLogs)
 		nextTraces  = state.Next(id, pipeline.SignalTraces)
 	)
 
-	return &metricstarttime.Arguments{
+	return &metric_start_time.Arguments{
 		Strategy:             cfg.Strategy,
 		GCInterval:           cfg.GCInterval,
 		StartTimeMetricRegex: cfg.StartTimeMetricRegex,
@@ -60,6 +60,6 @@ func toMetricStartTimeProcessor(state *State, id componentstatus.InstanceID, cfg
 			Logs:    ToTokenizedConsumers(nextLogs),
 			Traces:  ToTokenizedConsumers(nextTraces),
 		},
-		DebugMetrics: common.DefaultValue[metricstarttime.Arguments]().DebugMetrics,
+		DebugMetrics: common.DefaultValue[metric_start_time.Arguments]().DebugMetrics,
 	}
 }
