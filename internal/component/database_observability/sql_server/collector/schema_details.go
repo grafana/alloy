@@ -100,13 +100,20 @@ func (tr *TableRegistry) SetTablesForDatabase(database string, tablesInfo []*tab
 	tr.tables[database] = schemas
 }
 
-// HasDatabase reports whether tables have been collected for a database.
-// A database with no tables is still considered collected.
-func (tr *TableRegistry) HasDatabase(database string) bool {
+// HasSchema reports whether tables have been collected for a schema in a database.
+// An empty schema is used for unqualified table names and is present when the database is known.
+func (tr *TableRegistry) HasSchema(database, schema string) bool {
 	tr.mu.RLock()
 	defer tr.mu.RUnlock()
 
-	_, ok := tr.tables[database]
+	schemas, ok := tr.tables[database]
+	if !ok {
+		return false
+	}
+	if schema == "" {
+		return true
+	}
+	_, ok = resolveUniqueName(schemas, schema)
 	return ok
 }
 
