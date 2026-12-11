@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 )
@@ -58,6 +59,9 @@ func NewGitRepo(ctx context.Context, storagePath string, opts GitRepoOptions) (*
 		})
 	} else {
 		repo, err = git.PlainOpen(storagePath)
+		if err == nil {
+			err = setRemoteURL(repo, opts.Repository)
+		}
 	}
 	if err != nil {
 		return nil, DownloadFailedError{
@@ -88,6 +92,31 @@ func NewGitRepo(ctx context.Context, storagePath string, opts GitRepoOptions) (*
 	}
 
 	return gitRepo, nil
+}
+
+// setRemoteURL points the origin remote of an existing clone at url. The
+// configured repository may have changed since the clone was made, for example
+// from HTTPS to SSH. Fetching from the old URL would read the old repository,
+// or fail with transport.ErrInvalidAuthMethod when the new auth does not fit
+// the old URL's transport.
+func setRemoteURL(repo *git.Repository, url string) error {
+	cfg, err := repo.Config()
+	if err != nil {
+		return err
+	}
+	remote, ok := cfg.Remotes[git.DefaultRemoteName]
+	if !ok {
+		_, err = repo.CreateRemote(&config.RemoteConfig{
+			Name: git.DefaultRemoteName,
+			URLs: []string{url},
+		})
+		return err
+	}
+	if len(remote.URLs) == 1 && remote.URLs[0] == url {
+		return nil
+	}
+	remote.URLs = []string{url}
+	return repo.SetConfig(cfg)
 }
 
 func isRepoCloned(dir string) bool {

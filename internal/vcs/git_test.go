@@ -74,6 +74,37 @@ func Test_NonFastForward(t *testing.T) {
 	repo.validate(tracker, msg)
 }
 
+// An existing clone must follow the configured repository, for example when
+// import.git switches from HTTPS to SSH. Fetching from the URL the clone was
+// made with would read the old repository, or fail with "invalid auth method"
+// when the new auth does not fit the old URL's transport.
+func Test_RepositoryChanged(t *testing.T) {
+	branchName := "main"
+
+	firstRepo, firstRepoDirectory := initRepository(t, branchName)
+	firstMsg := firstRepo.commit()
+
+	secondRepo, secondRepoDirectory := initRepository(t, branchName)
+	secondRepo.commit()
+	secondMsg := secondRepo.commit()
+	require.NotEqual(t, firstMsg, secondMsg)
+
+	storagePath := t.TempDir()
+	tracker, err := vcs.NewGitRepo(t.Context(), storagePath, vcs.GitRepoOptions{
+		Repository: firstRepoDirectory,
+		Revision:   branchName,
+	})
+	require.NoError(t, err)
+	firstRepo.validate(tracker, firstMsg)
+
+	tracker, err = vcs.NewGitRepo(t.Context(), storagePath, vcs.GitRepoOptions{
+		Repository: secondRepoDirectory,
+		Revision:   branchName,
+	})
+	require.NoError(t, err)
+	secondRepo.validate(tracker, secondMsg)
+}
+
 type testRepository struct {
 	t           *testing.T
 	repo        *git.Repository
