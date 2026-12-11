@@ -127,7 +127,7 @@ func New(o component.Options, c Arguments) (*Component, error) {
 	// This will remain the same throughout the component's lifetime,
 	// so we do this during component construction.
 	export := lazyconsumer.New(context.Background(), o.ID)
-	export.SetConsumers(res.consumer, nil, nil)
+	export.SetConsumers(res.consumer, nil, nil, nil)
 	o.OnStateChange(otelcol.ConsumerExports{Input: export})
 
 	return res, nil
@@ -145,7 +145,11 @@ func (c *Component) Run(ctx context.Context) error {
 func (c *Component) Update(newConfig component.Arguments) error {
 	c.updateMut.Lock()
 	defer c.updateMut.Unlock()
-	c.args = newConfig.(Arguments)
+	args := newConfig.(Arguments)
+	if len(args.Output.Profiles) > 0 {
+		return fmt.Errorf("this connector cannot output profiles")
+	}
+	c.args = args
 
 	nextLogs := c.args.Output.Logs
 
