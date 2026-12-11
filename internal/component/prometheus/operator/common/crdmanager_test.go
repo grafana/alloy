@@ -782,3 +782,48 @@ scrape_configs:
 		"single":   {},
 	})
 }
+
+// podRoleTargetSets mimics what the Prometheus discovery manager sends for
+// `monitors` PodMonitors in one namespace: their SD configs are identical, so
+// one provider serves all of them and every job gets the same group pointers.
+// Each group holds the labels and annotations of one Pod, like the pod role.
+func podRoleTargetSets(monitors, pods int) map[string][]*targetgroup.Group {
+	groups := make([]*targetgroup.Group, pods)
+	for p := range pods {
+		ls := model.LabelSet{
+			"__meta_kubernetes_namespace": "default",
+			"__meta_kubernetes_pod_name":  model.LabelValue(fmt.Sprintf("pod-%d", p)),
+		}
+		for i := range 20 {
+			ls[model.LabelName(fmt.Sprintf("__meta_kubernetes_pod_annotation_example_com_key_%d", i))] = model.LabelValue(strings.Repeat("v", 100))
+		}
+		groups[p] = &targetgroup.Group{
+			Source: fmt.Sprintf("pod/default/pod-%d", p),
+			Labels: ls,
+			Targets: []model.LabelSet{
+				{model.AddressLabel: model.LabelValue(fmt.Sprintf("10.0.%d.%d:8080", p/256, p%256))},
+				{model.AddressLabel: model.LabelValue(fmt.Sprintf("10.0.%d.%d:9090", p/256, p%256))},
+			},
+		}
+	}
+	m := make(map[string][]*targetgroup.Group, monitors)
+	for i := range monitors {
+		m[fmt.Sprintf("podMonitor/default/monitor-%d/0", i)] = groups
+	}
+	return m
+}
+
+// BenchmarkFilterTargets measures one discovery update for PodMonitors that
+// share a namespace, on one instance of a 12-instance cluster.
+func BenchmarkFilterTargets(b *testing.B) {
+	for _, monitors := range []int{1, 50} {
+		b.Run(fmt.Sprintf("monitors=%d", monitors), func(b *testing.B) {
+			in := podRoleTargetSets(monitors, 200)
+			c := peerOfCluster(0, 12)
+			b.ReportAllocs()
+			for b.Loop() {
+				filterTargets(in, c)
+			}
+		})
+	}
+}
