@@ -184,10 +184,7 @@ func TestFile(t *testing.T) {
 
 		verifyResult(t, file, &Line{Text: "hello", Offset: 6}, nil)
 		verifyResult(t, file, nil, io.EOF)
-		go func() {
-			time.Sleep(50 * time.Millisecond)
-			appendToFile(t, name, "rld\n")
-		}()
+		appendToFile(t, name, "rld\n")
 		require.NoError(t, file.Wait(t.Context()))
 		verifyResult(t, file, &Line{Text: "world", Offset: 12}, nil)
 		verifyResult(t, file, nil, io.EOF)
@@ -234,13 +231,11 @@ func TestFile(t *testing.T) {
 		verifyResult(t, file, &Line{Text: "a really long string goes here", Offset: 31}, nil)
 		verifyResult(t, file, &Line{Text: "hello", Offset: 37}, nil)
 		verifyResult(t, file, &Line{Text: "world", Offset: 43}, nil)
+		verifyResult(t, file, nil, io.EOF)
 
-		go func() {
-			// truncate now
-			<-time.After(100 * time.Millisecond)
-			truncateFile(t, name, "h311o\nw0r1d\nendofworld\n")
-		}()
+		truncateFile(t, name, "h311o\nw0r1d\nendofworld\n")
 		require.NoError(t, file.Wait(t.Context()))
+
 		verifyResult(t, file, &Line{Text: "h311o", Offset: 6}, nil)
 		verifyResult(t, file, &Line{Text: "w0r1d", Offset: 12}, nil)
 		verifyResult(t, file, &Line{Text: "endofworld", Offset: 23}, nil)
@@ -679,10 +674,7 @@ func startFromEndTest(t *testing.T, name string, encoder, appendEncoder *encodin
 		require.NoError(t, err)
 		defer file.Close()
 
-		go func() {
-			time.Sleep(100 * time.Millisecond)
-			appendToFile(t, name, toAppend)
-		}()
+		appendToFile(t, name, toAppend)
 
 		for _, line := range expected {
 			verify(t, file, &line)

@@ -5,17 +5,20 @@ import (
 	"context"
 	"sync"
 
+	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
+
 	"github.com/grafana/alloy/internal/component"
+	commonenrich "github.com/grafana/alloy/internal/component/common/enrich"
 	"github.com/grafana/alloy/internal/component/discovery"
 	"github.com/grafana/alloy/internal/component/pyroscope"
 	"github.com/grafana/alloy/internal/featuregate"
-	"github.com/prometheus/prometheus/model/labels"
 )
 
 func init() {
 	component.Register(component.Registration{
 		Name:      "pyroscope.enrich",
-		Stability: featuregate.StabilityExperimental,
+		Stability: featuregate.StabilityPublicPreview,
 		Args:      Arguments{},
 		Exports:   Exports{},
 		Build: func(opts component.Options, args component.Arguments) (component.Component, error) {
@@ -29,12 +32,8 @@ type Arguments struct {
 	// The targets to use for enrichment
 	Targets []discovery.Target `alloy:"targets,attr"`
 
-	// Which label from targets to use for matching (e.g. "hostname", "ip")
-	TargetMatchLabel string `alloy:"target_match_label,attr"`
-
-	// Which label from profiles to match against (e.g. "hostname", "ip")
-	// If not specified, TargetMatchLabel will be used
-	ProfilesMatchLabel string `alloy:"profiles_match_label,attr,optional"`
+	// Map of target label -> profile label. All pairs must match the same target.
+	TargetToProfileMatch map[string]string `alloy:"target_to_profile_match,attr"`
 
 	// List of labels to copy from discovered targets to profiles. If empty, all labels will be copied.
 	LabelsToCopy []string `alloy:"labels_to_copy,attr,optional"`
@@ -43,36 +42,40 @@ type Arguments struct {
 	ForwardTo []pyroscope.Appendable `alloy:"forward_to,attr"`
 }
 
+// Validate implements syntax.Validator.
+func (a Arguments) Validate() error {
+	return commonenrich.ValidateMatch("target_to_profile_match", a.TargetToProfileMatch)
+}
+
 type Exports struct {
 	Receiver pyroscope.Appendable `alloy:"receiver,attr"`
 }
 
+// matchCache holds the hash-based lookup for a match strategy.
+type matchCache struct {
+	matcher      *commonenrich.Matcher
+	labelsToCopy []string // snapshot of which target labels to copy (empty means copy all)
+}
+
 type Component struct {
 	opts    component.Options
-	args    Arguments
 	exports Exports
 
-	mut          sync.RWMutex
-	targetsCache map[string]labels.Labels
-	cacheMutex   sync.RWMutex
+	mut sync.RWMutex
+	mc  *matchCache
 
 	fanout *pyroscope.Fanout
 }
 
 func New(opts component.Options, args Arguments) (*Component, error) {
 	c := &Component{
-		opts:         opts,
-		args:         args,
-		targetsCache: make(map[string]labels.Labels),
-		fanout:       pyroscope.NewFanout(args.ForwardTo, opts.ID, opts.Registerer),
+		opts:   opts,
+		fanout: pyroscope.NewFanout(args.ForwardTo, opts.ID, opts.Registerer),
 	}
+	c.refreshCacheFromTargets(args)
 
-	// Initialize the cache with provided targets
-	c.refreshCacheFromTargets(args.Targets)
-
-	// Create the receiver appendable that implements both Append and AppendIngest
+	// The receiver implements both Append and AppendIngest.
 	c.exports.Receiver = &enrichAppendable{component: c}
-
 	opts.OnStateChange(c.exports)
 
 	return c, nil
@@ -93,16 +96,12 @@ func (e *enrichAppendable) Append(ctx context.Context, lbls labels.Labels, sampl
 }
 
 func (e *enrichAppendable) AppendIngest(ctx context.Context, profile *pyroscope.IncomingProfile) error {
-	enrichedLabels := e.component.enrichLabels(profile.Labels)
-
-	// Create enriched profile
 	enrichedProfile := &pyroscope.IncomingProfile{
 		RawBody:     profile.RawBody,
 		ContentType: profile.ContentType,
 		URL:         profile.URL,
-		Labels:      enrichedLabels,
+		Labels:      e.component.enrichLabels(profile.Labels),
 	}
-
 	return e.component.fanout.Appender().AppendIngest(ctx, enrichedProfile)
 }
 
@@ -112,67 +111,45 @@ func (c *Component) Run(ctx context.Context) error {
 	return nil
 }
 
-func (c *Component) refreshCacheFromTargets(targets []discovery.Target) {
-	c.cacheMutex.Lock()
-	defer c.cacheMutex.Unlock()
-
-	c.targetsCache = make(map[string]labels.Labels, len(targets))
-
-	for _, target := range targets {
-		labelPairs := make([]labels.Label, 0)
-		target.ForEachLabel(func(k, v string) bool {
-			labelPairs = append(labelPairs, labels.Label{Name: k, Value: v})
-			return true
-		})
-
-		labelSet := labels.New(labelPairs...)
-		if matchValue := labelSet.Get(c.args.TargetMatchLabel); matchValue != "" {
-			c.targetsCache[matchValue] = labelSet
-		}
+func (c *Component) refreshCacheFromTargets(args Arguments) {
+	mc := &matchCache{
+		matcher:      commonenrich.NewMatcher(args.Targets, args.TargetToProfileMatch),
+		labelsToCopy: args.LabelsToCopy,
 	}
+
+	c.mut.Lock()
+	c.mc = mc
+	c.mut.Unlock()
 }
 
 func (c *Component) enrichLabels(lbls labels.Labels) labels.Labels {
 	c.mut.RLock()
-	matchLabel := c.args.ProfilesMatchLabel
-	if matchLabel == "" {
-		matchLabel = c.args.TargetMatchLabel
-	}
-	labelsToCopy := c.args.LabelsToCopy
+	mc := c.mc
 	c.mut.RUnlock()
 
-	// Get the source value to match against discovered targets
-	sourceValue := lbls.Get(matchLabel)
-	if sourceValue == "" {
+	// Skip the hash work when there is nothing to match.
+	if mc == nil || mc.matcher.Len() == 0 {
 		return lbls
 	}
 
-	// Look up matching target
-	c.cacheMutex.RLock()
-	targetLabels, found := c.targetsCache[sourceValue]
-	c.cacheMutex.RUnlock()
-
-	if !found {
+	targetLabels := mc.matcher.Match(lbls.Get)
+	if targetLabels == nil {
 		return lbls
 	}
 
-	// Copy labels from target to profile labels
-	newLabelsBuilder := labels.NewBuilder(lbls)
-	if len(labelsToCopy) == 0 {
-		// If no specific labels are requested, copy all labels
-		targetLabels.Range(func(lbl labels.Label) {
-			newLabelsBuilder.Set(lbl.Name, lbl.Value)
-		})
+	builder := labels.NewBuilder(lbls)
+	if len(mc.labelsToCopy) == 0 {
+		for k, v := range targetLabels {
+			builder.Set(string(k), string(v))
+		}
 	} else {
-		// Copy only requested labels
-		for _, labelName := range labelsToCopy {
-			if value := targetLabels.Get(labelName); value != "" {
-				newLabelsBuilder.Set(labelName, value)
+		for _, name := range mc.labelsToCopy {
+			if value := targetLabels[model.LabelName(name)]; value != "" {
+				builder.Set(name, string(value))
 			}
 		}
 	}
-
-	return newLabelsBuilder.Labels()
+	return builder.Labels()
 }
 
 func (c *Component) Name() string {
@@ -186,12 +163,8 @@ func (c *Component) Ready() bool {
 func (c *Component) Update(args component.Arguments) error {
 	newArgs := args.(Arguments)
 
-	c.mut.Lock()
-	c.args = newArgs
-	c.mut.Unlock()
-
-	// Update the targets cache with new targets
-	c.refreshCacheFromTargets(newArgs.Targets)
+	c.fanout.UpdateChildren(newArgs.ForwardTo)
+	c.refreshCacheFromTargets(newArgs)
 
 	return nil
 }

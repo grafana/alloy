@@ -2,6 +2,7 @@ package collector
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"testing"
 	"time"
@@ -31,9 +32,13 @@ func expectPermissions(mock sqlmock.Sqlmock, permissions ...string) {
 }
 
 func expectQueryStoreState(mock sqlmock.Sqlmock, dbName, actualState string) {
+	expectQueryStoreStateWithReason(mock, dbName, actualState, nil)
+}
+
+func expectQueryStoreStateWithReason(mock sqlmock.Sqlmock, dbName, actualState string, readonlyReason driver.Value) {
 	mock.ExpectQuery(selectQueryStoreState).WithoutArgs().RowsWillBeClosed().WillReturnRows(
-		sqlmock.NewRows([]string{"", "actual_state_desc", "query_capture_mode_desc", "readonly_reason", "replica_roles_supported"}).
-			AddRow(dbName, actualState, "ALL", nil, false),
+		sqlmock.NewRows([]string{"", "actual_state_desc", "query_capture_mode_desc", "readonly_reason", "replica_roles_supported", "clouddb_internal_queries_supported"}).
+			AddRow(dbName, actualState, "ALL", readonlyReason, false, false),
 	)
 }
 
@@ -63,8 +68,23 @@ func TestHealthCheck(t *testing.T) {
 		return c
 	}
 
-	for _, state := range []string{"READ_WRITE", "READ_CAPTURE_SECONDARY"} {
-		t.Run("all checks pass with Query Store "+state, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		state          string
+		readonlyReason driver.Value
+		// updateability, when set, is the database's Updateability reported
+		// when the replica role is looked up, on an edition other than Azure
+		// SQL Database.
+		updateability string
+		wantEnabled   bool
+	}{
+		{name: "read-write Query Store is enabled", state: "READ_WRITE", wantEnabled: true},
+		{name: "Query Store capturing on a read-only secondary is enabled", state: "READ_CAPTURE_SECONDARY", updateability: "READ_ONLY", wantEnabled: true},
+		{name: "Query Store capturing on a writable database is disabled", state: "READ_CAPTURE_SECONDARY", updateability: "READ_WRITE"},
+		{name: "read-only Query Store on a secondary replica is enabled", state: "READ_ONLY", readonlyReason: int64(queryStoreReadonlyReasonSecondary), wantEnabled: true},
+		{name: "read-only Query Store for another reason is disabled", state: "READ_ONLY", readonlyReason: int64(65536)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
@@ -77,7 +97,10 @@ func TestHealthCheck(t *testing.T) {
 			expectServerPermissions(mock, "VIEW SERVER STATE")
 			expectUseDatabase(mock, "some_db")
 			expectPermissions(mock, "VIEW DEFINITION", "VIEW DATABASE STATE")
-			expectQueryStoreState(mock, "some_db", state)
+			expectQueryStoreStateWithReason(mock, "some_db", tc.state, tc.readonlyReason)
+			if tc.updateability != "" {
+				mockReplicaProperties(mock, 3, tc.updateability)
+			}
 			expectQueryStoreHasRows(mock, true)
 
 			results, err := c.runPerDatabaseChecks(t.Context())
@@ -88,7 +111,7 @@ func TestHealthCheck(t *testing.T) {
 			require.NoError(t, byName["RequiredGrantsPresent"].err)
 			require.True(t, byName["RequiredGrantsPresent"].result)
 			require.NoError(t, byName["QueryStoreEnabled"].err)
-			require.True(t, byName["QueryStoreEnabled"].result)
+			require.Equal(t, tc.wantEnabled, byName["QueryStoreEnabled"].result)
 			require.NoError(t, byName["QueryStoreHasRows"].err)
 			require.True(t, byName["QueryStoreHasRows"].result)
 		})
