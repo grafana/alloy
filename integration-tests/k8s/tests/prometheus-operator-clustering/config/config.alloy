@@ -1,0 +1,50 @@
+// Two PodMonitors and a ServiceMonitor select the same prom-gen pods. The two
+// PodMonitors share one Kubernetes discovery, which is the case
+// filterTargets has to split per job.
+prometheus.operator.podmonitors "default" {
+  forward_to = [prometheus.relabel.scraper.receiver]
+  namespaces = [sys.env("POD_NAMESPACE")]
+  clustering {
+    enabled = true
+  }
+  selector {
+    match_labels = {
+      "alloy-integration-test" = "true",
+    }
+  }
+}
+
+prometheus.operator.servicemonitors "default" {
+  forward_to = [prometheus.relabel.scraper.receiver]
+  namespaces = [sys.env("POD_NAMESPACE")]
+  clustering {
+    enabled = true
+  }
+  selector {
+    match_labels = {
+      "alloy-integration-test" = "true",
+    }
+  }
+}
+
+// Tags every series with the instance that scraped it, so the test can tell
+// which instances scrape a target.
+prometheus.relabel "scraper" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+  rule {
+    action       = "replace"
+    target_label = "alloy_test_name"
+    replacement  = "operator-clustering"
+  }
+  rule {
+    action       = "replace"
+    target_label = "scraper"
+    replacement  = constants.hostname
+  }
+}
+
+prometheus.remote_write "mimir" {
+  endpoint {
+    url = "http://mimir:9009/api/v1/push"
+  }
+}
