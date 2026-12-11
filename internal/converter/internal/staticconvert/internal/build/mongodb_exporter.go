@@ -35,5 +35,10 @@ func toMongodbExporter(config *mongodb_exporter.Config) *mongodb.Arguments {
 		EnableShards:             config.EnableShards,
 		EnableFCV:                config.EnableFCV,
 		EnablePBMMetrics:         config.EnablePBMMetrics,
+		CollStatsNamespaces:      config.CollStatsNamespaces,
+		CollStatsLimit:           config.CollStatsLimit,
+		IndexStatsCollections:    config.IndexStatsCollections,
+		GlobalConnPool:           config.GlobalConnPool,
+		ProfileTimeTS:            config.ProfileTimeTS,
 	}
 }
