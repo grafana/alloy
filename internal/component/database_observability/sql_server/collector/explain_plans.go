@@ -309,18 +309,14 @@ func (c *ExplainPlans) emit(
 		output.Plan = *plan
 	}
 
-	explainPlanOutputJSON, err := json.Marshal(output)
+	logMessage, err := database_observability.BuildExplainPlanLogLine(
+		fmt.Sprintf(`database=%q query_hash=%q`, database, queryHash),
+		output,
+	)
 	if err != nil {
-		c.logger.Error("failed to marshal explain plan output", "err", err)
+		c.logger.Error("failed to build explain plan output", "err", err)
 		return
 	}
-
-	logMessage := fmt.Sprintf(
-		`database=%q query_hash=%q explain_plan_output=%q`,
-		database,
-		queryHash,
-		base64.StdEncoding.EncodeToString(explainPlanOutputJSON),
-	)
 
 	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 		logging.LevelInfo,

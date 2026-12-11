@@ -374,17 +374,13 @@ func (c *ExplainPlans) sendExplainPlansOutput(schemaName string, digest string, 
 		output.Plan = *plan
 	}
 
-	explainPlanOutputJSON, err := json.Marshal(output)
-	if err != nil {
-		return fmt.Errorf("failed to marshal explain plan output: %w", err)
-	}
-
-	logMessage := fmt.Sprintf(
-		`schema=%q digest=%q explain_plan_output=%q`,
-		schemaName,
-		digest,
-		base64.StdEncoding.EncodeToString(explainPlanOutputJSON),
+	logMessage, err := database_observability.BuildExplainPlanLogLine(
+		fmt.Sprintf(`schema=%q digest=%q`, schemaName, digest),
+		output,
 	)
+	if err != nil {
+		return err
+	}
 
 	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 		logging.LevelInfo,
