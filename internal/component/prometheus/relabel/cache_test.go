@@ -54,12 +54,20 @@ func TestLRURelabelCache_BasicOps(t *testing.T) {
 	require.False(t, ok)
 }
 
+// scanN runs n scans, which is how the cache measures time: every scan
+// starts a new generation, and ttlScanGenerations scans make up one TTL.
+func scanN(c *ttlRelabelCache, n int) {
+	for i := 0; i < n; i++ {
+		c.scan()
+	}
+}
+
 // TestTTLRelabelCache_GetReturnsCachedValuePastExpiry confirms that
-// scan is the sole arbiter of eviction: a Get on an entry whose
-// nominal expiry has passed but which scan hasn't pruned still returns
-// a hit (and slides the entry forward). The cached value is always
-// correct since relabel rules can't change without rebuilding the
-// cache, so there's no reason to force a re-relabel on the caller.
+// scan is the sole arbiter of eviction: a Get on an entry whose TTL
+// has passed but which scan hasn't pruned still returns a hit. The
+// cached value is always correct since relabel rules can't change
+// without rebuilding the cache, so there's no reason to force a
+// re-relabel on the caller.
 func TestTTLRelabelCache_GetReturnsCachedValuePastExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newTTLRelabelCache(time.Minute, newTestEvictionsCounter())
@@ -77,78 +85,122 @@ func TestTTLRelabelCache_GetReturnsCachedValuePastExpiry(t *testing.T) {
 	})
 }
 
+// TestTTLRelabelCache_ScanEvicts pins the eviction boundary: an unused
+// entry survives ttlScanGenerations scans (one full TTL) and is pruned
+// by the next one.
 func TestTTLRelabelCache_ScanEvicts(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		evictions := newTestEvictionsCounter()
-		c := newTTLRelabelCache(time.Minute, evictions)
-		defer c.close()
+	evictions := newTestEvictionsCounter()
+	c := newTTLRelabelCache(time.Minute, evictions)
+	defer c.close()
 
-		c.add(1, labels.FromStrings("a", "b"))
-		c.add(2, labels.FromStrings("c", "d"))
-		require.Equal(t, 2, c.len())
+	c.add(1, labels.FromStrings("a", "b"))
+	c.add(2, labels.FromStrings("c", "d"))
+	require.Equal(t, 2, c.len())
 
-		time.Sleep(2 * time.Minute)
-		c.scan(time.Now())
+	scanN(c, ttlScanGenerations)
+	require.Equal(t, 2, c.len(), "entries must not be evicted before a full TTL has passed")
+	require.Equal(t, float64(0), counterVal(t, evictions))
 
-		require.Equal(t, 0, c.len())
-		require.Equal(t, float64(2), counterVal(t, evictions))
-	})
+	c.scan()
+	require.Equal(t, 0, c.len())
+	require.Equal(t, float64(2), counterVal(t, evictions))
 }
 
 func TestTTLRelabelCache_ScanLeavesFreshEntries(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		evictions := newTestEvictionsCounter()
-		c := newTTLRelabelCache(time.Minute, evictions)
-		defer c.close()
+	evictions := newTestEvictionsCounter()
+	c := newTTLRelabelCache(time.Minute, evictions)
+	defer c.close()
 
-		c.add(1, labels.FromStrings("old", ""))
-		time.Sleep(90 * time.Second)
-		c.add(2, labels.FromStrings("fresh", ""))
-		c.scan(time.Now())
+	c.add(1, labels.FromStrings("old", ""))
+	scanN(c, ttlScanGenerations)
+	c.add(2, labels.FromStrings("fresh", ""))
+	c.scan()
 
-		require.Equal(t, 1, c.len())
-		_, ok := c.get(2)
-		require.True(t, ok)
-		require.Equal(t, float64(1), counterVal(t, evictions))
-	})
+	require.Equal(t, 1, c.len())
+	_, ok := c.get(2)
+	require.True(t, ok)
+	require.Equal(t, float64(1), counterVal(t, evictions))
 }
 
 func TestTTLRelabelCache_StaleRemove(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := newTTLRelabelCache(time.Hour, newTestEvictionsCounter())
-		defer c.close()
+	c := newTTLRelabelCache(time.Hour, newTestEvictionsCounter())
+	defer c.close()
 
-		c.add(1, labels.FromStrings("a", "b"))
-		c.remove(1)
+	c.add(1, labels.FromStrings("a", "b"))
+	c.remove(1)
 
-		_, ok := c.get(1)
-		require.False(t, ok, "Remove must drop the entry immediately, even with a long TTL")
-		require.Equal(t, 0, c.len())
-	})
+	_, ok := c.get(1)
+	require.False(t, ok, "Remove must drop the entry immediately, even with a long TTL")
+	require.Equal(t, 0, c.len())
 }
 
 // TestTTLRelabelCache_GetSlidesExpiry asserts that a successful Get
-// pushes the entry's expiry forward by a full TTL, so series that
-// stay active stay cached without ever paying for re-relabeling.
+// restarts the entry's TTL, so series that stay active stay cached
+// without ever paying for re-relabeling.
 func TestTTLRelabelCache_GetSlidesExpiry(t *testing.T) {
+	evictions := newTestEvictionsCounter()
+	c := newTTLRelabelCache(time.Minute, evictions)
+	defer c.close()
+
+	c.add(1, labels.FromStrings("a", "b"))
+
+	// Most of the way through the TTL: still a hit, and the Get marks
+	// the entry as used in the current generation.
+	scanN(c, ttlScanGenerations-1)
+	_, ok := c.get(1)
+	require.True(t, ok)
+
+	// More than a full TTL since the add. Without the Get the first of
+	// these scans would have evicted the entry.
+	scanN(c, ttlScanGenerations)
+	require.Equal(t, 1, c.len(), "Get must restart the TTL")
+	require.Equal(t, float64(0), counterVal(t, evictions))
+
+	// One more scan without a Get and the entry is gone.
+	c.scan()
+	require.Equal(t, 0, c.len())
+}
+
+// TestTTLRelabelCache_EvictsBetweenTTLAndNextScan runs the real scan
+// ticker on a fake clock and checks the time bound the generations give:
+// an unused entry is never evicted before cache_ttl and is always gone
+// one scan interval (ttl/4) after it.
+func TestTTLRelabelCache_EvictsBetweenTTLAndNextScan(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newTTLRelabelCache(time.Minute, newTestEvictionsCounter())
+		evictions := newTestEvictionsCounter()
+		c := newTTLRelabelCache(time.Minute, evictions)
+		c.start()
 		defer c.close()
 
+		// Scans run at 15s, 30s, 45s, ... Entry 1 is added just before a
+		// scan, the least favourable moment: its first generation lasts
+		// one second instead of 15.
+		time.Sleep(14 * time.Second)
 		c.add(1, labels.FromStrings("a", "b"))
 
-		// Halfway through the TTL: still a hit, and the Get slides
-		// expiry from t=60s out to t=90s.
-		time.Sleep(30 * time.Second)
-		_, ok := c.get(1)
-		require.True(t, ok)
+		// t=74s, a full TTL after the add: still cached.
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Equal(t, 1, c.len(), "entry must not be evicted before cache_ttl")
 
-		// Now at t=80s — past the original t=60s expiry. Without
-		// sliding, this would be a miss. With sliding, the entry's
-		// expiry is t=90s, so it's still valid.
-		time.Sleep(50 * time.Second)
-		_, ok = c.get(1)
-		require.True(t, ok, "Get must slide the TTL window forward")
+		// The scan at t=75s is the fifth since the add and evicts it.
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 0, c.len())
+		require.Equal(t, float64(1), counterVal(t, evictions))
+
+		// Entry 2 is added at t=76s, just after a scan, the most
+		// favourable moment. It is still cached at t=149s and the scan at
+		// t=150s, 74 seconds after the add, evicts it.
+		c.add(2, labels.FromStrings("c", "d"))
+		time.Sleep(73 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 1, c.len())
+
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 0, c.len(), "entry must be gone within cache_ttl plus one scan interval")
+		require.Equal(t, float64(2), counterVal(t, evictions))
 	})
 }
 
@@ -186,33 +238,29 @@ func TestShouldShrink(t *testing.T) {
 // observe peak resetting to len(entries), which is the policy's
 // internal trigger.
 func TestTTLRelabelCache_ScanRebuildsAfterDrain(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := newTTLRelabelCache(time.Minute, newTestEvictionsCounter())
-		defer c.close()
+	c := newTTLRelabelCache(time.Minute, newTestEvictionsCounter())
+	defer c.close()
 
-		// Fill past the 1M-tier boundary, then let everything expire
-		// except a small live set. Peak should reset to the post-shrink
-		// size.
-		const peak = 1_000_000
-		for i := uint64(0); i < peak; i++ {
-			c.add(i, labels.FromStrings("k", "v"))
-		}
-		require.Equal(t, peak, c.peak)
+	// Fill past the 1M-tier boundary, then let everything expire
+	// except a small live set. Peak should reset to the post-shrink
+	// size.
+	const peak = 1_000_000
+	for i := uint64(0); i < peak; i++ {
+		c.add(i, labels.FromStrings("k", "v"))
+	}
+	require.Equal(t, peak, c.peak)
 
-		// Keep a few entries fresh; let the rest expire.
-		const keep = 100
-		time.Sleep(30 * time.Second)
-		for i := uint64(0); i < keep; i++ {
-			_, ok := c.get(i)
-			require.True(t, ok)
-		}
-		time.Sleep(45 * time.Second) // total 75s — past TTL for the rest
+	// Keep a few entries fresh; let the rest expire.
+	const keep = 100
+	scanN(c, 2)
+	for i := uint64(0); i < keep; i++ {
+		_, ok := c.get(i)
+		require.True(t, ok)
+	}
+	scanN(c, 3) // 5 scans in total: past the TTL for the rest
 
-		c.scan(time.Now())
-
-		require.Equal(t, keep, c.len())
-		require.Equal(t, keep, c.peak, "peak resets to live size after rebuild")
-	})
+	require.Equal(t, keep, c.len())
+	require.Equal(t, keep, c.peak, "peak resets to live size after rebuild")
 }
 
 // TestTTLRelabelCache_ScanRebuildsAfterRemoveDrain verifies the
@@ -221,76 +269,84 @@ func TestTTLRelabelCache_ScanRebuildsAfterDrain(t *testing.T) {
 // condition specifically for this case, since with no expirations to
 // prune scan would otherwise early-return before reaching the rebuild.
 func TestTTLRelabelCache_ScanRebuildsAfterRemoveDrain(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := newTTLRelabelCache(time.Hour, newTestEvictionsCounter())
-		defer c.close()
+	c := newTTLRelabelCache(time.Hour, newTestEvictionsCounter())
+	defer c.close()
 
-		const peak = 1_000_000
-		for i := uint64(0); i < peak; i++ {
-			c.add(i, labels.FromStrings("k", "v"))
-		}
-		require.Equal(t, peak, c.peak)
+	const peak = 1_000_000
+	for i := uint64(0); i < peak; i++ {
+		c.add(i, labels.FromStrings("k", "v"))
+	}
+	require.Equal(t, peak, c.peak)
 
-		// Drain via Remove — no expirations. With a 1h TTL nothing
-		// would expire on its own; only the shrink-condition peek
-		// drives the rebuild here.
-		const keep = 100
-		for i := uint64(keep); i < peak; i++ {
-			c.remove(i)
-		}
-		require.Equal(t, keep, c.len())
-		require.Equal(t, peak, c.peak, "peak preserved until scan rebuilds")
+	// Drain via Remove — no expirations. A single scan is far short
+	// of the TTL, so only the shrink-condition peek drives the rebuild
+	// here.
+	const keep = 100
+	for i := uint64(keep); i < peak; i++ {
+		c.remove(i)
+	}
+	require.Equal(t, keep, c.len())
+	require.Equal(t, peak, c.peak, "peak preserved until scan rebuilds")
 
-		c.scan(time.Now())
+	c.scan()
 
-		require.Equal(t, keep, c.len())
-		require.Equal(t, keep, c.peak, "peak resets after rebuild even without expirations")
-	})
+	require.Equal(t, keep, c.len())
+	require.Equal(t, keep, c.peak, "peak resets after rebuild even without expirations")
 }
 
 // TestTTLRelabelCache_ScanSkipsShrinkBelowTier confirms small caches
 // don't pay the rebuild cost — peak stays at its original high-water
 // mark even after a deep drain.
 func TestTTLRelabelCache_ScanSkipsShrinkBelowTier(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := newTTLRelabelCache(time.Minute, newTestEvictionsCounter())
-		defer c.close()
+	c := newTTLRelabelCache(time.Minute, newTestEvictionsCounter())
+	defer c.close()
 
-		const peak = 10_000 // below the 1M tier
-		for i := uint64(0); i < peak; i++ {
-			c.add(i, labels.FromStrings("k", "v"))
-		}
-		require.Equal(t, peak, c.peak)
+	const peak = 10_000 // below the 1M tier
+	for i := uint64(0); i < peak; i++ {
+		c.add(i, labels.FromStrings("k", "v"))
+	}
+	require.Equal(t, peak, c.peak)
 
-		time.Sleep(2 * time.Minute) // expire all
-		c.scan(time.Now())
+	scanN(c, ttlScanGenerations+1) // expire all
 
-		require.Equal(t, 0, c.len())
-		require.Equal(t, peak, c.peak, "peak preserved — below shrink tier")
-	})
+	require.Equal(t, 0, c.len())
+	require.Equal(t, peak, c.peak, "peak preserved — below shrink tier")
 }
 
 // TestTTLRelabelCache_ScanLeavesActiveEntries confirms the scanner
-// does not evict an entry whose Get keeps refreshing it, even when
-// scans fire after each TTL window's nominal expiry.
+// does not evict an entry whose Get keeps refreshing it, however many
+// TTLs go by.
 func TestTTLRelabelCache_ScanLeavesActiveEntries(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		evictions := newTestEvictionsCounter()
-		c := newTTLRelabelCache(time.Minute, evictions)
-		defer c.close()
+	evictions := newTestEvictionsCounter()
+	c := newTTLRelabelCache(time.Minute, evictions)
+	defer c.close()
 
-		c.add(1, labels.FromStrings("a", "b"))
+	c.add(1, labels.FromStrings("a", "b"))
 
-		// Three full TTL cycles: each cycle, Get keeps the entry hot,
-		// then scan runs after the original-expiry would have hit.
-		for cycle := 0; cycle < 3; cycle++ {
-			time.Sleep(45 * time.Second)
-			_, ok := c.get(1)
-			require.True(t, ok)
-			c.scan(time.Now())
+	// Three full TTLs: each cycle, Get keeps the entry hot just before
+	// the scan that would otherwise evict it.
+	for cycle := 0; cycle < 3; cycle++ {
+		scanN(c, ttlScanGenerations)
+		_, ok := c.get(1)
+		require.True(t, ok)
+	}
+	c.scan()
+
+	require.Equal(t, 1, c.len())
+	require.Equal(t, float64(0), counterVal(t, evictions))
+}
+
+func BenchmarkTTLRelabelCache_Get(b *testing.B) {
+	c := newTTLRelabelCache(time.Minute, newTestEvictionsCounter())
+	c.start()
+	defer c.close()
+	c.add(1, labels.FromStrings("a", "b"))
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok := c.get(1); !ok {
+			b.Fatal("expected a hit")
 		}
-
-		require.Equal(t, 1, c.len())
-		require.Equal(t, float64(0), counterVal(t, evictions))
-	})
+	}
 }

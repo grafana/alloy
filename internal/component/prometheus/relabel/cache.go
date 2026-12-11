@@ -63,16 +63,33 @@ func (c *lruRelabelCache) len() int { return c.c.Len() }
 func (c *lruRelabelCache) close()   {}
 
 // ttlEntry's lbls is immutable after insertion (same input hash always
-// yields the same relabel output within a cache lifetime); expires is
-// atomic so Get can slide the TTL window without taking the write lock.
+// yields the same relabel output within a cache lifetime); gen is
+// atomic so Get can mark the entry as used without taking the write
+// lock.
 type ttlEntry struct {
-	lbls    labels.Labels
-	expires atomic.Int64 // Unix seconds
+	lbls labels.Labels
+	// gen is the cache generation in which the entry was last added or
+	// read.
+	gen atomic.Uint64
 }
 
+// ttlScanGenerations is the number of scans that make up one TTL. scan
+// evicts an entry once it is more than this many generations behind.
+const ttlScanGenerations = 4
+
 // ttlRelabelCache is a TTL-bounded cache with no hard size limit. Each
-// Get slides the entry's expiry forward, so active series stay cached
-// while inactive entries are reaped after cache_ttl.
+// Get marks the entry as used, so active series stay cached while
+// inactive entries are reaped after cache_ttl.
+//
+// The cache does not read the clock to track age. It keeps a generation
+// counter that scan bumps once per scanInterval (ttl/4); Get and Add
+// stamp the entry with the current generation, and scan evicts entries
+// that are more than ttlScanGenerations behind. An unused entry is
+// therefore evicted between ttl and ttl+scanInterval after its last
+// use, never earlier. Reading the clock on every hit was the largest
+// single cost of the component on hosts whose clocksource is not TSC
+// (Xen pvclock, HPET, acpi_pm), where a read costs hundreds of
+// nanoseconds.
 //
 // Go maps don't release bucket memory on delete, so a transient
 // cardinality spike would otherwise pin the map at its peak footprint
@@ -85,8 +102,10 @@ type ttlRelabelCache struct {
 	// scan compares len(entries) against it to decide when to shrink.
 	peak int
 
-	ttl          time.Duration
 	scanInterval time.Duration
+
+	// gen is the current generation. scan increments it.
+	gen atomic.Uint64
 
 	evictions prometheus_client.Counter
 
@@ -113,13 +132,12 @@ func shouldShrink(peak, live int) bool {
 
 // scanIntervalFor caps post-expiry lag at ~25% of the TTL.
 func scanIntervalFor(ttl time.Duration) time.Duration {
-	return ttl / 4
+	return ttl / ttlScanGenerations
 }
 
 func newTTLRelabelCache(ttl time.Duration, evictions prometheus_client.Counter) *ttlRelabelCache {
 	return &ttlRelabelCache{
 		entries:      make(map[uint64]*ttlEntry),
-		ttl:          ttl,
 		scanInterval: scanIntervalFor(ttl),
 		evictions:    evictions,
 		closeCh:      make(chan struct{}),
@@ -133,22 +151,23 @@ func (c *ttlRelabelCache) get(hash uint64) (labels.Labels, bool) {
 	if !ok {
 		return labels.EmptyLabels(), false
 	}
-	// Slide the TTL window forward without upgrading to the write lock.
-	entry.expires.Store(time.Now().Add(c.ttl).Unix())
+	// Mark the entry as used without upgrading to the write lock and
+	// without reading the clock: this runs once per sample on a hit.
+	entry.gen.Store(c.gen.Load())
 	return entry.lbls, true
 }
 
 func (c *ttlRelabelCache) add(hash uint64, lbls labels.Labels) {
-	expires := time.Now().Add(c.ttl).Unix()
+	gen := c.gen.Load()
 	c.mu.Lock()
 	if existing, ok := c.entries[hash]; ok {
-		// Concurrent miss: keep lbls immutable and just refresh expiry.
-		existing.expires.Store(expires)
+		// Concurrent miss: keep lbls immutable and just mark it as used.
+		existing.gen.Store(gen)
 		c.mu.Unlock()
 		return
 	}
 	e := &ttlEntry{lbls: lbls}
-	e.expires.Store(expires)
+	e.gen.Store(gen)
 	c.entries[hash] = e
 	if n := len(c.entries); n > c.peak {
 		c.peak = n
@@ -180,8 +199,8 @@ func (c *ttlRelabelCache) start() {
 				select {
 				case <-c.closeCh:
 					return
-				case now := <-t.C:
-					c.scan(now)
+				case <-t.C:
+					c.scan()
 				}
 			}
 		}()
@@ -195,34 +214,39 @@ func (c *ttlRelabelCache) close() {
 	c.scanWG.Wait()
 }
 
-// scan prunes expired entries and rebuilds the map when it has drained
-// far enough below its peak to make the reclaim worthwhile.
-func (c *ttlRelabelCache) scan(now time.Time) {
-	nowSec := now.Unix()
+// scan starts a new generation, prunes entries that have not been used
+// for more than ttlScanGenerations generations, and rebuilds the map
+// when it has drained far enough below its peak to make the reclaim
+// worthwhile.
+func (c *ttlRelabelCache) scan() {
+	gen := c.gen.Add(1)
+	expired := func(e *ttlEntry) bool {
+		return gen-e.gen.Load() > ttlScanGenerations
+	}
 	// Phase 1: collect expired keys under RLock. Also peek at the
 	// shrink condition so a drain-only cycle (entries removed via stale
 	// markers, nothing expired) still triggers the write lock.
 	c.mu.RLock()
-	var expired []uint64
+	var stale []uint64
 	for h, e := range c.entries {
-		if nowSec > e.expires.Load() {
-			expired = append(expired, h)
+		if expired(e) {
+			stale = append(stale, h)
 		}
 	}
-	maybeShrink := shouldShrink(c.peak, len(c.entries)-len(expired))
+	maybeShrink := shouldShrink(c.peak, len(c.entries)-len(stale))
 	c.mu.RUnlock()
 
-	if len(expired) == 0 && !maybeShrink {
+	if len(stale) == 0 && !maybeShrink {
 		return
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Phase 2: prune. Re-check expiry per key in case a concurrent Get
-	// slid the entry forward (or Add refreshed it) between the phases.
-	for _, h := range expired {
-		if e, ok := c.entries[h]; ok && nowSec > e.expires.Load() {
+	// Phase 2: prune. Re-check per key in case a concurrent Get or Add
+	// marked the entry as used between the phases.
+	for _, h := range stale {
+		if e, ok := c.entries[h]; ok && expired(e) {
 			delete(c.entries, h)
 			c.evictions.Inc()
 		}
