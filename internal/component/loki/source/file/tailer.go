@@ -78,7 +78,7 @@ func (t *tailer) Run(ctx, stop context.Context) {
 		return
 	}
 
-	pos, err := t.initRun()
+	err := t.initRun()
 	if err != nil {
 		// We are retrying tailers until the target has disappeared.
 		// We are mostly interested in this log if this happens directly when
@@ -91,50 +91,13 @@ func (t *tailer) Run(ctx, stop context.Context) {
 
 	// We call report so that retries won't log.
 	t.report.Do(func() {})
-	t.tail(ctx, stop, pos)
+	t.tail(ctx, stop)
 }
 
-func (t *tailer) initRun() (int64, error) {
-	fi, err := os.Stat(t.key.Path)
+func (t *tailer) initRun() error {
+	pos, startFromEnd, err := t.startPosition()
 	if err != nil {
-		return 0, fmt.Errorf("failed to tail file: %w", err)
-	}
-
-	startFromEnd := t.tailFromEnd
-
-	pos, err := t.positions.Get(t.key.Path, t.key.Labels)
-	if err != nil {
-		switch t.onPositionsFileError {
-		case OnPositionsFileErrorSkip:
-			return 0, fmt.Errorf("failed to get file position: %w", err)
-		case OnPositionsFileErrorRestartEnd:
-			startFromEnd = true
-			t.logger.Info("reset position to end of file after position error")
-		default:
-			t.logger.Debug("unrecognized `on_positions_file_error` option, defaulting to `restart_from_beginning`", "option", t.onPositionsFileError)
-			fallthrough
-		case OnPositionsFileErrorRestartBeginning:
-			pos = 0
-			t.logger.Info("reset position to start of file after positions error")
-		}
-	}
-
-	// If we translated legacy positions we should try to get position offset without labels
-	// when no other position was matched.
-	if pos == 0 && t.legacyPositionUsed {
-		pos, err = t.positions.Get(t.key.Path, "{}")
-		if err != nil {
-			return 0, fmt.Errorf("failed to get file position with empty labels: %w", err)
-		}
-	}
-
-	// NOTE: The code assumes that if a position is available and that the file is smaller than the position, then
-	// the tail should start from the position. This may not be always desired in situation where the file was rotated
-	// with a file that has the same name but different content and a bigger size that the previous one. This problem would
-	// mostly show up on Windows because on Unix systems, the readlines function is not exited on file rotation.
-	// If this ever becomes a problem, we may want to consider saving and comparing file creation timestamps.
-	if fi.Size() < pos {
-		t.positions.Remove(t.key.Path, t.key.Labels)
+		return err
 	}
 
 	file, err := tail.NewFile(t.logger, &tail.Config{
@@ -145,21 +108,55 @@ func (t *tailer) initRun() (int64, error) {
 		Compression:   t.decompression.GetFormat(),
 		WatcherConfig: t.watcherConfig,
 	})
-
 	if err != nil {
-		return pos, fmt.Errorf("failed to tail the file: %w", err)
+		return fmt.Errorf("failed to tail the file: %w", err)
 	}
 
 	t.file = file
+	return nil
+}
 
-	return pos, nil
+// startPosition returns the stored offset to start reading at and whether to start
+// at the end of the file when there is none.
+func (t *tailer) startPosition() (int64, bool, error) {
+	found := t.positions.Has(t.key.Path, t.key.Labels)
+
+	// If we translated legacy positions we should try to get position offset without labels
+	// when no other position was matched.
+	if !found && t.legacyPositionUsed && t.positions.Has(t.key.Path, "{}") {
+		pos, err := t.positions.Get(t.key.Path, "{}")
+		if err != nil {
+			return 0, false, fmt.Errorf("failed to get file position with empty labels: %w", err)
+		}
+		return pos, false, nil
+	}
+
+	if !found {
+		return 0, t.tailFromEnd, nil
+	}
+
+	pos, err := t.positions.Get(t.key.Path, t.key.Labels)
+	if err != nil {
+		switch t.onPositionsFileError {
+		case OnPositionsFileErrorSkip:
+			return 0, false, fmt.Errorf("failed to get file position: %w", err)
+		case OnPositionsFileErrorRestartEnd:
+			t.logger.Info("reset position to end of file after position error")
+			return 0, true, nil
+		default:
+			t.logger.Info("reset position to start of file after positions error")
+			return 0, false, nil
+		}
+	}
+
+	return pos, false, nil
 }
 
 // tail forwards lines from the file to the batcher. It returns when ctx or stop
 // is canceled, or when a file that is read once reaches the end.
 // If ctx is canceled it delivers what is left in the file first, if stop is
 // canceled it returns without reading more.
-func (t *tailer) tail(ctx, stop context.Context, pos int64) {
+func (t *tailer) tail(ctx, stop context.Context) {
 	t.running.Store(true)
 	t.metrics.filesActive.Add(1.)
 	t.logger.Info("start tailing file")
@@ -171,14 +168,9 @@ func (t *tailer) tail(ctx, stop context.Context, pos int64) {
 
 	// metricsInterval is how often the file metrics are updated while the tailer is delivering entries.
 	const metricsInterval = 10 * time.Second
-	var lastUpdatedMetrics = time.Time{}
-
 	var (
-		// readOffset is the offset after the last line added to the batcher,
-		// deliveredOffset after the last flushed one. Only deliveredOffset is
-		// stored in positions.
-		readOffset      = pos
-		deliveredOffset = pos
+		lastUpdatedMetrics = time.Time{}
+		deliveredOffset    = t.file.Offset()
 	)
 
 	defer func() { t.finish(stop, deliveredOffset) }()
@@ -200,7 +192,7 @@ func (t *tailer) tail(ctx, stop context.Context, pos int64) {
 		switch {
 		case errors.Is(err, io.EOF):
 			// Nothing more to read right now so we flush what we have.
-			deliveredOffset = t.flush(stop, readOffset, deliveredOffset)
+			deliveredOffset = t.flush(stop, t.file.Offset(), deliveredOffset)
 			t.updateMetrics(t.file, deliveredOffset)
 			if t.readOnce() || draining() {
 				return
@@ -217,7 +209,7 @@ func (t *tailer) tail(ctx, stop context.Context, pos int64) {
 			continue
 		case err != nil:
 			// Lines read before the error are not guaranteed to be read again, so deliver them.
-			deliveredOffset = t.flush(stop, readOffset, deliveredOffset)
+			deliveredOffset = t.flush(stop, t.file.Offset(), deliveredOffset)
 
 			// While draining, a deleted file may already be closed, so the read fails. That is expected.
 			expected := draining() && util.IsEphemeralOrFileClosed(err)
@@ -227,14 +219,13 @@ func (t *tailer) tail(ctx, stop context.Context, pos int64) {
 			return
 		}
 
-		readOffset = line.Offset
 		t.metrics.readLines.WithLabelValues(t.key.Path).Inc()
 		full := t.batcher.Add(push.Entry{
 			Timestamp: line.Time,
 			Line:      line.Text,
 		})
 		if full {
-			deliveredOffset = t.flush(stop, readOffset, deliveredOffset)
+			deliveredOffset = t.flush(stop, t.file.Offset(), deliveredOffset)
 			// The metrics need a stat call, so outside of EOF they are only updated once per interval.
 			// FIXME(kalleep): We can remove the inteval check once we have fully migrated to V2.
 			if time.Since(lastUpdatedMetrics) >= metricsInterval {
