@@ -15,72 +15,26 @@ import (
 
 const QueryMetricsCollector = "query_metrics"
 
-// selectQueryMetrics ranks the top-N queries by duration within the recent lookback
-// window, then sums their full retained Query Store history so the emitted
-// counters stay monotonic across interval rollover.
-//
-// Note: the final SELECT sums the full retained history per ranked hash
-// (no lookback filter on the aggregation), while the lookback window only
-// constrains the top-N ranking/eligibility in the eligible/ranked CTEs.
-// In internal state, on a Query Store bucket rollover (when interval ends),
-// the cumulative totals keep growing → deltas stay non-negative → the
-// Prometheus counters remain monotonic. The only time totals decrease
-// is when Query Store is cleared, or when retention/cleanup drops an old
-// interval: in that case the state re-baselines rather than emitting a spike.
-const selectQueryMetrics = `
-WITH eligible AS (
-	SELECT DISTINCT q.query_hash
-	FROM sys.query_store_query q
-	WHERE q.is_internal_query = 0
-		AND q.query_hash IS NOT NULL
-		AND q.last_execution_time >= DATEADD(SECOND, -CONVERT(int, @lookback_window), SYSUTCDATETIME())
-),
-ranked AS (
-	SELECT TOP (@limit) q.query_hash
-	FROM sys.query_store_query q
-	JOIN eligible e ON e.query_hash = q.query_hash
-	JOIN sys.query_store_plan p ON p.query_id = q.query_id
-	JOIN sys.query_store_runtime_stats rs ON rs.plan_id = p.plan_id
-	JOIN sys.query_store_runtime_stats_interval i
-		ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
-	WHERE q.is_internal_query = 0
-		AND i.end_time >= DATEADD(SECOND, -CONVERT(int, @lookback_window), SYSUTCDATETIME())
-	GROUP BY q.query_hash
-	ORDER BY SUM(CONVERT(float, rs.avg_duration) * CONVERT(float, rs.count_executions)) DESC,
-		q.query_hash ASC
-)
-SELECT
-	q.query_hash,
-	SUM(CONVERT(bigint, rs.count_executions)) AS executions,
-	SUM(CASE
-		WHEN rs.execution_type IN (3, 4)
-		THEN CONVERT(bigint, rs.count_executions)
-		ELSE 0 END) AS errors,
-	SUM(CONVERT(float, rs.avg_duration) * CONVERT(float, rs.count_executions)) AS total_duration_us
-FROM sys.query_store_query q
-JOIN ranked r ON r.query_hash = q.query_hash
-JOIN sys.query_store_plan p ON p.query_id = q.query_id
-JOIN sys.query_store_runtime_stats rs ON rs.plan_id = p.plan_id
-WHERE q.is_internal_query = 0
-GROUP BY q.query_hash
-ORDER BY q.query_hash ASC`
-
 type QueryMetricsArguments struct {
-	DB              *sql.DB
-	Registry        *prometheus.Registry
-	CollectInterval time.Duration
-	Limit           int
-	Lookback        time.Duration
-	Logger          *slog.Logger
+	DB                 *sql.DB
+	Registry           *prometheus.Registry
+	CollectInterval    time.Duration
+	QueryTimeout       time.Duration
+	Limit              int
+	Lookback           time.Duration
+	ExcludeCurrentUser bool
+	Logger             *slog.Logger
 }
 
 type QueryMetrics struct {
-	dbConnection    *sql.DB
-	registry        *prometheus.Registry
-	collectInterval time.Duration
-	limit           int
-	lookback        time.Duration
-	logger          *slog.Logger
+	dbConnection       *sql.DB
+	registry           *prometheus.Registry
+	queryTimeout       time.Duration
+	collectInterval    time.Duration
+	limit              int
+	lookback           time.Duration
+	excludeCurrentUser bool
+	logger             *slog.Logger
 
 	executionsMetric *prometheus.CounterVec
 	errorsMetric     *prometheus.CounterVec
@@ -88,6 +42,12 @@ type QueryMetrics struct {
 	metrics          []prometheus.Collector
 	registered       bool
 	state            *queryMetricsState
+
+	// lastOrigin is where the previous successful preflight read totals from;
+	// hasOrigin is false until the first one. Only the collect goroutine and
+	// Stop, after that goroutine has exited, access them.
+	lastOrigin queryMetricsOrigin
+	hasOrigin  bool
 
 	running *atomic.Bool
 	ctx     context.Context
@@ -119,18 +79,20 @@ func NewQueryMetrics(args QueryMetricsArguments) (*QueryMetrics, error) {
 	}
 
 	return &QueryMetrics{
-		dbConnection:     args.DB,
-		registry:         args.Registry,
-		collectInterval:  args.CollectInterval,
-		limit:            args.Limit,
-		lookback:         args.Lookback,
-		logger:           args.Logger.With("collector", QueryMetricsCollector),
-		executionsMetric: executionsMetric,
-		errorsMetric:     errorsMetric,
-		durationMetric:   durationMetric,
-		metrics:          []prometheus.Collector{executionsMetric, errorsMetric, durationMetric},
-		state:            newQueryMetricsState(executionsMetric, errorsMetric, durationMetric, ttl),
-		running:          atomic.NewBool(false),
+		dbConnection:       args.DB,
+		registry:           args.Registry,
+		collectInterval:    args.CollectInterval,
+		queryTimeout:       queryTimeoutOrDefault(args.QueryTimeout),
+		limit:              args.Limit,
+		lookback:           args.Lookback,
+		excludeCurrentUser: args.ExcludeCurrentUser,
+		logger:             args.Logger.With("collector", QueryMetricsCollector),
+		executionsMetric:   executionsMetric,
+		errorsMetric:       errorsMetric,
+		durationMetric:     durationMetric,
+		metrics:            []prometheus.Collector{executionsMetric, errorsMetric, durationMetric},
+		state:              newQueryMetricsState(executionsMetric, errorsMetric, durationMetric, ttl),
+		running:            atomic.NewBool(false),
 	}, nil
 }
 
@@ -171,7 +133,7 @@ func (c *QueryMetrics) Start(ctx context.Context) error {
 		defer ticker.Stop()
 
 		for {
-			if err := c.collectWithTimeout(c.ctx); err != nil {
+			if err := c.collect(c.ctx); err != nil {
 				c.logger.Error("collector error", "err", err)
 			}
 
@@ -203,23 +165,20 @@ func (c *QueryMetrics) Stop() {
 		c.registered = false
 	}
 	c.state.reset()
-}
-
-func (c *QueryMetrics) collectWithTimeout(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return c.collect(ctx)
+	c.hasOrigin = false
 }
 
 func (c *QueryMetrics) collect(ctx context.Context) error {
-	database, ok := checkQueryStoreState(ctx, c.dbConnection, c.logger)
+	target, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
 	if !ok {
 		// Query Store is unavailable on the connected database, skip this cycle.
 		// Existing counters and baselines are preserved if this is a transient error.
 		return nil
 	}
+	c.logSourceChange(queryMetricsOriginOf(target))
 
-	sources, err := c.fetchQueryStoreMetrics(ctx, database)
+	query, args := c.queryMetricsStatement(target)
+	sources, err := c.fetchQueryStoreMetrics(ctx, target, query, args)
 	if err != nil {
 		return err
 	}
@@ -228,41 +187,95 @@ func (c *QueryMetrics) collect(ctx context.Context) error {
 	return nil
 }
 
-func (c *QueryMetrics) fetchQueryStoreMetrics(ctx context.Context, database string) ([]queryMetricSource, error) {
-	rows, err := c.dbConnection.QueryContext(
-		ctx, selectQueryMetrics,
+// queryMetricsStatement returns the statement and arguments that read the
+// executions recorded by the connected server's replica role. On a primary
+// whose Query Store doesn't record replica roles, every row is read. Where
+// Query Store marks the queries Azure SQL runs for its own services, they're
+// skipped. On a read-only replica whose Query Store doesn't record its
+// executions, the plan cache is read instead.
+func (c *QueryMetrics) queryMetricsStatement(target queryStoreTarget) (string, []any) {
+	args := []any{
 		sql.Named("limit", c.limit),
 		sql.Named("lookback_window", int(c.lookback/time.Second)),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query Query Store metrics: %w", err)
+		sql.Named("exclude_current_user", c.excludeCurrentUser),
+		sql.Named("collector_marker", QueryMarker),
 	}
-	defer rows.Close()
 
+	if target.mode == queryStoreModePlanCache {
+		return selectPlanCacheQueryMetrics, args
+	}
+
+	// A secondary only reports READ_CAPTURE_SECONDARY when Query Store records
+	// replica roles, so the unfiltered statement is only needed on a primary.
+	if target.mode == queryStoreModePrimary && !target.replicaRolesSupported {
+		if target.cloudDBInternalQueriesColumnSupported {
+			return selectQueryMetricsExcludingCloudDBInternal, args
+		}
+		return selectQueryMetrics, args
+	}
+
+	args = append(args, sql.Named("role_type", target.roleType))
+	if target.cloudDBInternalQueriesColumnSupported {
+		return selectRoleQueryMetricsExcludingCloudDBInternal, args
+	}
+	return selectRoleQueryMetrics, args
+}
+
+// queryMetricsOriginOf returns the origin of the totals read for target.
+func queryMetricsOriginOf(target queryStoreTarget) queryMetricsOrigin {
+	return queryMetricsOrigin{mode: target.mode, roleType: target.roleType}
+}
+
+// logSourceChange logs where the totals are read from on the first successful
+// preflight and whenever that changes, for example after a failover.
+func (c *QueryMetrics) logSourceChange(origin queryMetricsOrigin) {
+	if c.hasOrigin && c.lastOrigin == origin {
+		return
+	}
+	c.logger.Info("query metrics source changed", "source", origin.mode.String(), "role_type", origin.roleType)
+	c.lastOrigin = origin
+	c.hasOrigin = true
+}
+
+func (c *QueryMetrics) fetchQueryStoreMetrics(ctx context.Context, target queryStoreTarget, query string, args []any) ([]queryMetricSource, error) {
+	origin := queryMetricsOriginOf(target)
 	var sources []queryMetricSource
-	for rows.Next() {
-		var hash []byte
-		var executions, errorExecutions int64
-		var durationMicroseconds float64
-		if err := rows.Scan(&hash, &executions, &errorExecutions, &durationMicroseconds); err != nil {
-			return nil, fmt.Errorf("failed to scan Query Store metrics: %w", err)
-		}
-
-		queryHash, err := formatQueryHash(hash)
+	err := withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
+		rows, err := c.dbConnection.QueryContext(queryCtx, query, args...)
 		if err != nil {
-			return nil, err
+			return fmt.Errorf("failed to query Query Store metrics: %w", err)
 		}
+		defer rows.Close()
 
-		sources = append(sources, queryMetricSource{
-			database:        database,
-			queryHash:       queryHash,
-			executions:      executions,
-			errors:          errorExecutions,
-			durationSeconds: durationMicroseconds / 1e6,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read Query Store metrics: %w", err)
+		for rows.Next() {
+			var hash []byte
+			var executions, errorExecutions int64
+			var durationMicroseconds float64
+			if err := rows.Scan(&hash, &executions, &errorExecutions, &durationMicroseconds); err != nil {
+				return fmt.Errorf("failed to scan Query Store metrics: %w", err)
+			}
+
+			queryHash, err := formatQueryHash(hash)
+			if err != nil {
+				return err
+			}
+
+			sources = append(sources, queryMetricSource{
+				database:        target.database,
+				queryHash:       queryHash,
+				executions:      executions,
+				errors:          errorExecutions,
+				durationSeconds: durationMicroseconds / 1e6,
+				origin:          origin,
+			})
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("failed to read Query Store metrics: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return sources, nil

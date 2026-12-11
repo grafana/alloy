@@ -17,7 +17,8 @@ mirror of Beyla's YAML — e.g. `metrics` splits into `prometheus_export`+`netwo
 ## `gen/`
 
 ```
- download.go               downloads + verifies the Beyla binary (`make download-beyla`);
+ download.go               downloads + verifies the Beyla binary (`make download-beyla`),
+                           then zstd-compresses it for embedding;
                            `--update-checksums` regenerates beyla/beyla_version.yaml.
  beyla/beyla_version.yaml  pinned Beyla version + each release tarball's sha256.
                            `make download-beyla` verifies downloads against it, so a
@@ -38,6 +39,9 @@ Beyla's published `schema.json`, validated with `gojsonschema` (with
 `additionalProperties` forced to false) — so a typo'd or misplaced key, which Beyla
 silently ignores, fails. A small `allowlist` covers real Beyla keys the schema doesn't
 export.
+
+The tests also check schema-to-Alloy coverage for supported sections and metric
+feature values, so new upstream options fail the tests until support is added.
 
 ## Upgrading Beyla
 

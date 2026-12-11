@@ -20,8 +20,6 @@ import (
 
 const (
 	SchemaDetailsCollector = "schema_details"
-	OP_TABLE_DETECTION     = "table_detection"
-	OP_CREATE_STATEMENT    = "create_statement"
 )
 
 const (
@@ -94,6 +92,7 @@ type SchemaDetailsArguments struct {
 	DB              *sql.DB
 	CollectInterval time.Duration
 	ExcludeSchemas  []string
+	IncludeSchemas  []string
 	EntryHandler    loki.EntryHandler
 
 	Logger *slog.Logger
@@ -103,6 +102,7 @@ type SchemaDetails struct {
 	dbConnection    *sql.DB
 	collectInterval time.Duration
 	excludeSchemas  []string
+	includeSchemas  []string
 	entryHandler    loki.EntryHandler
 
 	// lastEmittedAt records the wall-clock time at which OP_CREATE_STATEMENT
@@ -167,6 +167,7 @@ func NewSchemaDetails(args SchemaDetailsArguments) (*SchemaDetails, error) {
 		dbConnection:    args.DB,
 		collectInterval: args.CollectInterval,
 		excludeSchemas:  args.ExcludeSchemas,
+		includeSchemas:  args.IncludeSchemas,
 		entryHandler:    args.EntryHandler,
 		lastEmittedAt:   map[string]time.Time{},
 		now:             time.Now,
@@ -232,7 +233,8 @@ func (c *SchemaDetails) Stop() {
 }
 
 func (c *SchemaDetails) extractSchema(ctx context.Context) error {
-	query := fmt.Sprintf(selectTablesTemplate, buildExcludedSchemasClause(c.excludeSchemas))
+	// nosemgrep: go.lang.security.audit.database.string-formatted-query.string-formatted-query
+	query := fmt.Sprintf(selectTablesTemplate, buildSchemaFilterClause(c.excludeSchemas, c.includeSchemas, "TABLE_SCHEMA")) // #nosec G201 -- filter values are quote-escaped before interpolation
 	rs, err := c.dbConnection.QueryContext(ctx, query)
 	if err != nil {
 		return fmt.Errorf("failed to query tables: %w", err)
@@ -271,8 +273,8 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 
 		c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 			logging.LevelInfo,
-			OP_TABLE_DETECTION,
-			fmt.Sprintf(`schema="%s" table="%s"`, schema, tableName),
+			database_observability.OP_TABLE_DETECTION,
+			fmt.Sprintf(`schema=%q table=%q`, schema, tableName),
 		)
 	}
 
@@ -355,9 +357,9 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 
 			c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 				logging.LevelInfo,
-				OP_CREATE_STATEMENT,
+				database_observability.OP_CREATE_STATEMENT,
 				fmt.Sprintf(
-					`schema="%s" table="%s" create_statement="%s" table_spec="%s"`,
+					`schema=%q table=%q create_statement=%q table_spec=%q`,
 					table.schema, table.tableName, table.b64CreateStmt, table.b64TableSpec,
 				),
 			)
@@ -643,6 +645,14 @@ func (tr *TableRegistry) SetTables(tables []*tableInfo) {
 			tr.schemaByLower[lowerSchema] = t.schema
 		}
 	}
+}
+
+// HasSchema reports whether tables have been collected for a schema.
+func (tr *TableRegistry) HasSchema(schema string) bool {
+	tr.mu.RLock()
+	defer tr.mu.RUnlock()
+	_, ok := tr.exact[tr.resolveSchemaLocked(schema)]
+	return ok
 }
 
 // IsValid resolves a query-parsed table name — optionally schema-qualified as

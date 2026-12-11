@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ory/dockertest/v3"
+	"github.com/ory/dockertest/v3/docker"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,8 +24,7 @@ func TestAlloyLinuxPackages(t *testing.T) {
 	fmt.Println("Building packages (this may take a while...)")
 	buildAlloyPackages(t)
 
-	dockerPool, err := dockertest.NewPool("")
-	require.NoError(t, err)
+	dockerPool := newDockerPool(t)
 
 	tt := []struct {
 		name string
@@ -47,6 +47,24 @@ func TestAlloyLinuxPackages(t *testing.T) {
 			tc.f(env, t)
 		})
 	}
+}
+
+// newDockerPool returns a pool whose client uses the Docker daemon's own API version.
+// An unversioned dockertest client builds images with API 1.25, which Docker 29 and newer reject.
+func newDockerPool(t *testing.T) *dockertest.Pool {
+	t.Helper()
+
+	pool, err := dockertest.NewPool("")
+	require.NoError(t, err)
+
+	version, err := pool.Client.Version()
+	require.NoError(t, err)
+
+	client, err := docker.NewVersionedClient(pool.Client.Endpoint(), version.Get("ApiVersion"))
+	require.NoError(t, err)
+	pool.Client = client
+
+	return pool
 }
 
 func buildAlloyPackages(t *testing.T) {

@@ -2,6 +2,7 @@ package otelcolconvert
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/alecthomas/units"
 	"github.com/grafana/alloy/internal/component/otelcol"
@@ -182,6 +183,12 @@ func toHTTPServerArguments(cfg *confighttp.ServerConfig) *otelcol.HTTPServerArgu
 		compressionAlgorithms = append([]string{}, otelcol.DefaultCompressionAlgorithms...)
 	}
 
+	// Upstream keeps the idle timeout in the keepalive section.
+	var idleTimeout time.Duration
+	if ka := cfg.Keepalive.Get(); ka != nil {
+		idleTimeout = ka.IdleTimeout
+	}
+
 	return &otelcol.HTTPServerArguments{
 		Endpoint: cfg.NetAddr.Endpoint,
 
@@ -194,9 +201,7 @@ func toHTTPServerArguments(cfg *confighttp.ServerConfig) *otelcol.HTTPServerArgu
 
 		CompressionAlgorithms: compressionAlgorithms,
 
-		// IdleTimeout is deprecated but remains the source of truth for an already-unmarshaled ServerConfig.
-		//nolint:staticcheck
-		IdleTimeout:       cfg.IdleTimeout,
+		IdleTimeout:       idleTimeout,
 		ReadTimeout:       cfg.ReadTimeout,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		WriteTimeout:      cfg.WriteTimeout,

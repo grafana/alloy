@@ -75,8 +75,10 @@ type Arguments struct {
 	PartitionMetricsByResourceAttributes bool          `alloy:"partition_metrics_by_resource_attributes,attr,optional"`
 	PartitionLogsByResourceAttributes    bool          `alloy:"partition_logs_by_resource_attributes,attr,optional"`
 	PartitionLogsByTraceID               bool          `alloy:"partition_logs_by_trace_id,attr,optional"`
+	SignalHeader                         bool          `alloy:"signal_header,attr,optional"`
 	Timeout                              time.Duration `alloy:"timeout,attr,optional"`
 	ConnIdleTimeout                      time.Duration `alloy:"conn_idle_timeout,attr,optional"`
+	DialTimeout                          time.Duration `alloy:"dial_timeout,attr,optional"`
 	IncludeMetadataKeys                  []string      `alloy:"include_metadata_keys,attr,optional"`
 
 	Logs    *KafkaExporterSignalConfig `alloy:"logs,block,optional"`
@@ -249,11 +251,12 @@ func (args *Arguments) SetToDefault() {
 		ClientID:        "otel-collector",
 		Timeout:         5 * time.Second,
 		ConnIdleTimeout: 9 * time.Minute,
+		DialTimeout:     10 * time.Second,
 		Metadata: otelcol.KafkaMetadataArguments{
 			Full:            true,
 			RefreshInterval: 10 * time.Minute,
 			Retry: otelcol.KafkaMetadataRetryArguments{
-				MaxRetries: 3,
+				MaxRetries: 20,
 				Backoff:    250 * time.Millisecond,
 			},
 		},
@@ -322,11 +325,13 @@ func (args Arguments) Convert() (otelcomponent.Config, error) {
 	result.PartitionMetricsByResourceAttributes = args.PartitionMetricsByResourceAttributes
 	result.PartitionLogsByResourceAttributes = args.PartitionLogsByResourceAttributes
 	result.PartitionLogsByTraceID = args.PartitionLogsByTraceID
+	result.SignalHeader = args.SignalHeader
 	result.IncludeMetadataKeys = args.IncludeMetadataKeys
 	result.TimeoutSettings = exporterhelper.TimeoutConfig{
 		Timeout: args.Timeout,
 	}
 	result.ClientConfig.ConnIdleTimeout = args.ConnIdleTimeout
+	result.ClientConfig.DialTimeout = args.DialTimeout
 	result.ClientConfig.Metadata = args.Metadata.Convert()
 	result.BackOffConfig = *args.Retry.Convert()
 

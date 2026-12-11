@@ -117,13 +117,34 @@ func TestFile(t *testing.T) {
 
 		verifyResult(t, file, &Line{Text: "hello", Offset: 6}, nil)
 		verifyResult(t, file, nil, io.EOF)
-		go func() {
-			time.Sleep(50 * time.Millisecond)
-			appendToFile(t, name, "rld\n")
-		}()
+		appendToFile(t, name, "rld\n")
 		require.NoError(t, file.Wait(t.Context()))
 		verifyResult(t, file, &Line{Text: "world", Offset: 12}, nil)
 		verifyResult(t, file, nil, io.EOF)
+	})
+
+	t.Run("truncate in place keeps file handle", func(t *testing.T) {
+		name := createFile(t, "truncate-in-place", "before-truncate\n")
+		defer removeFile(t, name)
+
+		file, err := NewFile(logging.NewSlogNop(), &Config{
+			Filename: name,
+			WatcherConfig: WatcherConfig{
+				MinPollFrequency: 50 * time.Millisecond,
+				MaxPollFrequency: 50 * time.Millisecond,
+			},
+		})
+		require.NoError(t, err)
+		defer file.Close()
+
+		verifyResult(t, file, &Line{Text: "before-truncate", Offset: 16}, nil)
+		verifyResult(t, file, nil, io.EOF)
+
+		original := file.file
+		truncateFile(t, name, "after-truncate\n")
+		require.NoError(t, file.Wait(t.Context()))
+		require.Same(t, original, file.file, "truncation should not close and reopen the file")
+		verifyResult(t, file, &Line{Text: "after-truncate", Offset: 15}, nil)
 	})
 
 	t.Run("truncate", func(t *testing.T) {
@@ -143,13 +164,11 @@ func TestFile(t *testing.T) {
 		verifyResult(t, file, &Line{Text: "a really long string goes here", Offset: 31}, nil)
 		verifyResult(t, file, &Line{Text: "hello", Offset: 37}, nil)
 		verifyResult(t, file, &Line{Text: "world", Offset: 43}, nil)
+		verifyResult(t, file, nil, io.EOF)
 
-		go func() {
-			// truncate now
-			<-time.After(100 * time.Millisecond)
-			truncateFile(t, name, "h311o\nw0r1d\nendofworld\n")
-		}()
+		truncateFile(t, name, "h311o\nw0r1d\nendofworld\n")
 		require.NoError(t, file.Wait(t.Context()))
+
 		verifyResult(t, file, &Line{Text: "h311o", Offset: 6}, nil)
 		verifyResult(t, file, &Line{Text: "w0r1d", Offset: 12}, nil)
 		verifyResult(t, file, &Line{Text: "endofworld", Offset: 23}, nil)
@@ -588,10 +607,7 @@ func startFromEndTest(t *testing.T, name string, encoder, appendEncoder *encodin
 		require.NoError(t, err)
 		defer file.Close()
 
-		go func() {
-			time.Sleep(100 * time.Millisecond)
-			appendToFile(t, name, toAppend)
-		}()
+		appendToFile(t, name, toAppend)
 
 		for _, line := range expected {
 			verify(t, file, &line)
