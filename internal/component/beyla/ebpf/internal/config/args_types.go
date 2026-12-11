@@ -195,7 +195,7 @@ type EBPF struct {
 	HeuristicSQLDetect                  bool               `alloy:"heuristic_sql_detect,attr,optional"`
 	HighRequestVolume                   bool               `alloy:"high_request_volume,attr,optional"`
 	HTTPRequestTimeout                  time.Duration      `alloy:"http_request_timeout,attr,optional"`
-	InstrumentCuda                      int                `alloy:"instrument_cuda,attr,optional"`
+	InstrumentCuda                      string             `alloy:"instrument_cuda,attr,optional"`
 	KafkaConsumerGroupCacheSize         int                `alloy:"kafka_consumer_group_cache_size,attr,optional"`
 	KafkaConsumerGroupTTL               time.Duration      `alloy:"kafka_consumer_group_ttl,attr,optional"`
 	KafkaTopicUuidCacheSize             int                `alloy:"kafka_topic_uuid_cache_size,attr,optional"`

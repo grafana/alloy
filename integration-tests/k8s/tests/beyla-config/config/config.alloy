@@ -1,0 +1,179 @@
+// Sets most beyla.ebpf arguments to valid values, so that Beyla must parse
+// and accept all of them. Beyla fails to start when it rejects one value.
+// Each value is the Beyla default or close to it, so the instrumentation
+// still works.
+beyla.ebpf "default" {
+  log_level     = "info"
+  trace_printer = "disabled"
+
+  discovery {
+    min_process_age                                 = "1s"
+    poll_interval                                   = "1s"
+    default_otlp_grpc_port                          = 4317
+    exclude_otel_instrumented_services_span_metrics = true
+    excluded_linux_system_paths                     = ["/sbin/", "/usr/sbin/"]
+    route_harvester_timeout                         = "10s"
+
+    route_harvester_advanced {
+      java_harvest_delay = "5s"
+    }
+
+    instrument {
+      open_ports = "9009"
+
+      kubernetes {
+        namespace = "test-beyla-config"
+      }
+    }
+  }
+
+  attributes {
+    metric_span_names_limit          = 100
+    rename_unresolved_hosts          = "unresolved"
+    rename_unresolved_hosts_incoming = "incoming"
+    rename_unresolved_hosts_outgoing = "outgoing"
+
+    host_id {
+      override = "beyla-config-test-host"
+    }
+
+    metadata_retry {
+      timeout        = "30s"
+      start_interval = "500ms"
+      max_interval   = "5s"
+    }
+
+    kubernetes {
+      enable        = "true"
+      drop_external = false
+
+      resource_labels = {
+        "service.name"      = ["app.kubernetes.io/instance", "app.kubernetes.io/name"],
+        "service.namespace" = ["app.kubernetes.io/part-of"],
+        "service.version"   = ["app.kubernetes.io/version"],
+      }
+    }
+  }
+
+  metrics {
+    features = ["application"]
+    ttl      = "5m"
+
+    native_histogram {
+      bucket_factor      = 1.1
+      max_bucket_number  = 100
+      min_reset_duration = "1h"
+    }
+  }
+
+  ebpf {
+    batch_length                           = 100
+    batch_timeout                          = "1s"
+    wakeup_len                             = 500
+    couchbase_db_cache_size                = 1024
+    dns_request_timeout                    = "5s"
+    force_bpf_map_reader                   = "auto"
+    kafka_topic_uuid_cache_size            = 1024
+    max_transaction_time                   = "5m"
+    mongo_requests_cache_size              = 1024
+    mssql_prepared_statements_cache_size   = 1024
+    mysql_prepared_statements_cache_size   = 1024
+    postgres_prepared_statements_cache_size = 1024
+    stats_wakeup_data_bytes                = 4096
+    traffic_control_backend                = "auto"
+    instrument_cuda                        = "auto"
+
+    redis_db_cache {
+      enabled  = true
+      max_size = 1000
+    }
+
+    payload_extraction {
+      http {
+        aws {
+          enabled = true
+        }
+        elasticsearch {
+          enabled = true
+        }
+        graphql {
+          enabled = true
+        }
+        jsonrpc {
+          enabled = true
+        }
+        sqlpp {
+          enabled           = true
+          endpoint_patterns = ["/query/service"]
+        }
+        enrichment {
+          enabled = true
+
+          policy {
+            obfuscation_string = "***"
+
+            default_action {
+              body    = "exclude"
+              headers = "exclude"
+            }
+          }
+        }
+      }
+    }
+  }
+
+  javaagent {
+    enabled        = false
+    attach_timeout = "45s"
+  }
+
+  output {
+    traces = [otelcol.connector.spanmetrics.beyla.input]
+  }
+}
+
+// Turns Beyla's spans into metrics, so Mimir can show that spans for the
+// instrumented service were produced.
+otelcol.connector.spanmetrics "beyla" {
+  histogram {
+    explicit {}
+  }
+
+  metrics_flush_interval = "1s"
+
+  output {
+    metrics = [otelcol.exporter.prometheus.beyla_traces.input]
+  }
+}
+
+otelcol.exporter.prometheus "beyla_traces" {
+  forward_to = [prometheus.remote_write.beyla_traces.receiver]
+}
+
+prometheus.remote_write "beyla_traces" {
+  endpoint {
+    url = "http://mimir:9009/api/v1/push"
+  }
+
+  external_labels = {
+    alloy_test_name = "beyla-config-traces",
+  }
+}
+
+prometheus.scrape "beyla" {
+  targets         = beyla.ebpf.default.targets
+  honor_labels    = true
+  scrape_interval = "1s"
+  scrape_timeout  = "500ms"
+  forward_to      = [prometheus.remote_write.beyla.receiver]
+}
+
+prometheus.remote_write "beyla" {
+  endpoint {
+    url = "http://mimir:9009/api/v1/push"
+  }
+
+  external_labels = {
+    alloy_test_name = "beyla-config",
+  }
+}

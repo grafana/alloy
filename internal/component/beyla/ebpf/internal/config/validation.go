@@ -352,6 +352,9 @@ func (args *Arguments) Validate() error {
 	if err := args.DotnetRuntimeMetrics.Validate(); err != nil {
 		return err
 	}
+	if v := args.EBPF.InstrumentCuda; v != "" && !validInstrumentCuda(v) {
+		return fmt.Errorf("ebpf.instrument_cuda must be one of %s, got %q", strings.Join(instrumentCudaValues, ", "), v)
+	}
 	if args.EBPF.KafkaConsumerGroupCacheSize < 0 {
 		return fmt.Errorf("ebpf.kafka_consumer_group_cache_size must be greater than 0 when set")
 	}
