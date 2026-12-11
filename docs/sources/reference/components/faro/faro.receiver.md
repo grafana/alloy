@@ -308,13 +308,16 @@ When you specify a remote location, the procedure for retrieving the sourcemaps 
 In the following example, the `faro.receiver` sends a GET request to `http://storage.example.com/blob/sourcemaps/example.js.map` and retrieves the sourcemap for a file hosted at
 `http://example.com/example.js`.
 
-You can specify multiple location blocks. For example:
-
 ```alloy
 location {
     path                 = "http://storage.example.com/blob/sourcemaps/"
     minified_path_prefix = "http://example.com/"
 }
+```
+
+You can specify multiple location blocks. For example:
+
+```alloy
 location {
     path                 = "/var/my-app/build"
     minified_path_prefix = "http://example.com/"
