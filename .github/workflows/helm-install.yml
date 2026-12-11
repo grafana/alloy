@@ -26,7 +26,7 @@ jobs:
           version: v3.21.1
 
       - name: Setup tools
-        uses: jdx/mise-action@dba19683ed58901619b14f395a24841710cb4925 # v4.1.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: python
 
