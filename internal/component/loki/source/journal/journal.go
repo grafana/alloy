@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +15,9 @@ import (
 	"github.com/grafana/alloy/internal/component/common/loki"
 	alloy_relabel "github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/component/loki/source/internal/positions"
+	"github.com/grafana/alloy/internal/component/loki/source/journal/internal/sdjournal"
 	"github.com/grafana/alloy/internal/featuregate"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 )
 
 func init() {
@@ -38,7 +41,9 @@ type Component struct {
 	positions      positions.Positions
 	targetsUpdated chan struct{}
 
-	fanout *loki.Fanout
+	pipelineV2 bool
+	fanout     *loki.Fanout
+	fanoutV2   *loki.FanoutV2
 
 	mut       sync.RWMutex
 	tailer    *tailer
@@ -48,20 +53,25 @@ type Component struct {
 
 // New creates a new  component.
 func New(o component.Options, args Arguments) (*Component, error) {
-	err := os.MkdirAll(o.DataPath, 0750)
+	svc, err := o.GetServiceData(lokipipelinev2.ServiceName)
 	if err != nil {
 		return nil, err
 	}
 
-	positionFile := filepath.Join(o.DataPath, "positions.yml")
+	err = os.MkdirAll(o.DataPath, 0750)
+	if err != nil {
+		return nil, err
+	}
+
+	positionPath := filepath.Join(o.DataPath, "positions.yml")
 	if args.LegacyPosition != nil {
-		if err := positions.ConvertLegacyPositionsFileJournal(args.LegacyPosition.File, args.LegacyPosition.Name, positionFile, o.ID, o.Logger); err != nil {
+		if err := positions.ConvertLegacyPositionsFileJournal(args.LegacyPosition.File, args.LegacyPosition.Name, positionPath, o.ID, o.Logger); err != nil {
 			return nil, err
 		}
 	}
 
 	positionsFile, err := positions.New(o.Logger, positions.Config{
-		Path: positionFile,
+		Path: positionPath,
 	})
 	if err != nil {
 		return nil, err
@@ -71,9 +81,15 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		metrics:        newMetrics(o.Registerer),
 		opts:           o,
 		positions:      positionsFile,
-		fanout:         loki.NewFanout(args.ForwardTo),
+		pipelineV2:     svc.(lokipipelinev2.Data).PipelineV2Enabled(),
 		targetsUpdated: make(chan struct{}, 1),
 		args:           args,
+	}
+
+	if c.pipelineV2 {
+		c.fanoutV2 = loki.NewFanoutV2(args.ForwardTo)
+	} else {
+		c.fanout = loki.NewFanout(args.ForwardTo)
 	}
 	err = c.Update(args)
 	return c, err
@@ -109,7 +125,11 @@ func (c *Component) Update(args component.Arguments) error {
 	c.mut.Lock()
 	defer c.mut.Unlock()
 
-	c.fanout.UpdateChildren(newArgs.ForwardTo)
+	if c.pipelineV2 {
+		c.fanoutV2.UpdateChildren(newArgs.ForwardTo)
+	} else {
+		c.fanout.UpdateChildren(newArgs.ForwardTo)
+	}
 
 	c.args = newArgs
 	select {
@@ -140,14 +160,11 @@ func (c *Component) CurrentHealth() component.Health {
 
 func (c *Component) reloadTailer() {
 	c.mut.RLock()
-	var tailerToStop *tailer
-	if c.tailer != nil {
-		tailerToStop = c.tailer
-	}
+	tailer := c.tailer
 	c.mut.RUnlock()
 
-	if tailerToStop != nil {
-		tailerToStop.Stop()
+	if tailer != nil {
+		tailer.Stop()
 	}
 
 	c.mut.Lock()
@@ -156,7 +173,7 @@ func (c *Component) reloadTailer() {
 	tailer, err := newTailer(tailerOptions{
 		logger:  c.opts.Logger,
 		metrics: c.metrics,
-		fanout:  c.fanout,
+		send:    c.newSend(),
 		path:    c.args.Path,
 		id:      c.opts.ID,
 		pos:     c.positions,
@@ -168,6 +185,7 @@ func (c *Component) reloadTailer() {
 	})
 
 	if err != nil {
+		c.tailer = nil
 		c.opts.Logger.Error("error creating journal tailer", "err", err, "path", c.args.Path)
 		c.healthErr = fmt.Errorf("error creating journal tailer: %w", err)
 	} else {
@@ -175,4 +193,28 @@ func (c *Component) reloadTailer() {
 		c.tailer.Start()
 		c.healthErr = nil
 	}
+}
+
+func (c *Component) newSend() sendFunc {
+	if c.pipelineV2 {
+		return sendToV2(c.opts.Logger, c.fanoutV2)
+	}
+	return sendToV1(c.fanout)
+}
+
+func newTailer(opts tailerOptions) (*tailer, error) {
+	key := positions.CursorKey(opts.id)
+	cursor := opts.pos.GetString(key, "")
+
+	journal, err := sdjournal.New(sdjournal.Options{
+		Path:    opts.path,
+		Cursor:  cursor,
+		MaxAge:  opts.maxAge,
+		Matches: strings.Fields(opts.matches),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return newTailerWithJournal(opts, journal), nil
 }
