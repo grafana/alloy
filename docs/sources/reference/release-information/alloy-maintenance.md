@@ -55,6 +55,8 @@ The {{< param "PRODUCT_NAME" >}} maintainers may still contribute to fixing issu
 
 With {{< param "OTEL_ENGINE" >}}, you can use the [OpenTelemetry Collector Builder (OCB)][OCB] to build a customized {{< param "PRODUCT_NAME" >}} binary, including adding components or removing components from the standard release.
 The [{{< param "PRODUCT_NAME" >}} OCB manifest](https://github.com/grafana/alloy/blob/main/collector/builder-config.yaml) is the starting point for custom builds.
+To remove {{< param "DEFAULT_ENGINE" >}} components, refer to [Build a custom {{< param "PRODUCT_NAME" >}} binary with only the components you need][custom builds].
+Building with only some {{< param "DEFAULT_ENGINE" >}} components is experimental.
 
 Response to issues usually follows the standard scope when the issue is unrelated to customizations or reproducible with the standard, maintained {{< param "PRODUCT_NAME" >}} release.
 Response to issues may be limited when behavior can't be isolated from customizations and can't be reproduced with the standard, maintained {{< param "PRODUCT_NAME" >}} release.
@@ -68,4 +70,5 @@ Response to issues may be limited when behavior can't be isolated from customiza
 - Refer to [Community components][] for details and limitations.
 
 [community components]: ../../../get-started/components/community-components/
+[custom builds]: ../../../set-up/custom-builds/
 [OCB]: https://opentelemetry.io/docs/collector/custom-collector/
