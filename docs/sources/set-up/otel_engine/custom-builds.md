@@ -59,6 +59,8 @@ The build compiles C dependencies, so you also need the following for your platf
    To add a component, append an entry that points at the module path and version you want.
    Follow the same `- gomod:` pattern as the other entries.
 
+   If you remove every component, the binary still includes the `alloy otel` command, but it can't run any pipeline.
+
 1. Build the full {{< param "PRODUCT_NAME" >}} binary.
 
    ```shell
@@ -92,7 +94,19 @@ The build compiles C dependencies, so you also need the following for your platf
    - _`<IMAGE_NAME>`_: Your image name.
    - _`<TAG>`_: Your image tag.
 
+## Choose the {{% param "DEFAULT_ENGINE" %}} components
+
+The {{< param "OTEL_ENGINE" >}} runs {{< param "DEFAULT_ENGINE" >}} pipelines through the {{< param "PRODUCT_NAME" >}} Engine extension.
+Which {{< param "DEFAULT_ENGINE" >}} components it can run depends on how you build it:
+
+- **With `make alloy` from the {{< param "PRODUCT_NAME" >}} repository:** The build includes the {{< param "DEFAULT_ENGINE" >}} components listed in `collector/alloy-components.yaml`.
+  To include only the components you need, refer to [Build a custom {{< param "PRODUCT_NAME" >}} binary with only the components you need][DefaultCustomBuilds].
+- **With your own OCB distribution and the [`alloyengine` extension][AlloyEngineExtension]:** The build always includes every {{< param "DEFAULT_ENGINE" >}} component.
+  OCB doesn't read `alloy-components.yaml`.
+
+[AlloyEngineExtension]: https://github.com/grafana/alloy/blob/main/extension/alloyengine/README.md
 [BuilderConfig]: https://github.com/grafana/alloy/blob/main/collector/builder-config.yaml
+[DefaultCustomBuilds]: ../../custom-builds/
 [MinGW]: https://www.mingw-w64.org/
 [OCB]: https://opentelemetry.io/docs/collector/custom-collector/
 [OTelCommand]: ../../../reference/cli/otel/

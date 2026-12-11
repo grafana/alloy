@@ -23,6 +23,9 @@ You can install {{< param "PRODUCT_NAME" >}} on Docker, Kubernetes, Linux, macOS
 Installing {{< param "PRODUCT_NAME" >}} on other operating systems is possible, but isn't recommended or supported.
 {{< /admonition >}}
 
+To build a binary with only the components you need, refer to [Build a custom {{< param "PRODUCT_NAME" >}} binary with only the components you need][custom builds].
+Custom builds are experimental.
+
 {{< section >}}
 
 ## Data collection
@@ -30,4 +33,5 @@ Installing {{< param "PRODUCT_NAME" >}} on other operating systems is possible, 
 By default, {{< param "PRODUCT_NAME" >}} sends anonymous usage information to Grafana Labs.
 Refer to [data collection][] for more information about what data Grafana collects and how you can opt-out.
 
+[custom builds]: ../custom-builds/
 [data collection]: ../../../data-collection/
