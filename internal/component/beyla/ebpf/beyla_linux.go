@@ -56,6 +56,10 @@ type Component struct {
 var _ component.HealthComponent = (*Component)(nil)
 
 func New(opts component.Options, args Arguments) (*Component, error) {
+	if _, err := args.Effective(); err != nil {
+		return nil, err
+	}
+
 	c := &Component{
 		opts:           opts,
 		args:           args,
@@ -105,6 +109,12 @@ func (c *Component) Run(ctx context.Context) error {
 }
 
 func (c *Component) Update(args component.Arguments) error {
+	// Merge the configs here too, so a configuration that is only invalid once
+	// merged is reported to Alloy instead of failing when the subprocess starts.
+	if _, err := args.(Arguments).Effective(); err != nil {
+		return err
+	}
+
 	if err := c.publishExports(); err != nil {
 		return err
 	}
@@ -183,6 +193,10 @@ func getLatestArgsFromChannel[A any](ch chan A, current A) A {
 }
 
 func (c *Component) logDeprecationWarnings() {
+	if len(c.args.Configs) > 0 {
+		c.opts.Logger.Warn("The 'configs' argument is experimental and might change or be removed without notice.")
+	}
+
 	if c.args.Port != "" { //nolint:staticcheck // intentionally reads the deprecated field to warn
 		c.opts.Logger.Warn("The 'open_port' field is deprecated. Use 'discovery.services' instead.")
 	}
@@ -191,23 +205,23 @@ func (c *Component) logDeprecationWarnings() {
 		c.opts.Logger.Warn("The 'executable_name' field is deprecated. Use 'discovery.services' instead.")
 	}
 
-	if c.args.Debug {
+	if c.args.Debug { //nolint:staticcheck // intentionally reads the deprecated field to warn
 		c.opts.Logger.Warn("The 'debug' field is deprecated. Use 'log_level = \"debug\"' instead.")
 	}
 
-	if c.args.NameResolver.ECS.RefreshInterval != 0 { //nolint:staticcheck // intentionally reads the deprecated field to warn
+	if c.args.Config.NameResolver.ECS.RefreshInterval != 0 { //nolint:staticcheck // intentionally reads the deprecated field to warn
 		c.opts.Logger.Warn("name_resolver.ecs.refresh_interval is deprecated, use cloud_metadata.refresh_interval instead")
 	}
 
-	if len(c.args.Discovery.Services) > 0 {
+	if len(c.args.Config.Discovery.Services) > 0 {
 		c.opts.Logger.Warn("discovery.services is deprecated, use discovery.instrument instead")
 	}
 
-	if len(c.args.Discovery.ExcludeServices) > 0 {
+	if len(c.args.Config.Discovery.ExcludeServices) > 0 {
 		c.opts.Logger.Warn("discovery.exclude_services is deprecated, use discovery.exclude_instrument instead")
 	}
 
-	if len(c.args.Discovery.DefaultExcludeServices) > 0 {
+	if len(c.args.Config.Discovery.DefaultExcludeServices) > 0 {
 		c.opts.Logger.Warn("discovery.default_exclude_services is deprecated, use discovery.default_exclude_instrument instead")
 	}
 }

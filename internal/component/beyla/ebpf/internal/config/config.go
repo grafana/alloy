@@ -63,24 +63,24 @@ func (a Arguments) Convert(rt Runtime) map[string]any {
 	cfg := make(map[string]any)
 
 	// Generated section translations.
-	set(cfg, "exceptions", a.Exceptions.Convert())
-	set(cfg, "discovery", a.Discovery.Convert())
-	set(cfg, "ebpf", a.EBPF.Convert())
-	set(cfg, "injector", a.Injector.Convert())
-	set(cfg, "javaagent", a.Javaagent.Convert())
-	set(cfg, "jvm_runtime_metrics", a.JVMRuntimeMetrics.Convert())
-	set(cfg, "dotnet_runtime_metrics", a.DotnetRuntimeMetrics.Convert())
+	set(cfg, "exceptions", a.Config.Exceptions.Convert())
+	set(cfg, "discovery", a.Config.Discovery.Convert())
+	set(cfg, "ebpf", a.Config.EBPF.Convert())
+	set(cfg, "injector", a.Config.Injector.Convert())
+	set(cfg, "javaagent", a.Config.Javaagent.Convert())
+	set(cfg, "jvm_runtime_metrics", a.Config.JVMRuntimeMetrics.Convert())
+	set(cfg, "dotnet_runtime_metrics", a.Config.DotnetRuntimeMetrics.Convert())
 	set(cfg, "cloud_metadata", a.cloudMetadata().Convert())
-	set(cfg, "name_resolver", a.NameResolver.Convert())
-	set(cfg, "peer_metadata", a.PeerMetadata.Convert())
-	set(cfg, "nodejs", a.Nodejs.Convert())
-	set(cfg, "rust", a.Rust.Convert())
-	set(cfg, "routes", a.Routes.Convert())
-	set(cfg, "stats", a.Stats.Convert())
+	set(cfg, "name_resolver", a.Config.NameResolver.Convert())
+	set(cfg, "peer_metadata", a.Config.PeerMetadata.Convert())
+	set(cfg, "nodejs", a.Config.Nodejs.Convert())
+	set(cfg, "rust", a.Config.Rust.Convert())
+	set(cfg, "routes", a.Config.Routes.Convert())
+	set(cfg, "stats", a.Config.Stats.Convert())
 
 	// Hand-written sections: Alloy-managed/injected, multi-section, or special.
 	// prometheus_export always carries the proxy port, so it is emitted unconditionally.
-	cfg["prometheus_export"] = a.Metrics.Convert(rt)
+	cfg["prometheus_export"] = a.Config.Metrics.Convert(rt)
 
 	if addr := rt.HealthAddr; addr != "" {
 		cfg["health_check"] = map[string]any{
@@ -88,18 +88,18 @@ func (a Arguments) Convert(rt Runtime) map[string]any {
 		}
 	}
 
-	set(cfg, "attributes", a.Attributes.Convert())
+	set(cfg, "attributes", a.Config.Attributes.Convert())
 
 	// Network flows are gated on metrics.features containing "network" OR the
 	// deprecated network.enable flag. enable:true must always be present — Beyla
 	// requires it to activate network flows.
-	if a.Metrics.hasNetworkFeature() || a.Metrics.Network.Enable {
-		networkFlows := a.Metrics.Network.Convert()
+	if a.Config.Metrics.hasNetworkFeature() || a.Config.Metrics.Network.Enable {
+		networkFlows := a.Config.Metrics.Network.Convert()
 		networkFlows["enable"] = true
 		cfg["network"] = networkFlows
 	}
 
-	set(cfg, "filter", a.Filters.Convert())
+	set(cfg, "filter", a.Config.Filters.Convert())
 
 	if export := a.otelTracesExport(rt); len(export) > 0 {
 		cfg["otel_traces_export"] = export
@@ -113,20 +113,20 @@ func (a Arguments) Convert(rt Runtime) map[string]any {
 	}
 
 	// internal_metrics always carries the proxy port, so it is emitted unconditionally.
-	cfg["internal_metrics"] = a.InternalMetrics.Convert(rt)
+	cfg["internal_metrics"] = a.Config.InternalMetrics.Convert(rt)
 
-	if a.Debug && a.LogLevel == "" {
+	if a.Debug && a.Config.LogLevel == "" {
 		cfg["log_level"] = "debug"
-	} else if a.LogLevel != "" {
+	} else if a.Config.LogLevel != "" {
 		// TODO: auto-derive from component.Options once Alloy exposes the level there
-		cfg["log_level"] = a.LogLevel
+		cfg["log_level"] = a.Config.LogLevel
 	}
 
-	if a.TracePrinter != "" && a.TracePrinter != "disabled" {
-		cfg["trace_printer"] = a.TracePrinter
+	if a.Config.TracePrinter != "" && a.Config.TracePrinter != "disabled" {
+		cfg["trace_printer"] = a.Config.TracePrinter
 	}
 
-	if a.EnforceSysCaps {
+	if a.Config.EnforceSysCaps {
 		cfg["enforce_sys_caps"] = true
 	}
 
@@ -137,9 +137,9 @@ func (a Arguments) Convert(rt Runtime) map[string]any {
 // name_resolver.ecs.refresh_interval mapped onto refresh_interval, where Beyla
 // v3.41.0 reads the ECS inventory refresh interval. Validate rejects setting both.
 func (a Arguments) cloudMetadata() CloudMetadata {
-	cm := a.CloudMetadata
+	cm := a.Config.CloudMetadata
 	if cm.RefreshInterval == 0 {
-		cm.RefreshInterval = a.NameResolver.ECS.RefreshInterval
+		cm.RefreshInterval = a.Config.NameResolver.ECS.RefreshInterval
 	}
 	return cm
 }
@@ -406,16 +406,16 @@ func (a Arguments) otelTracesExport(rt Runtime) map[string]any {
 		"protocol": "http/protobuf",
 	}
 
-	if len(a.Traces.Instrumentations) > 0 {
-		export["instrumentations"] = a.Traces.Instrumentations
+	if len(a.Config.Traces.Instrumentations) > 0 {
+		export["instrumentations"] = a.Config.Traces.Instrumentations
 	}
 
-	if a.Traces.Sampler.Name != "" {
+	if a.Config.Traces.Sampler.Name != "" {
 		sampler := map[string]any{
-			"name": a.Traces.Sampler.Name,
+			"name": a.Config.Traces.Sampler.Name,
 		}
-		if a.Traces.Sampler.Arg != "" {
-			sampler["arg"] = a.Traces.Sampler.Arg
+		if a.Config.Traces.Sampler.Arg != "" {
+			sampler["arg"] = a.Config.Traces.Sampler.Arg
 		}
 		export["sampler"] = sampler
 	}

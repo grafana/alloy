@@ -28,22 +28,18 @@ func buildYAML(t *testing.T, args Arguments, rt Runtime) map[string]any {
 }
 
 func TestYAMLGeneration(t *testing.T) {
-	args := Arguments{
-		Discovery: Discovery{
-			Survey: SurveyServices{
-				{
-					Service: Service{Path: ".*testserver.*"},
-				},
+	args := Arguments{Config: Config{Discovery: Discovery{
+		Survey: SurveyServices{
+			{
+				Service: Service{Path: ".*testserver.*"},
 			},
 		},
-		Metrics: Metrics{
-			Features:         []string{"application"},
-			Instrumentations: []string{"*"},
-		},
-		EBPF: EBPF{
-			ContextPropagation: "disabled",
-		},
-	}
+	}, Metrics: Metrics{
+		Features:         []string{"application"},
+		Instrumentations: []string{"*"},
+	}, EBPF: EBPF{
+		ContextPropagation: "disabled",
+	}}}
 
 	config := buildYAML(t, args, Runtime{Port: 12345})
 
@@ -70,13 +66,10 @@ func TestYAMLGeneration(t *testing.T) {
 }
 
 func TestYAMLGeneration_TracesExport(t *testing.T) {
-	args := Arguments{
-		Traces: Traces{
-			Instrumentations: []string{"http"},
-			Sampler:          SamplerConfig{Name: "always_on"},
-		},
-		Output: &otelcol.ConsumerArguments{Traces: []otelcol.Consumer{nil}},
-	}
+	args := Arguments{Config: Config{Traces: Traces{
+		Instrumentations: []string{"http"},
+		Sampler:          SamplerConfig{Name: "always_on"},
+	}}, Output: &otelcol.ConsumerArguments{Traces: []otelcol.Consumer{nil}}}
 
 	config := buildYAML(t, args, Runtime{Port: 12345, OTLPAddr: "beyla-otlp-test"})
 
@@ -89,34 +82,29 @@ func TestYAMLGeneration_TracesExport(t *testing.T) {
 }
 
 func TestYAMLGeneration_NewSchemaFields(t *testing.T) {
-	args := Arguments{
-		EBPF: EBPF{
-			BatchLength:          64,
-			BatchTimeout:         5 * time.Second,
-			CouchbaseDbCacheSize: 128,
-			BufferSizes: EBPFBufferSizes{
-				Http: 1024,
-			},
-			PayloadExtraction: PayloadExtraction{
-				HTTP: HTTPPayloadExtraction{
-					Graphql: GraphQLConfig{Enabled: true},
-					Gemini:  GeminiConfig{Enabled: true},
-				},
+	args := Arguments{Config: Config{EBPF: EBPF{
+		BatchLength:          64,
+		BatchTimeout:         5 * time.Second,
+		CouchbaseDbCacheSize: 128,
+		BufferSizes: EBPFBufferSizes{
+			Http: 1024,
+		},
+		PayloadExtraction: PayloadExtraction{
+			HTTP: HTTPPayloadExtraction{
+				Graphql: GraphQLConfig{Enabled: true},
+				Gemini:  GeminiConfig{Enabled: true},
 			},
 		},
-		Stats: Stats{
-			ReverseDns: ReverseDNS{
-				CacheLen: 512,
-				Type:     "local",
-			},
+	}, Stats: Stats{
+		ReverseDns: ReverseDNS{
+			CacheLen: 512,
+			Type:     "local",
 		},
-		Discovery: Discovery{
-			BpfPidFilterOff:          true,
-			ExcludedLinuxSystemPaths: []string{"/usr/lib"},
-			MinProcessAge:            30 * time.Second,
-		},
-		Metrics: Metrics{Features: []string{"network"}},
-	}
+	}, Discovery: Discovery{
+		BpfPidFilterOff:          true,
+		ExcludedLinuxSystemPaths: []string{"/usr/lib"},
+		MinProcessAge:            30 * time.Second,
+	}, Metrics: Metrics{Features: []string{"network"}}}}
 
 	config := buildYAML(t, args, Runtime{Port: 9090})
 
@@ -150,29 +138,27 @@ func TestYAMLGeneration_NewSchemaFields(t *testing.T) {
 }
 
 func TestYAMLGeneration_NetworkFlows(t *testing.T) {
-	args := Arguments{
-		Metrics: Metrics{
-			Features: []string{"network"},
-			Network: Network{
-				Enable:      true,
-				AgentIP:     "0.0.0.0",
-				Interfaces:  []string{"eth0"},
-				Protocols:   []string{"TCP", "UDP"},
-				Sampling:    1,
-				CIDRs:       []string{"10.0.0.0/8"},
-				Direction:   "ingress",
-				AgentIPType: "ipv4",
-				GeoIp: GeoIP{
-					CacheLen: 1024,
-					Maxmind:  MaxMindConfig{CountryPath: "/etc/geoip/country.mmdb"},
-				},
-				ReverseDns: ReverseDNS{
-					Type:     "local",
-					CacheLen: 256,
-				},
+	args := Arguments{Config: Config{Metrics: Metrics{
+		Features: []string{"network"},
+		Network: Network{
+			Enable:      true,
+			AgentIP:     "0.0.0.0",
+			Interfaces:  []string{"eth0"},
+			Protocols:   []string{"TCP", "UDP"},
+			Sampling:    1,
+			CIDRs:       []string{"10.0.0.0/8"},
+			Direction:   "ingress",
+			AgentIPType: "ipv4",
+			GeoIp: GeoIP{
+				CacheLen: 1024,
+				Maxmind:  MaxMindConfig{CountryPath: "/etc/geoip/country.mmdb"},
+			},
+			ReverseDns: ReverseDNS{
+				Type:     "local",
+				CacheLen: 256,
 			},
 		},
-	}
+	}}}
 
 	config := buildYAML(t, args, Runtime{Port: 12345})
 
@@ -200,12 +186,10 @@ func TestYAMLGeneration_NetworkFlows(t *testing.T) {
 func TestYAMLGeneration_InjectorEnabledSDKs(t *testing.T) {
 	// enabled_sdks (schema []InstrumentableType) is exposed as []string via the
 	// scalar_types hint, and exporter_otlp_endpoint replaces Beyla 3.22's old otel_endpoint.
-	args := Arguments{
-		Injector: Injector{
-			EnabledSdks:          []string{"java"},
-			ExporterOtlpEndpoint: "http://alloy:4318",
-		},
-	}
+	args := Arguments{Config: Config{Injector: Injector{
+		EnabledSdks:          []string{"java"},
+		ExporterOtlpEndpoint: "http://alloy:4318",
+	}}}
 
 	config := buildYAML(t, args, Runtime{Port: 4318})
 
@@ -225,7 +209,7 @@ func TestYAMLGeneration_ExemplarFilterDefault(t *testing.T) {
 	require.Equal(t, "always_off", prom["exemplar_filter"])
 
 	// An explicit value is passed through unchanged.
-	config = buildYAML(t, Arguments{Metrics: Metrics{ExemplarFilter: "trace_based"}}, Runtime{Port: 12345})
+	config = buildYAML(t, Arguments{Config: Config{Metrics: Metrics{ExemplarFilter: "trace_based"}}}, Runtime{Port: 12345})
 	prom = config["prometheus_export"].(map[string]any)
 	require.Equal(t, "trace_based", prom["exemplar_filter"])
 }
@@ -243,7 +227,7 @@ func TestYAMLGeneration_InternalMetricsDefault(t *testing.T) {
 	require.Equal(t, "/metrics", prom["path"])
 
 	// An explicit exporter overrides the default and drops the prometheus block.
-	config = buildYAML(t, Arguments{InternalMetrics: InternalMetrics{Exporter: "disabled"}}, Runtime{Port: 12345})
+	config = buildYAML(t, Arguments{Config: Config{InternalMetrics: InternalMetrics{Exporter: "disabled"}}}, Runtime{Port: 12345})
 	im = config["internal_metrics"].(map[string]any)
 	require.Equal(t, "disabled", im["exporter"])
 	require.NotContains(t, im, "prometheus")
@@ -542,7 +526,7 @@ func TestYAMLGeneration_CentralPeerMetadata(t *testing.T) {
 }
 
 func TestRedacted(t *testing.T) {
-	args := Arguments{PeerMetadata: PeerMetadata{Enabled: true, Token: "test-token"}}
+	args := Arguments{Config: Config{PeerMetadata: PeerMetadata{Enabled: true, Token: "test-token"}}}
 	cfg := Build(args, Runtime{Port: 12345}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	redacted := Redacted(cfg)

@@ -16,6 +16,12 @@ import (
 )
 
 func (c *Component) buildConfig(args Arguments) ([]byte, error) {
+	args, err := args.Effective()
+
+	if err != nil {
+		return nil, err
+	}
+
 	cfg := config.Build(args, config.Runtime{
 		Port:       c.subprocess.Port(),
 		HealthAddr: c.subprocess.HealthAddr(),
