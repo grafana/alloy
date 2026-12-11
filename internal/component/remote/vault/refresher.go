@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grafana/dskit/backoff"
 	vault "github.com/hashicorp/vault/api"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -14,6 +15,15 @@ import (
 )
 
 const tokenManagerInitializeTimeout = time.Minute
+
+// defaultRetryBackoff paces retries after a token could not be renewed or
+// retrieved again, for example while Vault is unavailable. MaxRetries is 0 so
+// retries continue until they succeed.
+var defaultRetryBackoff = backoff.Config{
+	MinBackoff: time.Second,
+	MaxBackoff: time.Minute,
+	MaxRetries: 0,
+}
 
 type getTokenFunc func(ctx context.Context, client *vault.Client) (*vault.Secret, error)
 
@@ -23,6 +33,7 @@ type getTokenFunc func(ctx context.Context, client *vault.Client) (*vault.Secret
 type tokenManager struct {
 	log           *slog.Logger
 	refreshTicker *ticker
+	retryBackoff  backoff.Config
 	getter        getTokenFunc
 	onStateChange chan struct{} // Written to when cli or token changes.
 
@@ -59,6 +70,7 @@ func newTokenManager(opts tokenManagerOptions) (*tokenManager, error) {
 	tm := &tokenManager{
 		log:           opts.Log,
 		refreshTicker: newTicker(opts.RefreshInterval),
+		retryBackoff:  defaultRetryBackoff,
 		getter:        opts.Getter,
 		onStateChange: make(chan struct{}, 1),
 
@@ -113,6 +125,18 @@ func (tm *tokenManager) updateToken(ctx context.Context) (err error) {
 	}
 
 	return nil
+}
+
+// updateTokenWithRetry calls updateToken until it succeeds or ctx is canceled.
+// Errors are reported through health and debug info by updateToken.
+func (tm *tokenManager) updateTokenWithRetry(ctx context.Context) {
+	bo := backoff.New(ctx, tm.retryBackoff)
+	for bo.Ongoing() {
+		if err := tm.updateToken(ctx); err == nil {
+			return
+		}
+		bo.Wait()
+	}
 }
 
 // Run runs the tokenManager, blocking until the provided context is canceled.
@@ -195,8 +219,11 @@ func (tm *tokenManager) updateLifecycleWatcher(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
-				// Error is logged as health and debug info.
-				_ = tm.updateToken(ctx)
+				// The watcher is finished and a new one only starts after a
+				// successful update, so a failed update has to be retried here
+				// or the token is never retrieved again.
+				tm.updateTokenWithRetry(ctx)
+				return
 
 			case output := <-lw.RenewCh():
 				tm.refreshCounter.Inc()

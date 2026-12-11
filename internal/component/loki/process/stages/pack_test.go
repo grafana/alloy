@@ -107,7 +107,7 @@ func TestPackPipeline(t *testing.T) {
 
 	require.NoError(t, p.process(context.Background(), []Entry{entry1()}))
 	require.NoError(t, p.process(context.Background(), []Entry{entry2()}))
-	p.stop()
+	p.stop(t.Context())
 
 	require.Len(t, collected, 2)
 	assertPacked(t, collected[0], collected[1])

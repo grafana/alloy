@@ -37,22 +37,22 @@ func TestBeylaEBPF(t *testing.T) {
 	}
 
 	t.Run("Metrics", func(t *testing.T) {
-		mimir.QueryMetrics(t, "beyla", []string{"beyla_internal_build_info"})
-		mimir.QueryMetricsWithLabelMatch(t, "beyla", []string{
+		mimir.AssertMetricNames(t, "beyla", []string{"beyla_internal_build_info"})
+		mimir.AssertMetricNamesWithLabels(t, "beyla", []string{
 			"http_server_request_duration_seconds_count",
 			"http_server_request_duration_seconds_sum",
 		}, mimirPod)
 	})
 
 	t.Run("Traces", func(t *testing.T) {
-		mimir.QueryMetricsWithLabelMatch(t, "beyla-traces", []string{
+		mimir.AssertMetricNamesWithLabels(t, "beyla-traces", []string{
 			"traces_span_metrics_calls_total",
 		}, map[string]string{"service_name": "mimir"})
 	})
 
 	// The build injects the Beyla version. Without it the label is "unset".
 	t.Run("Version", func(t *testing.T) {
-		mimir.QuerySampleTimestamps(t, "beyla", "beyla_internal_build_info", "1m", nil,
+		mimir.AssertSampleTimestamps(t, "beyla", "beyla_internal_build_info", "1m", nil,
 			func(c *assert.CollectT, labels map[string]string, _ []float64) {
 				assert.NotEmpty(c, labels["version"], "version label")
 				assert.NotEqual(c, "unset", labels["version"], "version label")

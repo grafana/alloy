@@ -15,7 +15,6 @@ const (
 	// All must match manifests/nginx-proxy.yaml.
 	nginxSelector = "app=nginx-proxy"
 	nginxName     = "nginx-proxy"
-	nginxImage    = "nginx:1.27-alpine"
 )
 
 //go:embed manifests/nginx-proxy.yaml
@@ -49,16 +48,16 @@ func (n *NginxProxy) Install(ctx *harness.TestContext) error {
 		return fmt.Errorf("nginx-proxy namespace is required")
 	}
 
-	if err := ensureKindImage(nginxImage); err != nil {
+	if err := ensureKindImages(nginxProxyManifest); err != nil {
 		return fmt.Errorf("failed to load nginx image: %w", err)
 	}
 
+	n.installed = true
 	if err := util.Step("apply nginx-proxy manifest", func() error {
 		return harness.ApplyManifest(n.namespace, nginxProxyManifest)
 	}); err != nil {
 		return err
 	}
-	n.installed = true
 
 	if err := util.Step("wait for nginx-proxy pod ready", func() error {
 		return harness.WaitForReady(n.namespace, nginxSelector)

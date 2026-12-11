@@ -114,12 +114,12 @@ func TestPrometheusExporterCadvisor(t *testing.T) {
 		t.Log("skipping cgroup v2 memory metric assertions: cgroup v2 was not detected")
 	}
 
-	mimir.QueryMetrics(t, "cadvisor", expected)
+	mimir.AssertMetricNames(t, "cadvisor", expected)
 
 	// The filesystem metrics must report real data, not just be present. These
 	// come from the root cgroup's machine filesystem, so they are always > 0 and
 	// prove the explicit filesystem-plugin wiring produces values.
-	mimir.QueryPositive(t, "cadvisor", []string{
+	mimir.AssertSamplesPositive(t, "cadvisor", []string{
 		"container_fs_usage_bytes",
 		"container_fs_limit_bytes",
 	})
@@ -127,7 +127,7 @@ func TestPrometheusExporterCadvisor(t *testing.T) {
 	// The containerd socket lets cAdvisor resolve pod metadata, so container
 	// labels are attached. Kubernetes sets these io.kubernetes.* labels on every
 	// container, so container_last_seen carries all three when the plugin works.
-	mimir.QueryMetricWithLabelsPresent(t, "cadvisor", "container_last_seen",
+	mimir.AssertMetricWithLabels(t, "cadvisor", "container_last_seen",
 		"container_label_io_kubernetes_pod_name",
 		"container_label_io_kubernetes_pod_namespace",
 		"container_label_io_kubernetes_container_name",
@@ -137,7 +137,7 @@ func TestPrometheusExporterCadvisor(t *testing.T) {
 	// off, so samples must be at least 10s apart. The default 1s interval
 	// produces samples 1-2s apart. The root cgroup always exists, so its series
 	// covers the full window.
-	mimir.QuerySampleTimestamps(t, "cadvisor-housekeeping", "container_cpu_usage_seconds_total", "1m",
+	mimir.AssertSampleTimestamps(t, "cadvisor-housekeeping", "container_cpu_usage_seconds_total", "1m",
 		map[string]string{"id": "/"},
 		func(c *assert.CollectT, labels map[string]string, timestamps []float64) {
 			require.GreaterOrEqualf(c, len(timestamps), 3, "%v: not enough samples yet", labels)

@@ -1,15 +1,23 @@
 package collector
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/base64"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	mssql "github.com/microsoft/go-mssqldb"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 	"go.uber.org/goleak"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
@@ -941,7 +949,7 @@ func TestSchemaDetails(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Eventually(t, func() bool {
-			return strings.Contains(logBuffer.String(), `msg="no tables detected from information_schema.tables"`)
+			return strings.Contains(logBuffer.String(), `msg="no tables detected from INFORMATION_SCHEMA.TABLES"`)
 		}, 5*time.Second, 100*time.Millisecond)
 
 		collector.Stop()
@@ -1182,7 +1190,7 @@ func TestSchemaDetailsIncludeDatabasesAndSchemas(t *testing.T) {
 	mock.ExpectQuery(fmt.Sprintf(selectDatabasesTemplate, buildDatabaseFilterClause(nil, []string{"included_db"}, "name"))).
 		WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"name", "quoted_name"}).AddRow("included_db", "[included_db]"))
 	expectUseDatabase(mock, "included_db")
-	mock.ExpectQuery(fmt.Sprintf(selectTablesTemplate, buildSchemaFilterClause(nil, []string{"included_schema"}, "table_schema"))).
+	mock.ExpectQuery(fmt.Sprintf(selectTablesTemplate, buildSchemaFilterClause(nil, []string{"included_schema"}, "TABLE_SCHEMA"))).
 		WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{
 		"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE",
 	}))
@@ -1214,9 +1222,9 @@ func TestSchemaDetailsMultiDatabase(t *testing.T) {
 	c.now = func() time.Time { return fakeNow }
 
 	// Discovery returns two databases; loop USEs each in turn and runs the
-	// tables + per-schema bulk queries against the pinned session. USE is
-	// interleaved with each database's queries because the collector switches
-	// context and immediately queries before moving to the next database.
+	// tables + per-schema bulk queries. USE is interleaved with each
+	// database's queries because the collector switches context and
+	// immediately queries before moving to the next database.
 	expectListDatabases(mock, "db_a", "db_b")
 
 	for _, dbName := range []string{"db_a", "db_b"} {
@@ -1486,6 +1494,414 @@ func TestSchemaDetailsUndiscoveredDatabaseEvicted(t *testing.T) {
 	_, valid := c.tableRegistry.IsValid("gone_db", "old_table")
 	require.False(t, valid)
 	require.True(t, c.tableRegistry.HasDatabase("some_db"))
+}
+
+func TestSchemaDetailsConnectionLoss(t *testing.T) {
+	const firstDB, nextDB, droppedDB = "db_a", "db_b", "dropped_db"
+	tablesQuery := fmt.Sprintf(selectTablesTemplate, exclusionClause)
+	tableColumns := []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE"}
+	killedSession := mssql.Error{
+		Number:  596,
+		Class:   21,
+		Message: "Cannot continue the execution because the session is in the kill state.",
+	}
+
+	type fixture struct {
+		c         *SchemaDetails
+		mock      sqlmock.Sqlmock
+		connector *schemaDetailsTestConnector
+		logs      *bytes.Buffer
+		now       time.Time
+	}
+	setup := func(t *testing.T) fixture {
+		dsn := t.Name()
+		mockDB, mock, err := sqlmock.NewWithDSN(dsn, sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		t.Cleanup(func() { mockDB.Close() })
+		// Keep the mock registered while database/sql discards an invalid
+		// connection and opens a new one.
+		connector := &schemaDetailsTestConnector{mockDriver: mockDB.Driver(), dsn: dsn}
+		db := sql.OpenDB(connector)
+		t.Cleanup(func() { db.Close() })
+
+		entries := loki.NewCollectingHandler()
+		t.Cleanup(entries.Stop)
+
+		logs := &bytes.Buffer{}
+		c, err := NewSchemaDetails(SchemaDetailsArguments{
+			DB:              db,
+			CollectInterval: time.Hour,
+			EntryHandler:    entries,
+			Logger:          slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelError})),
+		})
+		require.NoError(t, err)
+		now := time.Now()
+		c.now = func() time.Time { return now }
+		for _, dbName := range []string{firstDB, nextDB, droppedDB} {
+			c.lastEmittedAt[dbName] = map[string]time.Time{schemaTableKey("dbo", "existing"): now}
+			c.tableRegistry.SetTablesForDatabase(dbName, []*tableInfo{
+				{database: dbName, schema: "dbo", tableName: "existing"},
+			})
+		}
+		return fixture{c: c, mock: mock, connector: connector, logs: logs, now: now}
+	}
+	expectNextDBCollected := func(mock sqlmock.Sqlmock) {
+		expectUseDatabase(mock, nextDB)
+		mock.ExpectQuery(tablesQuery).RowsWillBeClosed().WillReturnRows(sqlmock.NewRows(tableColumns).
+			AddRow(nextDB, "dbo", "existing", "BASE TABLE"))
+	}
+	requireDroppedDBEvicted := func(t *testing.T, c *SchemaDetails) {
+		require.False(t, c.tableRegistry.HasDatabase(droppedDB))
+		require.NotContains(t, c.lastEmittedAt, droppedDB)
+	}
+	requireSeededState := func(t *testing.T, f fixture, dbName string) {
+		_, valid := f.c.tableRegistry.IsValid(dbName, "dbo.existing")
+		require.True(t, valid)
+		require.Equal(t, f.now, f.c.lastEmittedAt[dbName][schemaTableKey("dbo", "existing")])
+	}
+
+	t.Run("connection lost listing tables skips only that database", func(t *testing.T) {
+		f := setup(t)
+		expectListDatabases(f.mock, firstDB, nextDB)
+		expectUseDatabase(f.mock, firstDB)
+		f.mock.ExpectQuery(tablesQuery).WillReturnError(sql.ErrConnDone)
+		expectNextDBCollected(f.mock)
+
+		require.NoError(t, f.c.extractSchema(t.Context()))
+		require.NoError(t, f.mock.ExpectationsWereMet())
+
+		require.Equal(t, 1, strings.Count(f.logs.String(), "level=ERROR"))
+		require.Contains(t, f.logs.String(), `msg="failed to extract schema for database" collector=schema_details database=db_a`)
+		requireSeededState(t, f, firstDB)
+		requireSeededState(t, f, nextDB)
+		requireDroppedDBEvicted(t, f.c)
+	})
+
+	t.Run("connection lost reading metadata collects the next database on a new connection", func(t *testing.T) {
+		f := setup(t)
+		expectListDatabases(f.mock, firstDB, nextDB)
+		expectUseDatabase(f.mock, firstDB)
+		f.mock.ExpectQuery(tablesQuery).RowsWillBeClosed().WillReturnRows(sqlmock.NewRows(tableColumns).
+			AddRow(firstDB, "dbo", "first", "BASE TABLE").
+			AddRow(firstDB, "other", "second", "BASE TABLE"))
+		f.mock.ExpectQuery(fmt.Sprintf(selectColumnsTemplate, database_observability.BuildExclusionClause([]string{"first"}))).WithArgs("dbo").
+			RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{
+			"table_name", "column_name", "column_type", "is_nullable", "is_identity", "default_value", "is_primary_key",
+		}).AddRow("first", "id", "int", false, false, nil, true).RowError(0, killedSession))
+		expectNextDBCollected(f.mock)
+
+		require.NoError(t, f.c.extractSchema(t.Context()))
+		require.NoError(t, f.mock.ExpectationsWereMet(), "the remaining schema of db_a is not queried on the lost connection")
+		require.Equal(t, int32(2), f.connector.connections.Load())
+
+		require.Equal(t, 1, strings.Count(f.logs.String(), "level=ERROR"))
+		require.Contains(t, f.logs.String(), `msg="failed to extract schema for database" collector=schema_details database=db_a`)
+		// The tables list completed before the connection was lost, so the
+		// registry reflects it, while the unemitted tables stay due.
+		_, valid := f.c.tableRegistry.IsValid(firstDB, "other.second")
+		require.True(t, valid)
+		require.NotContains(t, f.c.lastEmittedAt, firstDB)
+		requireSeededState(t, f, nextDB)
+		requireDroppedDBEvicted(t, f.c)
+	})
+
+	t.Run("connection lost switching database is retried on a new connection", func(t *testing.T) {
+		f := setup(t)
+		expectListDatabases(f.mock, firstDB, nextDB)
+		f.mock.ExpectExec("USE " + QueryMarker + " [db_a]").WillReturnError(io.EOF)
+		expectUseDatabase(f.mock, firstDB)
+		f.mock.ExpectQuery(tablesQuery).RowsWillBeClosed().WillReturnRows(sqlmock.NewRows(tableColumns).
+			AddRow(firstDB, "dbo", "existing", "BASE TABLE"))
+		expectNextDBCollected(f.mock)
+
+		require.NoError(t, f.c.extractSchema(t.Context()))
+		require.NoError(t, f.mock.ExpectationsWereMet())
+		require.Equal(t, int32(2), f.connector.connections.Load())
+
+		require.Empty(t, f.logs.String())
+		requireSeededState(t, f, firstDB)
+		requireSeededState(t, f, nextDB)
+		requireDroppedDBEvicted(t, f.c)
+	})
+
+	t.Run("connection lost again on retry stops the cycle", func(t *testing.T) {
+		f := setup(t)
+		expectListDatabases(f.mock, firstDB, nextDB)
+		f.mock.ExpectExec("USE " + QueryMarker + " [db_a]").WillReturnError(io.EOF)
+		f.mock.ExpectExec("USE " + QueryMarker + " [db_a]").WillReturnError(io.EOF)
+
+		cycleErr := f.c.extractSchema(t.Context())
+		require.ErrorIs(t, cycleErr, errDatabaseUnreachable)
+		require.ErrorIs(t, cycleErr, io.EOF)
+		require.NoError(t, f.mock.ExpectationsWereMet(), "db_b is not attempted")
+		require.Equal(t, int32(2), f.connector.connections.Load())
+
+		require.Empty(t, f.logs.String(), "the caller logs the cycle error once")
+		requireSeededState(t, f, firstDB)
+		requireSeededState(t, f, nextDB)
+		requireDroppedDBEvicted(t, f.c)
+
+		expectListDatabases(f.mock, firstDB, nextDB)
+		expectUseDatabase(f.mock, firstDB)
+		f.mock.ExpectQuery(tablesQuery).RowsWillBeClosed().WillReturnRows(sqlmock.NewRows(tableColumns))
+		expectNextDBCollected(f.mock)
+		require.NoError(t, f.c.extractSchema(t.Context()))
+		require.NoError(t, f.mock.ExpectationsWereMet())
+		require.Empty(t, f.logs.String())
+		require.Equal(t, int32(3), f.connector.connections.Load())
+	})
+}
+
+func TestSchemaDetailsSendsEntriesAfterQueriesComplete(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	// Unbuffered and read by the test only, so each send blocks until the
+	// test receives it.
+	entries := make(chan loki.Entry)
+	c, err := NewSchemaDetails(SchemaDetailsArguments{
+		DB:              db,
+		CollectInterval: time.Hour,
+		EntryHandler:    loki.NewEntryHandler(entries, func() {}),
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	tableNames := database_observability.BuildExclusionClause([]string{"some_table"})
+	expectListDatabases(mock, "some_db")
+	expectUseDatabase(mock, "some_db")
+	mock.ExpectQuery(fmt.Sprintf(selectTablesTemplate, exclusionClause)).WithoutArgs().RowsWillBeClosed().
+		WillReturnRows(sqlmock.NewRows([]string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE"}).
+			AddRow("some_db", "dbo", "some_table", "BASE TABLE"))
+	mock.ExpectQuery(fmt.Sprintf(selectColumnsTemplate, tableNames)).WithArgs("dbo").RowsWillBeClosed().
+		WillReturnRows(sqlmock.NewRows([]string{
+			"table_name", "column_name", "column_type", "is_nullable", "is_identity", "default_value", "is_primary_key",
+		}).AddRow("some_table", "id", "int", false, true, nil, true))
+	mock.ExpectQuery(fmt.Sprintf(selectIndexesTemplate, tableNames)).WithArgs("dbo").RowsWillBeClosed().
+		WillReturnRows(sqlmock.NewRows([]string{
+			"table_name", "index_name", "seq_in_index", "column_name", "index_type", "is_unique", "is_nullable",
+		}))
+	mock.ExpectQuery(fmt.Sprintf(selectForeignKeysTemplate, tableNames)).WithArgs("dbo").RowsWillBeClosed().
+		WillReturnRows(sqlmock.NewRows([]string{
+			"table_name", "constraint_name", "column_name", "referenced_table_name", "referenced_column_name",
+		}))
+
+	done := make(chan error, 1)
+	go func() { done <- c.extractSchema(t.Context()) }()
+
+	receive := func() loki.Entry {
+		select {
+		case entry := <-entries:
+			return entry
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "timed out waiting for an entry")
+			return loki.Entry{}
+		}
+	}
+
+	first := receive()
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_TABLE_DETECTION}, first.Labels)
+	require.NoError(t, mock.ExpectationsWereMet(), "every query ran and its rows were closed before the first entry was sent")
+	second := receive()
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_CREATE_STATEMENT}, second.Labels)
+	require.NoError(t, <-done)
+}
+
+func TestSchemaDetailsStopsCleanlyMidCycle(t *testing.T) {
+	tablesQuery := fmt.Sprintf(selectTablesTemplate, exclusionClause)
+	tableColumns := []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE"}
+	expectListSomeDB := func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery(fmt.Sprintf(selectDatabasesTemplate, databasesExclusionClause)).WithoutArgs().
+			WillReturnRows(sqlmock.NewRows([]string{"name", "quoted_name"}).AddRow("some_db", "[some_db]"))
+	}
+
+	tests := []struct {
+		name string
+		// expect sets up one cycle whose last step stays in flight until the
+		// collector stops. The expectations are polled while the collector
+		// runs, so they must not use RowsWillBeClosed: sqlmock records closed
+		// rows without locking.
+		expect func(mock sqlmock.Sqlmock, c *SchemaDetails)
+		check  func(t *testing.T, c *SchemaDetails)
+	}{
+		{
+			name: "while switching database",
+			expect: func(mock sqlmock.Sqlmock, _ *SchemaDetails) {
+				expectListSomeDB(mock)
+				mock.ExpectExec("USE " + QueryMarker + " [some_db]").WillDelayFor(time.Minute).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+			},
+		},
+		{
+			name: "while reading metadata",
+			expect: func(mock sqlmock.Sqlmock, _ *SchemaDetails) {
+				expectListSomeDB(mock)
+				expectUseDatabase(mock, "some_db")
+				mock.ExpectQuery(tablesQuery).WithoutArgs().
+					WillReturnRows(sqlmock.NewRows(tableColumns).
+						AddRow("some_db", "dbo", "first", "BASE TABLE").
+						AddRow("some_db", "other", "second", "BASE TABLE"))
+				// Nothing is expected for the "other" schema, so querying it
+				// would fail and log an error.
+				mock.ExpectQuery(fmt.Sprintf(selectColumnsTemplate, database_observability.BuildExclusionClause([]string{"first"}))).
+					WithArgs("dbo").WillDelayFor(time.Minute).
+					WillReturnRows(sqlmock.NewRows([]string{
+						"table_name", "column_name", "column_type", "is_nullable", "is_identity", "default_value", "is_primary_key",
+					}))
+			},
+			check: func(t *testing.T, c *SchemaDetails) {
+				// The tables list completed before the metadata was read.
+				_, valid := c.tableRegistry.IsValid("some_db", "dbo.first")
+				require.True(t, valid)
+				_, valid = c.tableRegistry.IsValid("some_db", "other.second")
+				require.True(t, valid)
+				require.NotContains(t, c.lastEmittedAt, "some_db")
+			},
+		},
+		{
+			name: "while waiting on a stalled pipeline",
+			expect: func(mock sqlmock.Sqlmock, c *SchemaDetails) {
+				// Within EmitInterval, so no metadata is due and the first send stalls.
+				c.lastEmittedAt["some_db"] = map[string]time.Time{schemaTableKey("dbo", "first"): time.Now()}
+				expectListSomeDB(mock)
+				expectUseDatabase(mock, "some_db")
+				mock.ExpectQuery(tablesQuery).WithoutArgs().
+					WillReturnRows(sqlmock.NewRows(tableColumns).AddRow("some_db", "dbo", "first", "BASE TABLE"))
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+
+			logs := &bytes.Buffer{}
+			c, err := NewSchemaDetails(SchemaDetailsArguments{
+				DB:              db,
+				CollectInterval: time.Hour,
+				// Never read, so any send blocks until the collector stops.
+				EntryHandler: loki.NewEntryHandler(make(chan loki.Entry), func() {}),
+				Logger:       slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelError})),
+			})
+			require.NoError(t, err)
+			tt.expect(mock, c)
+
+			require.NoError(t, c.Start(t.Context()))
+			// sqlmock marks a query as met when it starts, before its delay.
+			require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 10*time.Millisecond)
+
+			stopped := make(chan struct{})
+			go func() {
+				c.Stop()
+				close(stopped)
+			}()
+			select {
+			case <-stopped:
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "the collector did not stop mid-cycle")
+			}
+			require.True(t, c.Stopped())
+			require.Empty(t, logs.String())
+			if tt.check != nil {
+				tt.check(t, c)
+			}
+		})
+	}
+}
+
+func TestSchemaDetailsSendEntryAfterCancellation(t *testing.T) {
+	// Buffered so the pipeline is always ready to receive.
+	entries := make(chan loki.Entry, 1)
+	c, err := NewSchemaDetails(SchemaDetailsArguments{
+		CollectInterval: time.Hour,
+		EntryHandler:    loki.NewEntryHandler(entries, func() {}),
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// select picks randomly between ready cases, so repeat to catch an entry
+	// slipping through.
+	for range 20 {
+		require.ErrorIs(t, c.sendEntry(ctx, loki.Entry{}), context.Canceled)
+	}
+	require.Empty(t, entries)
+}
+
+type schemaDetailsTestConnector struct {
+	mockDriver  driver.Driver
+	dsn         string
+	connections atomic.Int32
+}
+
+func (c *schemaDetailsTestConnector) Driver() driver.Driver {
+	return c.mockDriver
+}
+
+func (c *schemaDetailsTestConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.mockDriver.Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	c.connections.Add(1)
+	return &schemaDetailsTestConn{schemaDetailsMockConn: conn.(schemaDetailsMockConn)}, nil
+}
+
+type schemaDetailsMockConn interface {
+	driver.Conn
+	driver.ExecerContext
+	driver.QueryerContext
+}
+
+type schemaDetailsTestConn struct {
+	schemaDetailsMockConn
+	invalid bool
+}
+
+func (c *schemaDetailsTestConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if c.invalid {
+		return nil, driver.ErrBadConn
+	}
+	result, err := c.schemaDetailsMockConn.ExecContext(ctx, query, args)
+	if err == io.EOF {
+		c.invalid = true
+	}
+	return result, err
+}
+
+func (c *schemaDetailsTestConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.invalid {
+		return nil, driver.ErrBadConn
+	}
+	rows, err := c.schemaDetailsMockConn.QueryContext(ctx, query, args)
+	if err != nil {
+		return nil, err
+	}
+	return &schemaDetailsTestRows{Rows: rows, conn: c}, nil
+}
+
+func (c *schemaDetailsTestConn) IsValid() bool {
+	return !c.invalid
+}
+
+type schemaDetailsTestRows struct {
+	driver.Rows
+	conn *schemaDetailsTestConn
+}
+
+func (r *schemaDetailsTestRows) Next(dest []driver.Value) error {
+	err := r.Rows.Next(dest)
+	// The driver invalidates the session on a killed-session error and
+	// returns the original SQL Server error from Rows.Next.
+	if serverErr, ok := err.(mssql.Error); ok && serverErr.Number == 596 {
+		r.conn.invalid = true
+	}
+	return err
 }
 
 func expectListDatabases(mock sqlmock.Sqlmock, databases ...string) {

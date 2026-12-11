@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/grafana/ckit/shard"
-	"github.com/lib/pq"
 	pg_collector "github.com/prometheus-community/postgres_exporter/collector"
 	pg_exporter "github.com/prometheus-community/postgres_exporter/exporter"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -32,6 +31,7 @@ import (
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/cluster"
 	http_service "github.com/grafana/alloy/internal/service/http"
+	"github.com/grafana/alloy/internal/util/postgresdsn"
 	"github.com/grafana/alloy/syntax"
 	"github.com/grafana/alloy/syntax/alloytypes"
 )
@@ -182,6 +182,7 @@ func defaultArguments() Arguments {
 type ExplainPlansArguments struct {
 	CollectInterval time.Duration `alloy:"collect_interval,attr,optional"`
 	PerCollectRatio float64       `alloy:"per_collect_ratio,attr,optional"`
+	LogVerbosePlans bool          `alloy:"log_verbose_plans,attr,optional"`
 }
 
 type HealthCheckArguments struct {
@@ -206,8 +207,17 @@ func (a *PrometheusExporterArguments) Validate() error {
 	return args.Validate()
 }
 
-// defaultEnabledCollectors is a replacement allowlist, not additive, so this is the only collector enabled by default here.
-var defaultEnabledCollectors = []string{"stat_statements"}
+// defaultEnabledCollectors is a replacement allowlist, not additive, so it lists all collectors enabled by default here.
+var defaultEnabledCollectors = []string{
+	"database",
+	"database_wraparound",
+	"postmaster",
+	"replication",
+	"stat_bgwriter",
+	"stat_checkpointer",
+	"stat_statements",
+	"wal",
+}
 
 // resolveExporterArgs injects defaultEnabledCollectors after decoding, since SetToDefault runs before the user's block is decoded onto it.
 func resolveExporterArgs(userBlock *PrometheusExporterArguments) exporter_postgres.Arguments {
@@ -234,17 +244,26 @@ func resolveExporterArgs(userBlock *PrometheusExporterArguments) exporter_postgr
 	return exporterArgs
 }
 
+// topLevelDatabaseExclusions returns the databases excluded by the top-level
+// exclude_databases and include_databases arguments, split into the exclusions
+// that always apply and the user-configured ones. A nested prometheus_exporter
+// exclusion list replaces only the user-configured part.
+func topLevelDatabaseExclusions(excludeDatabases, includeDatabases []string) (always, configured []string) {
+	always = database_observability.MergeExclusions(
+		collector.AlwaysExcludedDatabases(),
+		database_observability.EffectiveDefaultExclusions(defaultExcludedDatabases(), includeDatabases, false),
+	)
+	configured = database_observability.UserConfiguredExclusions(excludeDatabases, defaultExcludedDatabases())
+	return always, configured
+}
+
 func applyExporterExclusions(exporterArgs exporter_postgres.Arguments, excludeDatabases, includeDatabases, excludeUsers, includeUsers []string, currentUser sql.NullString) exporter_postgres.Arguments {
 	exporterArgs.AutoDiscovery.DatabaseAllowlist = database_observability.ResolveInclusions(
 		includeDatabases,
 		exporterArgs.AutoDiscovery.DatabaseAllowlist,
 	)
 
-	alwaysExcludedDatabases := database_observability.MergeExclusions(
-		collector.AlwaysExcludedDatabases(),
-		database_observability.EffectiveDefaultExclusions(defaultExcludedDatabases(), includeDatabases, false),
-	)
-	userExcludeDatabases := database_observability.UserConfiguredExclusions(excludeDatabases, defaultExcludedDatabases())
+	alwaysExcludedDatabases, userExcludeDatabases := topLevelDatabaseExclusions(excludeDatabases, includeDatabases)
 	exporterArgs.AutoDiscovery.DatabaseDenylist = database_observability.ResolveExclusions(
 		alwaysExcludedDatabases,
 		userExcludeDatabases,
@@ -273,6 +292,57 @@ func applyExporterExclusions(exporterArgs exporter_postgres.Arguments, excludeDa
 	return exporterArgs
 }
 
+// exporterCollectorFilters holds the filters passed to the embedded exporter's
+// collectors. Each collector only reads its own config, so the configs of
+// collectors that aren't enabled are ignored.
+type exporterCollectorFilters struct {
+	statStatements pg_collector.StatStatementsConfig
+	statDatabase   pg_collector.StatDatabaseConfig
+	locks          pg_collector.LocksConfig
+}
+
+// buildExporterCollectorFilters builds the embedded exporter's collector filters
+// from exporterArgs, as returned by applyExporterExclusions. stat_database and
+// locks only use the top-level database filters, the same ones the component's
+// own collectors use.
+//
+// The exporter excludes a name that is in both an include list and the matching
+// exclude list, so the current user stays excluded from stat_statements even
+// when include_users lists it.
+func buildExporterCollectorFilters(args Arguments, exporterArgs exporter_postgres.Arguments) exporterCollectorFilters {
+	includeDatabases := database_observability.MergeExclusions(args.IncludeDatabases)
+	excludeDatabases := database_observability.MergeExclusions(topLevelDatabaseExclusions(args.ExcludeDatabases, args.IncludeDatabases))
+
+	flags := exporterArgs.StatStatementFlags
+	return exporterCollectorFilters{
+		statStatements: pg_collector.StatStatementsConfig{
+			IncludeQuery:     flags.IncludeQuery,
+			QueryLength:      flags.QueryLength,
+			Limit:            flags.Limit,
+			IncludeDatabases: includeDatabases,
+			ExcludeDatabases: flags.ExcludeDatabases,
+			IncludeUsers:     database_observability.MergeExclusions(args.IncludeUsers),
+			ExcludeUsers:     flags.ExcludeUsers,
+		},
+		statDatabase: pg_collector.StatDatabaseConfig{
+			IncludeDatabases: includeDatabases,
+			ExcludeDatabases: excludeDatabases,
+		},
+		locks: pg_collector.LocksConfig{
+			IncludeDatabases: includeDatabases,
+			ExcludeDatabases: excludeDatabases,
+		},
+	}
+}
+
+func (f exporterCollectorFilters) options() []pg_collector.Option {
+	return []pg_collector.Option{
+		pg_collector.WithStatStatementsConfig(f.statStatements),
+		pg_collector.WithStatDatabaseConfig(f.statDatabase),
+		pg_collector.WithLocksConfig(f.locks),
+	}
+}
+
 func defaultExcludedDatabases() []string {
 	return []string{
 		"alloydbadmin",
@@ -281,6 +351,8 @@ func defaultExcludedDatabases() []string {
 		"azure_sys",
 		"cloudsqladmin",
 		"rdsadmin",
+		"template0",
+		"template1",
 	}
 }
 
@@ -312,9 +384,8 @@ func (a *Arguments) Validate() error {
 	}
 
 	if len(a.Databases) == 0 {
-		_, err := pq.ParseURL(string(a.DataSourceName)) //nolint:staticcheck // pq.ParseURL is deprecated but needed for URL validation
-		if err != nil {
-			return err
+		if _, err := postgresdsn.Parse(string(a.DataSourceName)); err != nil {
+			return fmt.Errorf("cannot parse DSN: %w", err)
 		}
 		if a.PrometheusExporter != nil && len(a.Targets) > 0 {
 			return fmt.Errorf("prometheus_exporter and targets are mutually exclusive: use prometheus_exporter to embed the exporter, or targets to scrape an external one")
@@ -353,7 +424,7 @@ func (a *Arguments) Validate() error {
 			return fmt.Errorf("database_instance %q: %w", db.Name, err)
 		}
 		if other, ok := servers[key]; ok {
-			return fmt.Errorf("database_instance blocks %q and %q resolve to the same server %q", other, db.Name, key)
+			return fmt.Errorf("database_instance blocks %q and %q resolve to the same server", other, db.Name)
 		}
 		servers[key] = db.Name
 
@@ -767,6 +838,7 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 	if len(inst.cfg.targets) == 0 {
 		exporterArgs := resolveExporterArgs(c.args.PrometheusExporter)
 		exporterArgs = applyExporterExclusions(exporterArgs, c.args.ExcludeDatabases, c.args.IncludeDatabases, c.args.ExcludeUsers, c.args.IncludeUsers, currentUser)
+		collectorFilters := buildExporterCollectorFilters(c.args, exporterArgs)
 		dsn := string(inst.cfg.dsn)
 
 		e := pg_exporter.NewExporter(
@@ -786,16 +858,7 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 		inst.exporterCollectors = append(inst.exporterCollectors, e)
 
 		if !exporterArgs.DisableDefaultMetrics {
-			collectorOpts := []pg_collector.Option{pg_collector.WithCollectionTimeout("10s")}
-			if exporterArgs.StatStatementFlags != nil {
-				collectorOpts = append(collectorOpts, pg_collector.WithStatStatementsConfig(pg_collector.StatStatementsConfig{
-					IncludeQuery:     exporterArgs.StatStatementFlags.IncludeQuery,
-					QueryLength:      exporterArgs.StatStatementFlags.QueryLength,
-					Limit:            exporterArgs.StatStatementFlags.Limit,
-					ExcludeDatabases: exporterArgs.StatStatementFlags.ExcludeDatabases,
-					ExcludeUsers:     exporterArgs.StatStatementFlags.ExcludeUsers,
-				}))
-			}
+			collectorOpts := append([]pg_collector.Option{pg_collector.WithCollectionTimeout("10s")}, collectorFilters.options()...)
 			col, err := pg_collector.NewPostgresCollector(
 				c.opts.Logger,
 				exporterArgs.AutoDiscovery.DatabaseDenylist,
@@ -933,10 +996,7 @@ func (c *Component) warnOnExclusionsMismatch() {
 		)
 	}
 
-	topLevelDatabases := database_observability.MergeExclusions(
-		collector.AlwaysExcludedDatabases(),
-		database_observability.EffectiveExclusions(defaultExcludedDatabases(), c.args.ExcludeDatabases, c.args.IncludeDatabases, false),
-	)
+	topLevelDatabases := database_observability.MergeExclusions(topLevelDatabaseExclusions(c.args.ExcludeDatabases, c.args.IncludeDatabases))
 	if !database_observability.SameExclusions(topLevelDatabases, exporterArgs.AutoDiscovery.DatabaseDenylist) {
 		c.opts.Logger.Warn(
 			"exclude_databases and prometheus_exporter autodiscovery database_denylist differ; prefer setting top-level exclude_databases only",
@@ -1296,6 +1356,7 @@ func (c *Component) startCollectors(inst *dbInstance, systemID string, engineVer
 			DSN:              string(inst.cfg.dsn),
 			ScrapeInterval:   c.args.ExplainPlansArguments.CollectInterval,
 			PerScrapeRatio:   c.args.ExplainPlansArguments.PerCollectRatio,
+			LogVerbosePlans:  c.args.ExplainPlansArguments.LogVerbosePlans,
 			ExcludeDatabases: excludeDatabases,
 			IncludeDatabases: includeDatabases,
 			ExcludeUsers:     effectiveExcludeUsers,

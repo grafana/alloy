@@ -72,7 +72,11 @@ func (b *ProfileBuilders) BuilderForSample(
 	var sampleType []*profile.ValueType
 	var periodType *profile.ValueType
 	var period int64
-	switch b.opt.ProfileType.SampleType {
+	if len(b.opt.ProfileType.SampleTypes) != 1 {
+		return nil, fmt.Errorf("unsupported profile sample types %v", b.opt.ProfileType.SampleTypes)
+	}
+	sampleTypeName := b.opt.ProfileType.SampleTypes[0].Type
+	switch sampleTypeName {
 	case "off_cpu":
 		sampleType = []*profile.ValueType{{Type: "offcpu", Unit: "nanoseconds"}}
 		period = 1
@@ -85,7 +89,7 @@ func (b *ProfileBuilders) BuilderForSample(
 		periodType = &profile.ValueType{Type: cpuProfileType, Unit: "nanoseconds"}
 		period = time.Second.Nanoseconds() / b.opt.SampleRate
 	default:
-		return nil, fmt.Errorf("unsupported profile sample type %q", b.opt.ProfileType.SampleType)
+		return nil, fmt.Errorf("unsupported profile sample type %q", sampleTypeName)
 	}
 	builder := &ProfileBuilder{
 		p:            b,

@@ -1,28 +1,32 @@
 package stages
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/grafana/loki/pkg/push"
-	"github.com/prometheus/common/model"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/common/regexp"
+	"github.com/grafana/alloy/internal/component/loki/process/stages/striped"
 )
 
 var (
 	errMultilineStageEmptyConfig = errors.New("multiline stage config must define `firstline` regular expression")
 )
 
-const multilineFlushTimeout = 10 * time.Second
+const (
+	multilineFlushTimeout    = 10 * time.Second
+	multilineFlushDropReason = "multiline_stage_flush"
+)
 
 // MultilineConfig contains the configuration for a Multiline stage.
 type MultilineConfig struct {
@@ -68,8 +72,10 @@ func newMultilineStage(config MultilineConfig, opts stageOpts) *multilineStage {
 		next:    opts.next,
 		logger:  opts.slogger.With("stage", "multiline"),
 		cfg:     config,
-		streams: newMultilineStreamsStriped(),
+		streams: striped.New[multilineState](0),
 		done:    make(chan struct{}),
+
+		linesDropped: opts.metrics.linesDropped.WithLabelValues(multilineFlushDropReason),
 	}
 }
 
@@ -79,32 +85,28 @@ type multilineStage struct {
 	logger *slog.Logger
 	cfg    MultilineConfig
 
-	streams *multilineStreamsStriped
+	streams *striped.State[multilineState]
 
 	done chan struct{}
 	once sync.Once
 	wg   sync.WaitGroup
+
+	linesDropped prometheus.Counter
 }
 
 func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
 	var dst int
 
 	for _, e := range entries {
-		fp := e.Labels.FastFingerprint()
-		m.streams.Mutate(fp, func(state *multilineState, hasState bool) *multilineState {
+		m.streams.Compute(e.Labels.FastFingerprint(), func(state multilineState, hasState bool) (multilineState, striped.ComputeOp) {
 			isFirstLine := m.cfg.Expression.MatchString(e.Line)
 
-			if !hasState {
+			if !hasState && !isFirstLine {
 				// Stream does not have any existing state and it's not identified
 				// as the first line of a multiline block so we forward as is.
-				if !isFirstLine {
-					entries[dst] = e
-					dst++
-					return nil
-				}
-
-				// First time we see start of a multiline block so we initiate empty state.
-				state = &multilineState{buffer: new(bytes.Buffer)}
+				entries[dst] = e
+				dst++
+				return multilineState{}, striped.OpNone
 			}
 
 			switch {
@@ -121,7 +123,7 @@ func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
 					line = strings.TrimRight(line, "\r\n")
 				}
 
-				state.buffer.WriteString(line)
+				state.buf = append(state.buf, line...)
 				state.currentLines++
 				state.lastSeen = time.Now()
 			// Not a new block but we have a stale block that we need to flush.
@@ -134,13 +136,13 @@ func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
 					line = strings.TrimRight(line, "\r\n")
 				}
 
-				state.buffer.WriteString(line)
+				state.buf = append(state.buf, line...)
 				state.currentLines++
 				state.lastSeen = time.Now()
 			// Append to existing multiline block.
 			default:
-				if state.buffer.Len() > 0 {
-					state.buffer.WriteRune('\n')
+				if len(state.buf) > 0 {
+					state.buf = append(state.buf, '\n')
 				}
 
 				line := e.Line
@@ -148,7 +150,7 @@ func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
 					line = strings.TrimRight(line, "\r\n")
 				}
 
-				state.buffer.WriteString(line)
+				state.buf = append(state.buf, line...)
 				state.currentLines++
 				state.lastSeen = time.Now()
 			}
@@ -166,7 +168,7 @@ func (m *multilineStage) process(ctx context.Context, entries []Entry) error {
 				dst++
 			}
 
-			return state
+			return state, striped.OpUpdate
 		})
 	}
 
@@ -193,112 +195,68 @@ func (m *multilineStage) start() {
 			case <-m.done:
 				return
 			case <-ticker.C:
-				// FlushOlderThan releases the stripe locks before we get here,
+				// FlushIf releases the stripe locks before we get here,
 				// so an entry arriving for a flushed stream can reach next
 				// ahead of the block we are about to send. This can cause OOO
 				// for entries, which is an acceptable trade-off for now since
 				// it only affects blocks that already timed out. Something we
 				// can revisit in the future.
-				expired := m.streams.FlushOlderThan(time.Now().Add(-m.cfg.MaxWaitTime))
-				if len(expired) > 0 {
-					ctx, cancel := context.WithTimeout(context.Background(), multilineFlushTimeout)
-					if err := m.next(ctx, expired); err != nil {
-						m.logger.Error("failed to flush", "err", err)
-					}
-					cancel()
+				threshold := time.Now().Add(-m.cfg.MaxWaitTime)
+				expired := flushStates(m.streams.FlushIf(func(s multilineState) bool {
+					return !s.lastSeen.After(threshold)
+				}))
+				if len(expired) == 0 {
+					continue
 				}
+
+				ctx, cancel := context.WithTimeout(context.Background(), multilineFlushTimeout)
+				if err := m.next(ctx, expired); err != nil {
+					m.logger.Error("failed to flush", "err", err)
+				}
+				cancel()
 			}
 		}
 	})
 }
 
 // stop implements stopper.
-func (m *multilineStage) stop() {
+func (m *multilineStage) stop(ctx context.Context) {
 	m.once.Do(func() { close(m.done) })
 	m.wg.Wait()
 
-	entries := m.streams.FlushAll()
-	if len(entries) > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), multilineFlushTimeout)
-		defer cancel()
-		if err := m.next(ctx, entries); err != nil {
-			m.logger.Error("failed to flush", "err", err)
+	entries := flushStates(m.streams.FlushAll())
+	if len(entries) == 0 {
+		return
+	}
+
+	linesByStream := make(map[string]int)
+	for _, e := range entries {
+		linesByStream[e.Labels.String()]++
+	}
+
+	if err := m.next(ctx, entries); err != nil {
+		// next doesn't report how many entries got through, so this can
+		// include entries a downstream stage already dropped or still holds.
+		m.linesDropped.Add(float64(len(entries)))
+		m.logger.Error("dropped held multiline blocks that could not be flushed on stop", "lines", len(entries), "streams", linesByStream, "err", err)
+	}
+}
+
+// flushStates collapses every state that holds a block into an entry. States
+// without a block are left out.
+func flushStates(states []multilineState) []Entry {
+	var out []Entry
+	for i := range states {
+		if states[i].currentLines > 0 {
+			out = append(out, states[i].flush())
 		}
 	}
-}
-
-type multilineStripe struct {
-	mu   sync.Mutex
-	data map[model.Fingerprint]*multilineState
-}
-
-func newMultilineStreamsStriped() *multilineStreamsStriped {
-	s := &multilineStreamsStriped{}
-	for i := range s.stripes {
-		s.stripes[i].data = make(map[model.Fingerprint]*multilineState)
-	}
-	return s
-}
-
-type multilineStreamsStriped struct {
-	stripes [stripeCount]multilineStripe
-}
-
-func (m *multilineStreamsStriped) Mutate(fp model.Fingerprint, fn func(s *multilineState, ok bool) *multilineState) {
-	stripe := m.stripe(fp)
-	stripe.mu.Lock()
-	defer stripe.mu.Unlock()
-
-	state, hasState := stripe.data[fp]
-	state = fn(state, hasState)
-	if state != nil {
-		stripe.data[fp] = state
-	}
-}
-
-func (m *multilineStreamsStriped) stripe(fp model.Fingerprint) *multilineStripe {
-	return &m.stripes[fp&(stripeCount-1)]
-}
-
-func (m *multilineStreamsStriped) FlushAll() []Entry {
-	var buf []Entry
-
-	for i := range m.stripes {
-		m.stripes[i].mu.Lock()
-		for _, s := range m.stripes[i].data {
-			if s.currentLines > 0 {
-				buf = append(buf, s.flush())
-			}
-		}
-		clear(m.stripes[i].data)
-		m.stripes[i].mu.Unlock()
-	}
-
-	return buf
-}
-
-func (m *multilineStreamsStriped) FlushOlderThan(t time.Time) []Entry {
-	var expired []Entry
-
-	for i := range m.stripes {
-		m.stripes[i].mu.Lock()
-		for fp, s := range m.stripes[i].data {
-			if !s.lastSeen.After(t) {
-				if s.currentLines > 0 {
-					expired = append(expired, s.flush())
-				}
-				delete(m.stripes[i].data, fp)
-			}
-		}
-		m.stripes[i].mu.Unlock()
-	}
-
-	return expired
+	return out
 }
 
 // multilineState captures the internal state of a running multiline stage.
 type multilineState struct {
-	buffer         *bytes.Buffer
+	buf            []byte
 	startLineEntry Entry  // The entry of the start line of a multiline block.
 	currentLines   uint64 // The number of lines of the current multiline block.
 	lastSeen       time.Time
@@ -308,24 +266,19 @@ type multilineState struct {
 // the line counter and buffer. startLineEntry is intentionally not reset so
 // that subsequent lines (before the next start line) inherit its metadata.
 func (s *multilineState) flush() Entry {
-	// copy extracted data.
-	extracted := make(map[string]any, len(s.startLineEntry.Extracted))
-	for k, v := range s.startLineEntry.Extracted {
-		extracted[k] = v
-	}
 	collapsed := Entry{
-		Extracted: extracted,
+		Extracted: maps.Clone(s.startLineEntry.Extracted),
 		Entry: loki.NewEntryWithCreatedUnixMicro(
 			s.startLineEntry.Entry.Labels.Clone(),
 			s.startLineEntry.Created(),
 			push.Entry{
 				Timestamp:          s.startLineEntry.Entry.Entry.Timestamp,
-				Line:               s.buffer.String(),
+				Line:               string(s.buf),
 				StructuredMetadata: slices.Clone(s.startLineEntry.Entry.Entry.StructuredMetadata),
 			}),
 	}
 
-	s.buffer.Reset()
+	s.buf = s.buf[:0]
 	s.currentLines = 0
 
 	return collapsed
