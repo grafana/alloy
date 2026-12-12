@@ -293,7 +293,7 @@ In the next tutorial, you learn how to configure {{< param "PRODUCT_NAME" >}} to
 You also learn how to use different components to process metrics and logs.
 
 [previous tutorial]: ../send-logs-to-loki/#set-up-a-local-grafana-instance
-[configuration syntax]: ../../get-started/configuration-syntax/
+[configuration syntax]: ../../get-started/syntax/
 [Standard library documentation]: ../../reference/stdlib/
 [node_exporter]: https://github.com/prometheus/node_exporter
 [prometheus.exporter.redis]: ../../reference/components/prometheus/prometheus.exporter.redis/
@@ -301,7 +301,7 @@ You also learn how to use different components to process metrics and logs.
 [prometheus.scrape]: ../../reference/components/prometheus/prometheus.scrape/
 [prometheus.remote_write]: ../../reference/components/prometheus/prometheus.remote_write/
 [Components]: ../../get-started/components/
-[Component controller]: ../../get-started/component_controller/
-[Components configuration language]: ../../get-started/configuration-syntax/components/
+[Component controller]: ../../get-started/components/component-controller/
+[Components configuration language]: ../../get-started/components/configure-components/
 [sys.env]: ../../reference/stdlib/sys/
 [http://localhost:3000/explore]: http://localhost:3000/explore

@@ -77,10 +77,7 @@ func newStageWithOpts(
 	case cfg.RegexConfig != nil:
 		s = newRegexStage(*cfg.RegexConfig, opts)
 	case cfg.TimestampConfig != nil:
-		s, err = newTimestampStage(*cfg.TimestampConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newTimestampStage(*cfg.TimestampConfig, opts)
 	case cfg.OutputConfig != nil:
 		s = newOutputStage(*cfg.OutputConfig, opts)
 	case cfg.MatchConfig != nil:
@@ -97,10 +94,7 @@ func newStageWithOpts(
 	case cfg.LimitConfig != nil:
 		s = newLimitStage(*cfg.LimitConfig, opts)
 	case cfg.DropConfig != nil:
-		s, err = newDropStage(*cfg.DropConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newDropStage(*cfg.DropConfig, opts)
 	case cfg.MultilineConfig != nil:
 		s = newMultilineStage(*cfg.MultilineConfig, opts)
 	case cfg.PackConfig != nil:

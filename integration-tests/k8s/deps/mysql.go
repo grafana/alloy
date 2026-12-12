@@ -36,20 +36,17 @@ func (m *MySQL) Install(_ *harness.TestContext) error {
 	if m.opts.Namespace == "" {
 		return fmt.Errorf("mysql namespace is required")
 	}
-	// Marked before applying so a partially applied manifest is still cleaned up.
 	m.installed = true
 
 	if err := util.Step("apply mysql manifest", func() error {
 		return harness.ApplyManifest(m.opts.Namespace, mysqlManifest)
 	}); err != nil {
-		m.Cleanup()
 		return err
 	}
 
 	if err := util.Step("wait for mysql pod ready", func() error {
 		return harness.WaitForReady(m.opts.Namespace, mysqlSelector)
 	}); err != nil {
-		m.Cleanup()
 		return err
 	}
 

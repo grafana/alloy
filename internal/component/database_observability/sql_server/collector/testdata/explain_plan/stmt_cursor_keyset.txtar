@@ -1,0 +1,64 @@
+SQL Server showplan XML generated from a cursor declaration shaped like:
+
+```
+DECLARE customer_orders CURSOR KEYSET FOR
+SELECT OrderID, Total
+FROM Orders
+WHERE CustomerID = 42
+```
+
+Keyset cursors populate the tempdb worktable (index CWT_PrimaryKey) with the
+matching keys only. Their FetchQuery joins each worktable row back to the base
+table to read its current column values, so the worktable read sits inside a
+join rather than at the root of the fetch plan.
+
+-- stmt_cursor_keyset.xml --
+<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan">
+  <BatchSequence>
+    <Batch>
+      <Statements>
+        <StmtCursor StatementText="DECLARE customer_orders CURSOR KEYSET FOR SELECT OrderID, Total FROM Orders WHERE CustomerID = 42" StatementId="1" StatementCompId="1" StatementType="DECLARE CURSOR">
+          <CursorPlan CursorName="customer_orders" CursorActualType="Keyset" CursorRequestedType="Keyset" CursorConcurrency="Optimistic" ForwardOnly="false">
+            <Operation OperationType="PopulateQuery">
+              <QueryPlan>
+                <RelOp PhysicalOp="Clustered Index Insert" LogicalOp="Insert" EstimateRows="15" EstimatedTotalSubtreeCost="0.02">
+                  <OutputList />
+                  <Update>
+                    <Object Database="[tempdb]" Index="[CWT_PrimaryKey]" Storage="RowStore" />
+                    <RelOp PhysicalOp="Index Seek" LogicalOp="Index Seek" EstimateRows="15" EstimatedTotalSubtreeCost="0.006">
+                      <OutputList />
+                      <IndexScan Ordered="1" ScanDirection="FORWARD">
+                        <Object Database="[Shop]" Schema="[dbo]" Table="[Orders]" Index="[IX_Orders_CustomerID]" IndexKind="NonClustered" Storage="RowStore" />
+                      </IndexScan>
+                    </RelOp>
+                  </Update>
+                </RelOp>
+              </QueryPlan>
+            </Operation>
+            <Operation OperationType="FetchQuery">
+              <QueryPlan>
+                <RelOp PhysicalOp="Nested Loops" LogicalOp="Inner Join" EstimateRows="1" EstimatedTotalSubtreeCost="0.007">
+                  <OutputList />
+                  <NestedLoops Optimized="0">
+                    <RelOp PhysicalOp="Clustered Index Seek" LogicalOp="Clustered Index Seek" EstimateRows="1" EstimatedTotalSubtreeCost="0.0033">
+                      <OutputList />
+                      <IndexScan Ordered="1" ScanDirection="FORWARD">
+                        <Object Database="[tempdb]" Index="[CWT_PrimaryKey]" Storage="RowStore" />
+                      </IndexScan>
+                    </RelOp>
+                    <RelOp PhysicalOp="Clustered Index Seek" LogicalOp="Clustered Index Seek" EstimateRows="1" EstimatedTotalSubtreeCost="0.0033">
+                      <OutputList />
+                      <IndexScan Ordered="1" ScanDirection="FORWARD">
+                        <Object Database="[Shop]" Schema="[dbo]" Table="[Orders]" Index="[PK_Orders]" IndexKind="Clustered" Storage="RowStore" />
+                      </IndexScan>
+                    </RelOp>
+                  </NestedLoops>
+                </RelOp>
+              </QueryPlan>
+            </Operation>
+          </CursorPlan>
+        </StmtCursor>
+      </Statements>
+    </Batch>
+  </BatchSequence>
+</ShowPlanXML>

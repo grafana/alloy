@@ -63,12 +63,12 @@ func (k *KafkaGen) Install(_ *harness.TestContext) error {
 		kafkaGenTopicPlaceholder, k.opts.Topic,
 		kafkaGenGroupPlaceholder, k.opts.Group,
 	).Replace(kafkaGenManifest)
+	k.installed = true
 	if err := util.Step("apply kafka-gen manifest", func() error {
 		return harness.ApplyManifest(kafka.opts.Namespace, k.manifest)
 	}); err != nil {
 		return err
 	}
-	k.installed = true
 	return util.Step("wait for kafka-gen pod ready", func() error {
 		return harness.WaitForReady(kafka.opts.Namespace, kafkaGenSelector)
 	})
