@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grafana/alloy/internal/component/pyroscope"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/prometheus/common/model"
@@ -645,4 +646,28 @@ func BenchmarkPopulateLabels(b *testing.B) {
 			b.Fail()
 		}
 	}
+}
+
+func TestNewTargetHashTenantID(t *testing.T) {
+	newTarget := func(tenant string, includeLabel bool) *Target {
+		m := map[string]string{
+			model.AddressLabel:    "localhost:9090",
+			model.SchemeLabel:     "http",
+			model.MetricNameLabel: pprofProcessCPU,
+			serviceNameLabel:      "svc",
+		}
+		if includeLabel {
+			m[pyroscope.LabelNameTenantID] = tenant
+		}
+		return NewTarget(labels.FromMap(m), url.Values{})
+	}
+
+	baseTarget := newTarget("", false)
+	tenantATarget := newTarget("tenant-a", true)
+	tenantBTarget := newTarget("tenant-b", true)
+	emptyTenantTarget := newTarget("", true)
+
+	require.NotEqual(t, baseTarget.Hash(), tenantATarget.Hash())
+	require.NotEqual(t, tenantATarget.Hash(), tenantBTarget.Hash())
+	require.Equal(t, baseTarget.Hash(), emptyTenantTarget.Hash())
 }
