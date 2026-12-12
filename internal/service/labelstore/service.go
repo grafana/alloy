@@ -209,6 +209,19 @@ func (s *Service) GetOrAddGlobalRefID(l labels.Labels) uint64 {
 	return s.globalRefID
 }
 
+// GetGlobalRefID returns the global refid for a labelset, or 0 if there is
+// none. Unlike GetOrAddGlobalRefID, it does not create an id.
+func (s *Service) GetGlobalRefID(l labels.Labels) uint64 {
+	if l.IsEmpty() {
+		return 0
+	}
+
+	s.mut.Lock()
+	defer s.mut.Unlock()
+
+	return s.labelsHashToGlobal[l.Hash()]
+}
+
 // GetLocalRefID returns the local refid for a component global combo, or 0 if not found
 func (s *Service) GetLocalRefID(componentID string, globalRefID uint64) uint64 {
 	s.mut.Lock()
@@ -342,6 +355,10 @@ func (d disabledStore) AddLocalLink(componentID string, globalRefID uint64, loca
 }
 
 func (d disabledStore) GetOrAddGlobalRefID(l labels.Labels) uint64 {
+	return 0
+}
+
+func (d disabledStore) GetGlobalRefID(l labels.Labels) uint64 {
 	return 0
 }
 

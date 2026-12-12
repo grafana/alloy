@@ -53,9 +53,9 @@ func TestOtelcolDefaultEngine(t *testing.T) {
 			"example_exponential_histogram",
 			"example_exponential_float_histogram",
 		}
-		mimir.QueryMetrics(t, "otlp-to-prom", append(append([]string{"example_updowncounter"}, positiveMetrics...), histogramMetrics...))
-		mimir.QueryPositive(t, "otlp-to-prom", positiveMetrics)
-		mimir.QueryHistograms(t, "otlp-to-prom", histogramMetrics, func(c *assert.CollectT, sample deps.HistogramSample) {
+		mimir.AssertMetricNames(t, "otlp-to-prom", append(append([]string{"example_updowncounter"}, positiveMetrics...), histogramMetrics...))
+		mimir.AssertSamplesPositive(t, "otlp-to-prom", positiveMetrics)
+		mimir.AssertHistograms(t, "otlp-to-prom", histogramMetrics, func(c *assert.CollectT, sample deps.HistogramSample) {
 			assert.Greaterf(c, sample.Count, 10.0, "%s: count", sample.Name())
 			assert.Greaterf(c, sample.Sum, 10.0, "%s: sum", sample.Name())
 			assert.NotEmptyf(c, sample.Buckets, "%s: buckets", sample.Name())
@@ -65,7 +65,7 @@ func TestOtelcolDefaultEngine(t *testing.T) {
 	t.Run("AlloySelfMetrics", func(t *testing.T) {
 		// The k8s-monitoring chart's allow list relies on these:
 		// https://github.com/grafana/k8s-monitoring-helm/blob/main/charts/k8s-monitoring-v1/default_allow_lists/alloy_integration.yaml
-		mimir.QueryMetrics(t, "alloy-self", []string{
+		mimir.AssertMetricNames(t, "alloy-self", []string{
 			"otelcol_exporter_send_failed_spans_total",
 			"otelcol_exporter_sent_spans_total",
 			"otelcol_processor_batch_batch_send_size_bucket",
@@ -75,7 +75,7 @@ func TestOtelcolDefaultEngine(t *testing.T) {
 			"otelcol_receiver_refused_spans_total",
 		})
 		// Spans go to one exporter that succeeds and one that fails.
-		mimir.QueryPositive(t, "alloy-self", []string{
+		mimir.AssertSamplesPositive(t, "alloy-self", []string{
 			"otelcol_exporter_sent_spans_total",
 			"otelcol_exporter_send_failed_spans_total",
 		})

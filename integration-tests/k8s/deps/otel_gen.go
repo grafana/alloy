@@ -50,12 +50,12 @@ func (o *OtelGen) Install(_ *harness.TestContext) error {
 		return fmt.Errorf("otel-gen endpoint is required")
 	}
 	o.manifest = strings.ReplaceAll(otelGenManifest, otelGenEndpointPlaceholder, o.opts.Endpoint)
+	o.installed = true
 	if err := util.Step("apply otel-gen manifest", func() error {
 		return harness.ApplyManifest(o.opts.Namespace, o.manifest)
 	}); err != nil {
 		return err
 	}
-	o.installed = true
 	return util.Step("wait for otel-gen pod ready", func() error {
 		return harness.WaitForReady(o.opts.Namespace, otelGenSelector)
 	})
@@ -80,17 +80,21 @@ func AssertOtelGenMetrics(t *testing.T, mimir *Mimir, testName string) {
 		"example_histogram_bucket",
 		"example_float_histogram_bucket",
 	}
-	// otel-gen only ever subtracts from this one, so its samples are negative
-	// and it can't go through QueryPositive.
+	// otel-gen only ever subtracts from this one, so its samples are negative.
 	negativeMetrics := []string{"example_updowncounter"}
 	histogramMetrics := []string{
 		"example_exponential_histogram",
 		"example_exponential_float_histogram",
 	}
 
-	mimir.QueryMetrics(t, testName, append(append(append([]string{}, floatMetrics...), negativeMetrics...), histogramMetrics...))
-	mimir.QueryPositive(t, testName, floatMetrics)
-	mimir.QueryHistograms(t, testName, histogramMetrics, func(c *assert.CollectT, sample HistogramSample) {
+	mimir.AssertMetricNames(t, testName, append(append(append([]string{}, floatMetrics...), negativeMetrics...), histogramMetrics...))
+	mimir.AssertSamplesPositive(t, testName, floatMetrics)
+	mimir.AssertSamples(t, testName, negativeMetrics, func(c *assert.CollectT, metric string, samples []Sample) {
+		for _, sample := range samples {
+			assert.Lessf(c, sample.Value, 0.0, "%s: expected a negative sample", metric)
+		}
+	})
+	mimir.AssertHistograms(t, testName, histogramMetrics, func(c *assert.CollectT, sample HistogramSample) {
 		assert.Greaterf(c, sample.Count, 10.0, "%s: count", sample.Name())
 		assert.Greaterf(c, sample.Sum, 10.0, "%s: sum", sample.Name())
 		assert.NotEmptyf(c, sample.Buckets, "%s: buckets", sample.Name())

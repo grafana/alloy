@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/grafana/ckit/peer"
 	"github.com/grafana/ckit/shard"
 	"github.com/grafana/loki/pkg/push"
+	pg_collector "github.com/prometheus-community/postgres_exporter/collector"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
@@ -114,6 +116,8 @@ func Test_defaultExclusions(t *testing.T) {
 		"azure_sys",
 		"cloudsqladmin",
 		"rdsadmin",
+		"template0",
+		"template1",
 	}, args.ExcludeDatabases)
 
 	assert.Equal(t, []string{
@@ -607,8 +611,8 @@ func TestQuerySamples_ExcludeCurrentUser_LocalPrecedence(t *testing.T) {
 
 	// regexes for the query_samples collector to verify users clause
 	const (
-		regexNoCurrentUser   = `AND d\.datname NOT IN \('azure_maintenance', 'alloydbadmin', 'alloydbmetadata', 'azure_sys', 'cloudsqladmin', 'rdsadmin'\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
-		regexWithCurrentUser = `AND d\.datname NOT IN \('azure_maintenance', 'alloydbadmin', 'alloydbmetadata', 'azure_sys', 'cloudsqladmin', 'rdsadmin'\)\s*AND s\.usesysid != \(select oid from pg_roles where rolname = current_user\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
+		regexNoCurrentUser   = `AND d\.datname NOT IN \('azure_maintenance', 'alloydbadmin', 'alloydbmetadata', 'azure_sys', 'cloudsqladmin', 'rdsadmin', 'template0', 'template1'\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
+		regexWithCurrentUser = `AND d\.datname NOT IN \('azure_maintenance', 'alloydbadmin', 'alloydbmetadata', 'azure_sys', 'cloudsqladmin', 'rdsadmin', 'template0', 'template1'\)\s*AND s\.usesysid != \(select oid from pg_roles where rolname = current_user\)\s*AND s\.usename NOT IN \(%s\)\s*\z`
 	)
 
 	t.Run("local override unset inherits top-level cascade", func(t *testing.T) {
@@ -1462,7 +1466,7 @@ func Test_databaseInstanceBlocks(t *testing.T) {
 		`
 		var args Arguments
 		err := syntax.Unmarshal([]byte(cfg), &args)
-		require.ErrorContains(t, err, "resolve to the same server")
+		require.EqualError(t, err, `database_instance blocks "orders" and "orders_replica" resolve to the same server`)
 	})
 
 	t.Run("targets is not a valid attribute of database_instance blocks", func(t *testing.T) {
@@ -2383,7 +2387,7 @@ func Test_resolveExporterArgs(t *testing.T) {
 		require.ErrorContains(t, err, "enabled_collectors cannot be set when disable_default_metrics is true")
 	})
 
-	t.Run("database and user exclusions inherit top-level exclusions when nested exclusions are unset", func(t *testing.T) {
+	t.Run("user exclusions inherit top-level exclusions when nested exclusions are unset, leaving the nested block unchanged", func(t *testing.T) {
 		userBlock := &PrometheusExporterArguments{
 			StatStatementFlags: &exporter_postgres.StatStatementFlags{
 				Limit: 50,
@@ -2399,14 +2403,6 @@ func Test_resolveExporterArgs(t *testing.T) {
 			sql.NullString{String: "current_user", Valid: true},
 		)
 
-		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
-			"top_level",
-		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
-		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
-			"top_level",
-		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
 		assert.Equal(t, []string{
 			"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin",
 			"top_level_user", "current_user",
@@ -2437,11 +2433,11 @@ func Test_resolveExporterArgs(t *testing.T) {
 		)
 
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 			"autodiscovery_only",
 		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 			"stat_statements_only",
 		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
 		assert.Equal(t, []string{
@@ -2485,10 +2481,10 @@ func Test_resolveExporterArgs(t *testing.T) {
 		)
 
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
+			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1",
 		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
 		assert.Equal(t, []string{
 			"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin",
@@ -2496,21 +2492,7 @@ func Test_resolveExporterArgs(t *testing.T) {
 		}, exporterArgs.StatStatementFlags.ExcludeUsers)
 	})
 
-	t.Run("database and user exclusions preserve default exclusions without configuration", func(t *testing.T) {
-		exporterArgs := applyExporterExclusions(resolveExporterArgs(nil), nil, nil, nil, nil, sql.NullString{})
-
-		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
-		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
-		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin",
-		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
-		assert.Equal(t, []string{
-			"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin",
-		}, exporterArgs.StatStatementFlags.ExcludeUsers)
-	})
-
-	t.Run("include_databases and include_users remove matching default exclusions from exporter", func(t *testing.T) {
+	t.Run("include_databases sets the autodiscovery allowlist and include_users removes matching default user exclusions", func(t *testing.T) {
 		exporterArgs := applyExporterExclusions(
 			resolveExporterArgs(nil),
 			defaultExcludedDatabases(),
@@ -2522,15 +2504,100 @@ func Test_resolveExporterArgs(t *testing.T) {
 
 		assert.Equal(t, []string{"rdsadmin", "app_db"}, exporterArgs.AutoDiscovery.DatabaseAllowlist)
 		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin",
-		}, exporterArgs.AutoDiscovery.DatabaseDenylist)
-		assert.Equal(t, []string{
-			"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin",
-		}, exporterArgs.StatStatementFlags.ExcludeDatabases)
-		assert.Equal(t, []string{
 			"azuresu", "cloudsqladmin", "db-o11y",
 		}, exporterArgs.StatStatementFlags.ExcludeUsers)
 	})
+}
+
+func Test_buildExporterCollectorFilters(t *testing.T) {
+	excludedDatabases := []string{"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "rdsadmin", "template0", "template1"}
+	excludedUsers := []string{"azuresu", "cloudsqladmin", "db-o11y", "rdsadmin", "alloy_monitor"}
+
+	tests := []struct {
+		name             string
+		config           string
+		includeDatabases []string
+		// excludeDatabases is expected in the autodiscovery denylist and in the
+		// stat_statements, stat_database and locks exclusions alike, because
+		// none of the configs set a nested prometheus_exporter exclusion list.
+		excludeDatabases []string
+		includeUsers     []string
+	}{
+		{
+			name:             "defaults exclude the same databases everywhere and include none",
+			excludeDatabases: excludedDatabases,
+		},
+		{
+			name: "top-level database filters reach the autodiscovery denylist and all three collectors",
+			config: `
+				include_databases = ["orders"]
+				exclude_databases = ["legacy"]
+			`,
+			includeDatabases: []string{"orders"},
+			excludeDatabases: append(slices.Clone(excludedDatabases), "legacy"),
+		},
+		{
+			name:             "an included default-excluded database is removed from every exclusion list",
+			config:           `include_databases = ["orders", "rdsadmin"]`,
+			includeDatabases: []string{"orders", "rdsadmin"},
+			excludeDatabases: []string{"azure_maintenance", "alloydbadmin", "alloydbmetadata", "azure_sys", "cloudsqladmin", "template0", "template1"},
+		},
+		{
+			name: "a nested autodiscovery allowlist doesn't reach the collector filters",
+			config: `
+				prometheus_exporter {
+					autodiscovery {
+						database_allowlist = ["orders", "rdsadmin"]
+					}
+				}
+			`,
+			excludeDatabases: excludedDatabases,
+		},
+		{
+			name:             "an included current user stays in include_users and in exclude_users",
+			config:           `include_users = ["app_user", "alloy_monitor"]`,
+			excludeDatabases: excludedDatabases,
+			includeUsers:     []string{"app_user", "alloy_monitor"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := `
+				data_source_name = "postgresql://user:pass@localhost:5432/db"
+				forward_to       = []
+			` + tt.config
+			var args Arguments
+			require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+			exporterArgs := applyExporterExclusions(
+				resolveExporterArgs(args.PrometheusExporter),
+				args.ExcludeDatabases,
+				args.IncludeDatabases,
+				args.ExcludeUsers,
+				args.IncludeUsers,
+				sql.NullString{String: "alloy_monitor", Valid: true},
+			)
+
+			assert.Equal(t, tt.excludeDatabases, exporterArgs.AutoDiscovery.DatabaseDenylist)
+			assert.Equal(t, exporterCollectorFilters{
+				statStatements: pg_collector.StatStatementsConfig{
+					Limit:            100,
+					IncludeDatabases: tt.includeDatabases,
+					ExcludeDatabases: tt.excludeDatabases,
+					IncludeUsers:     tt.includeUsers,
+					ExcludeUsers:     excludedUsers,
+				},
+				statDatabase: pg_collector.StatDatabaseConfig{
+					IncludeDatabases: tt.includeDatabases,
+					ExcludeDatabases: tt.excludeDatabases,
+				},
+				locks: pg_collector.LocksConfig{
+					IncludeDatabases: tt.includeDatabases,
+					ExcludeDatabases: tt.excludeDatabases,
+				},
+			}, buildExporterCollectorFilters(args, exporterArgs))
+		})
+	}
 }
 
 func Test_query_details_stat_statements_different_limits_warning(t *testing.T) {
@@ -2870,4 +2937,61 @@ func TestValidate_IncludeAndExcludeDatabasesAndUsers(t *testing.T) {
 		require.Equal(t, []string{"app_db"}, args.IncludeDatabases)
 		require.Equal(t, []string{"app_user"}, args.IncludeUsers)
 	})
+
+	t.Run("accepts include lists overlapping nested stat_statements exclude lists", func(t *testing.T) {
+		cfg := `
+			data_source_name  = "postgresql://user:pass@localhost:5432/db"
+			forward_to        = []
+			include_databases = ["app_db", "shared_db"]
+			include_users     = ["app_user", "shared_user"]
+			prometheus_exporter {
+				stat_statements {
+					exclude_databases = ["shared_db"]
+					exclude_users     = ["shared_user"]
+				}
+			}
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		require.Equal(t, []string{"app_db", "shared_db"}, args.IncludeDatabases)
+		require.Equal(t, []string{"app_user", "shared_user"}, args.IncludeUsers)
+	})
+}
+
+func TestValidate_DSNParseErrorOmitsCredentials(t *testing.T) {
+	tests := []struct {
+		name    string
+		dsn     string
+		secrets []string
+	}{
+		{
+			// The URL parser reads ":s3" as an invalid port, which it quotes
+			// together with the whole DSN.
+			name:    "unescaped slash in the password",
+			dsn:     "postgres://app:s3/cr3t@db.example.com/orders",
+			secrets: []string{"s3/cr3t", ":s3", "cr3t"},
+		},
+		{
+			name:    "encoded space in the password",
+			dsn:     "postgres://app:s3%20cr3t@db.example.com/orders",
+			secrets: []string{"s3 cr3t", "s3%20cr3t", "cr3t"},
+		},
+	}
+
+	for _, tc := range tests {
+		forms := map[string]Arguments{
+			"data_source_name":        {DataSourceName: alloytypes.Secret(tc.dsn)},
+			"database_instance block": {Databases: []DatabaseArguments{{Name: "orders", DataSourceName: alloytypes.Secret(tc.dsn)}}},
+		}
+		for form, args := range forms {
+			t.Run(tc.name+"/"+form, func(t *testing.T) {
+				err := args.Validate()
+				require.ErrorContains(t, err, "cannot parse DSN")
+				require.NotContains(t, err.Error(), tc.dsn)
+				for _, secret := range tc.secrets {
+					require.NotContains(t, err.Error(), secret)
+				}
+			})
+		}
+	}
 }
