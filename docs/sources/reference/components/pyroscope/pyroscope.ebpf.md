@@ -263,6 +263,8 @@ If a process's container ID matches a target's container ID label, the component
 If a process's PID matches a target's process PID label, the component aggregates the stack traces per target by process PID.
 Otherwise the process isn't profiled.
 
+`pyroscope.ebpf` preserves the `__tenant_id__` label from discovered targets so downstream `pyroscope.write` components can set the `X-Scope-OrgID` header dynamically.
+
 ### Service name
 
 Every profile carries a `service_name` label.

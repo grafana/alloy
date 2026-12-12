@@ -3,6 +3,7 @@ package discovery
 import (
 	"testing"
 
+	"github.com/grafana/alloy/internal/component/pyroscope"
 	"github.com/stretchr/testify/require"
 )
 
@@ -88,4 +89,20 @@ func TestPreferPIDOverContainerID(t *testing.T) {
 	target2 := tf.FindTarget(1801265, "")
 	require.NotNil(t, target2)
 	require.Same(t, target2, target)
+}
+
+func TestNewTargetPreservesTenantID(t *testing.T) {
+	target := NewTarget("", 0, DiscoveredTarget{
+		"service_name":                "my-service",
+		pyroscope.LabelName:           "process_cpu",
+		pyroscope.LabelNameTenantID:   "tenant-a",
+		"__meta_kubernetes_namespace": "default",
+		"__custom_internal__":         "drop-me",
+	})
+
+	require.Equal(t, "my-service", target.labels.Get("service_name"))
+	require.Equal(t, "process_cpu", target.labels.Get(pyroscope.LabelName))
+	require.Equal(t, "tenant-a", target.labels.Get(pyroscope.LabelNameTenantID))
+	require.False(t, target.labels.Has("__meta_kubernetes_namespace"))
+	require.False(t, target.labels.Has("__custom_internal__"))
 }

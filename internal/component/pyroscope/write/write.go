@@ -250,6 +250,7 @@ func (f *fanOutClient) Push(
 		)
 	}()
 
+	tenantID := req.Header().Get(pyroscope.HeaderTenantID)
 	for _, ec := range f.endpoints {
 		var (
 			ec      = ec
@@ -267,6 +268,9 @@ func (f *fanOutClient) Push(
 			req := connect.NewRequest(req.Msg)
 			for k, v := range ec.options.Headers {
 				req.Header().Set(k, v)
+			}
+			if tenantID != "" {
+				req.Header().Set(pyroscope.HeaderTenantID, tenantID)
 			}
 			for {
 				err = func() error {
@@ -368,9 +372,14 @@ func (f *fanOutClient) Append(ctx context.Context, lbs labels.Labels, samples []
 		protoLabels  = make([]*typesv1.LabelPair, 0, lbs.Len()+len(f.config.ExternalLabels))
 		protoSamples = make([]*pushv1.RawSample, 0, len(samples))
 		lbsBuilder   = labels.NewBuilder(labels.EmptyLabels())
+		tenantID     string
 	)
 
 	lbs.Range(func(label labels.Label) {
+		if label.Name == pyroscope.LabelNameTenantID {
+			tenantID = label.Value
+			return
+		}
 		// filter reserved labels, with exceptions for __name__ and __delta__.
 		if strings.HasPrefix(label.Name, model.ReservedLabelPrefix) &&
 			label.Name != model.MetricNameLabel &&
@@ -395,12 +404,16 @@ func (f *fanOutClient) Append(ctx context.Context, lbs labels.Labels, samples []
 			RawProfile: sample.RawProfile,
 		})
 	}
-	// push to all clients
-	_, err := f.Push(ctx, connect.NewRequest(&pushv1.PushRequest{
+	pushReq := connect.NewRequest(&pushv1.PushRequest{
 		Series: []*pushv1.RawProfileSeries{
 			{Labels: protoLabels, Samples: protoSamples},
 		},
-	}))
+	})
+	if tenantID != "" {
+		pushReq.Header().Set(pyroscope.HeaderTenantID, tenantID)
+	}
+	// push to all clients
+	_, err := f.Push(ctx, pushReq)
 	return err
 }
 
@@ -471,7 +484,12 @@ func (f *fanOutClient) AppendIngest(ctx context.Context, profile *pyroscope.Inco
 		return fmt.Errorf("invalid labels in profile: %w", err)
 	}
 
+	var tenantID string
 	finalLabels.Range(func(l labels.Label) {
+		if l.Name == pyroscope.LabelNameTenantID {
+			tenantID = l.Value
+			return
+		}
 		ls.Add(l.Name, l.Value)
 	})
 
@@ -520,6 +538,9 @@ func (f *fanOutClient) AppendIngest(ctx context.Context, profile *pyroscope.Inco
 					// set headers from endpoint
 					for k, v := range ec.options.Headers {
 						req.Header.Set(k, v)
+					}
+					if tenantID != "" {
+						req.Header.Set(pyroscope.HeaderTenantID, tenantID)
 					}
 
 					// now set profile content type, overwrite what existed

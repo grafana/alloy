@@ -77,6 +77,20 @@ func TestLabelsForProfileDoesNotOverrideScopeLabels(t *testing.T) {
 	require.Equal(t, "user-version", lbs.Get(pyroscope.LabelOtelScopeVersion))
 }
 
+func TestLabelsForProfilePreservesTenantID(t *testing.T) {
+	target := discovery.NewTargetFromMap(map[string]string{
+		labelServiceName:              "java-service",
+		pyroscope.LabelNameTenantID:   "tenant-a",
+		"__meta_kubernetes_namespace": "default",
+	})
+
+	lbs := labelsForProfile(target, "jdk.ExecutionSample", "process_cpu")
+
+	require.Equal(t, "java-service", lbs.Get(labelServiceName))
+	require.Equal(t, "tenant-a", lbs.Get(pyroscope.LabelNameTenantID))
+	require.False(t, lbs.Has("__meta_kubernetes_namespace"))
+}
+
 func newTestProfilingLoop(_ *testing.T, profiler *mockProfiler, appendable pyroscope.Appendable) *profilingLoop {
 	reg := prometheus.NewRegistry()
 	output := pyroscope.NewFanout([]pyroscope.Appendable{appendable}, "test-appendable", reg)
