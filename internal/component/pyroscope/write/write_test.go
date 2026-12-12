@@ -509,6 +509,91 @@ func (s *AppendIngestTestSuite) TestLabelTransformation() {
 	s.Equal(int32(1), s.requestCount.Load())
 }
 
+func (s *AppendIngestTestSuite) TestTenantID() {
+	testCases := []struct {
+		name           string
+		staticHeaders  map[string]string
+		profileLabels  map[string]string
+		expectedHeader string
+	}{
+		{
+			name:          "tenant_id label sets X-Scope-OrgID header",
+			staticHeaders: nil,
+			profileLabels: map[string]string{
+				"__name__":                  "my.awesome.app.cpu",
+				"service_name":              "my-service",
+				pyroscope.LabelNameTenantID: "tenant-a",
+			},
+			expectedHeader: "tenant-a",
+		},
+		{
+			name:          "tenant_id overrides static header",
+			staticHeaders: map[string]string{pyroscope.HeaderTenantID: "default-tenant"},
+			profileLabels: map[string]string{
+				"__name__":                  "my.awesome.app.cpu",
+				"service_name":              "my-service",
+				pyroscope.LabelNameTenantID: "tenant-a",
+			},
+			expectedHeader: "tenant-a",
+		},
+		{
+			name:          "falls back to static header when tenant_id absent",
+			staticHeaders: map[string]string{pyroscope.HeaderTenantID: "default-tenant"},
+			profileLabels: map[string]string{
+				"__name__":     "my.awesome.app.cpu",
+				"service_name": "my-service",
+			},
+			expectedHeader: "default-tenant",
+		},
+		{
+			name:          "falls back to static header when tenant_id empty",
+			staticHeaders: map[string]string{pyroscope.HeaderTenantID: "default-tenant"},
+			profileLabels: map[string]string{
+				"__name__":                  "my.awesome.app.cpu",
+				"service_name":              "my-service",
+				pyroscope.LabelNameTenantID: "",
+			},
+			expectedHeader: "default-tenant",
+		},
+		{
+			name:          "no header when tenant_id and static header absent",
+			staticHeaders: nil,
+			profileLabels: map[string]string{
+				"__name__":     "my.awesome.app.cpu",
+				"service_name": "my-service",
+			},
+			expectedHeader: "",
+		},
+	}
+
+	for _, tc := range testCases {
+		s.Run(tc.name, func() {
+			var gotHeader string
+			var gotNameQuery string
+			server := s.newServer(func(w http.ResponseWriter, r *http.Request) {
+				gotHeader = r.Header.Get(pyroscope.HeaderTenantID)
+				gotNameQuery = r.URL.Query().Get("name")
+				w.WriteHeader(http.StatusOK)
+			})
+
+			s.newComponent(Arguments{
+				Endpoints: []*EndpointOptions{s.newEndpoint(server, tc.staticHeaders)},
+			})
+
+			err := s.export.Receiver.Appender().AppendIngest(s.ctx, s.newProfile(tc.profileLabels))
+			s.Require().NoError(err)
+
+			ls, err := labelset.Parse(gotNameQuery)
+			s.Require().NoError(err)
+			gotLabels := ls.Labels()
+
+			s.Equal(tc.expectedHeader, gotHeader)
+			s.NotContains(gotLabels, pyroscope.LabelNameTenantID)
+			s.Equal("my-service", gotLabels["service_name"])
+		})
+	}
+}
+
 func (s *AppendIngestTestSuite) TestInvalidLabels() {
 	server := s.newServer(nil)
 	argument := Arguments{
@@ -866,6 +951,118 @@ func Test_Write_FanOut_ValidateLabels(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func Test_Write_Append_TenantID(t *testing.T) {
+	testCases := []struct {
+		name           string
+		staticHeaders  map[string]string
+		inputLabels    map[string]string
+		expectedHeader string
+	}{
+		{
+			name:          "tenant_id label sets X-Scope-OrgID header",
+			staticHeaders: nil,
+			inputLabels: map[string]string{
+				"__name__":                  "test",
+				"service_name":              "my-service",
+				pyroscope.LabelNameTenantID: "tenant-a",
+			},
+			expectedHeader: "tenant-a",
+		},
+		{
+			name:          "tenant_id overrides static header",
+			staticHeaders: map[string]string{pyroscope.HeaderTenantID: "default-tenant"},
+			inputLabels: map[string]string{
+				"__name__":                  "test",
+				"service_name":              "my-service",
+				pyroscope.LabelNameTenantID: "tenant-a",
+			},
+			expectedHeader: "tenant-a",
+		},
+		{
+			name:          "falls back to static header when tenant_id absent",
+			staticHeaders: map[string]string{pyroscope.HeaderTenantID: "default-tenant"},
+			inputLabels: map[string]string{
+				"__name__":     "test",
+				"service_name": "my-service",
+			},
+			expectedHeader: "default-tenant",
+		},
+		{
+			name:          "falls back to static header when tenant_id empty",
+			staticHeaders: map[string]string{pyroscope.HeaderTenantID: "default-tenant"},
+			inputLabels: map[string]string{
+				"__name__":                  "test",
+				"service_name":              "my-service",
+				pyroscope.LabelNameTenantID: "",
+			},
+			expectedHeader: "default-tenant",
+		},
+		{
+			name:          "no header when tenant_id and static header absent",
+			staticHeaders: nil,
+			inputLabels: map[string]string{
+				"__name__":     "test",
+				"service_name": "my-service",
+			},
+			expectedHeader: "",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotHeader string
+			var gotLabels []*typesv1.LabelPair
+			_, handler := pushv1connect.NewPusherServiceHandler(PushFunc(
+				func(_ context.Context, req *connect.Request[pushv1.PushRequest]) (*connect.Response[pushv1.PushResponse], error) {
+					gotHeader = req.Header().Get(pyroscope.HeaderTenantID)
+					gotLabels = req.Msg.Series[0].Labels
+					return &connect.Response[pushv1.PushResponse]{}, nil
+				},
+			))
+			server := httptest.NewServer(handler)
+			t.Cleanup(server.Close)
+
+			arg := DefaultArguments()
+			arg.Endpoints = []*EndpointOptions{{
+				URL:           server.URL,
+				RemoteTimeout: GetDefaultEndpointOptions().RemoteTimeout,
+				Headers:       tc.staticHeaders,
+			}}
+
+			var wg sync.WaitGroup
+			var export Exports
+			wg.Add(1)
+			c, err := New(
+				pyrotestlogger.TestLogger(t),
+				noop.Tracer{},
+				prometheus.NewRegistry(),
+				func(e Exports) {
+					defer wg.Done()
+					export = e
+				},
+				"Alloy/239",
+				"",
+				arg,
+			)
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			go c.Run(ctx)
+			wg.Wait()
+
+			err = export.Receiver.Appender().Append(t.Context(), labels.FromMap(tc.inputLabels), []*pyroscope.RawSample{
+				{ID: "test-request-id", RawProfile: []byte("pprofraw")},
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.expectedHeader, gotHeader)
+			require.Equal(t, []*typesv1.LabelPair{
+				{Name: "__name__", Value: "test"},
+				{Name: "service_name", Value: "my-service"},
+			}, gotLabels)
 		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/grafana/alloy/internal/component/pyroscope"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 )
@@ -35,7 +36,8 @@ func NewTarget(cid containerID, pid uint32, target DiscoveredTarget) *Target {
 	lset := make(map[string]string, len(target))
 	for k, v := range target {
 		if strings.HasPrefix(k, model.ReservedLabelPrefix) &&
-			k != "__name__" {
+			k != pyroscope.LabelName &&
+			(k != pyroscope.LabelNameTenantID || v == "") {
 
 			continue
 		}

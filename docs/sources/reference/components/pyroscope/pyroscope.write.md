@@ -19,6 +19,9 @@ When `pyroscope.write` forwards profiles, it drops all labels that start with a 
 - `__name__`, because it identifies the profile type.
 - `__delta__`, because delta profiles require it.
 
+If a profile includes a non-empty `__tenant_id__` label, `pyroscope.write` sets the `X-Scope-OrgID` HTTP header to its value on outgoing requests before dropping `__tenant_id__`, overriding any static `X-Scope-OrgID` value in `endpoint.headers`.
+If `__tenant_id__` is absent or empty, `pyroscope.write` drops `__tenant_id__` and applies any static `X-Scope-OrgID` value in `endpoint.headers` as a fallback.
+
 You can specify multiple `pyroscope.write` components by giving them different labels.
 
 {{< admonition type="note" >}}
