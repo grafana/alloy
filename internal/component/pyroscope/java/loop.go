@@ -217,6 +217,9 @@ func labelsForProfile(target discovery.Target, jfrEvent, metric string) labels.L
 	if ls.Get(labelServiceName) == "" {
 		ls.Set(labelServiceName, inferServiceName(target))
 	}
+	if tenantID, ok := target.Get(pyroscope.LabelNameTenantID); ok && tenantID != "" {
+		ls.Set(pyroscope.LabelNameTenantID, tenantID)
+	}
 	pyroscope.AddScopeLabels(ls, pyroscope.ScopeNameJava)
 	return ls.Labels()
 }
