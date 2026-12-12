@@ -40,6 +40,7 @@ jobs:
           echo "Dry run enabled for $REF_NAME. The following would run:"
           echo "  - Publish Linux container images"
           echo "  - Publish Windows container image"
+          echo "  - Build Linux and FreeBSD binaries and Linux packages"
           echo "  - Build macOS binaries on a native macOS runner"
           echo "  - Build and sign Windows executables and installer"
           echo "  - Upload release artifacts to GitHub"
@@ -94,8 +95,8 @@ jobs:
       img-name: alloy
       ref: ${{ github.ref_name }}
 
-  # The UI is built once and shared by build_alloy and build_alloy_darwin, so
-  # every release binary embeds the same UI assets.
+  # The UI is built once and shared by every job that builds a release binary.
+  # This way every release binary embeds the same UI assets.
   build_ui:
     name: Build Alloy UI
     container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
@@ -126,13 +127,26 @@ jobs:
         path: ./internal/web/ui/dist
         if-no-files-found: error
 
-  build_alloy:
-    name: Build Alloy
+  # Each release binary is built in its own job, so the slow Go builds run in parallel.
+  build_alloy_binaries:
+    name: Build Alloy (${{ matrix.target }})
     container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
     runs-on:
       labels: github-hosted-ubuntu-x64-large
     needs:
     - build_ui
+    strategy:
+      # Any failed target blocks the release, so stop the other builds early.
+      fail-fast: true
+      matrix:
+        target:
+        - linux-amd64
+        - linux-arm64
+        - linux-ppc64le
+        - linux-s390x
+        - freebsd-amd64
+        - boringcrypto-linux-amd64
+        - boringcrypto-linux-arm64
     steps:
     - name: Checkout code
       uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -154,24 +168,71 @@ jobs:
 
     - name: Build
       run: |
-        RELEASE_BUILD=1 SKIP_CODE_GENERATION=1 SKIP_UI_BUILD=1 make -j4 dist
+        make "dist/alloy-${MATRIX_TARGET}"
       env:
+        RELEASE_BUILD: "1"
+        SKIP_CODE_GENERATION: "1"
+        SKIP_UI_BUILD: "1"
+        MATRIX_TARGET: ${{ matrix.target }}
         VERSION: ${{ env.RELEASE_TAG }}
 
-    - name: Publish dist
+    - name: Publish binary
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
-        name: dist
-        path: ./dist
+        name: dist-${{ matrix.target }}
+        path: ./dist/alloy-${{ matrix.target }}
         if-no-files-found: error
 
-    - name: Publish unsigned Windows executables
+  build_alloy_packages:
+    name: Build Alloy DEB and RPM packages
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
+    runs-on:
+      labels: github-hosted-ubuntu-x64-large
+    needs:
+    - build_alloy_binaries
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        ref: ${{ env.RELEASE_TAG }}
+        persist-credentials: false
+
+    - name: Set ownership
+      # https://github.com/actions/runner/issues/2033#issuecomment-1204205989
+      run: |
+          # This is to fix Git not liking owner of the checkout directory
+          chown -R $(id -u):$(id -g) $PWD
+
+    # The pattern matches only the 4 plain Linux binaries, not the boringcrypto ones.
+    - name: Download Linux binaries
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        pattern: dist-linux-*
+        path: dist
+        merge-multiple: true
+
+    # Artifacts lose file modes, and fpm copies the mode of the binary into /usr/bin/alloy.
+    - name: Restore executable bits
+      run: chmod +x dist/alloy-linux-*
+
+    # The dist-alloy-packages target builds each Linux binary before it packages it.
+    # The -o flags mark the downloaded binaries as up to date, which turns off that rebuild.
+    - name: Build packages
+      run: |
+        make -o dist/alloy-linux-amd64 -o dist/alloy-linux-arm64 -o dist/alloy-linux-ppc64le -o dist/alloy-linux-s390x -j4 dist-alloy-packages
+      env:
+        RELEASE_BUILD: "1"
+        SKIP_CODE_GENERATION: "1"
+        SKIP_UI_BUILD: "1"
+        VERSION: ${{ env.RELEASE_TAG }}
+
+    - name: Publish packages
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
-        name: windows-executables
+        name: dist-packages
         path: |
-          ./dist/alloy-windows-amd64.exe
-          ./dist.temp/alloy-service-windows-amd64.exe
+          ./dist/*.deb
+          ./dist/*.rpm
         if-no-files-found: error
 
   # macOS binaries are built natively instead of being cross-compiled in the
@@ -218,13 +279,59 @@ jobs:
           ./dist/alloy-darwin-arm64
         if-no-files-found: error
 
+  # Windows is built outside the matrix, so signing can start without waiting for every other binary.
+  # The unsigned installer is not built here, because build_alloy_windows_installer builds it from the signed executables.
+  build_alloy_windows:
+    name: Build Alloy for Windows
+    container: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
+    runs-on:
+      labels: github-hosted-ubuntu-x64-large
+    needs:
+    - build_ui
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        ref: ${{ env.RELEASE_TAG }}
+        persist-credentials: false
+
+    - name: Set ownership
+      # https://github.com/actions/runner/issues/2033#issuecomment-1204205989
+      run: |
+          # This is to fix Git not liking owner of the checkout directory
+          chown -R $(id -u):$(id -g) $PWD
+
+    - name: Download UI assets
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: ui-dist
+        path: ./internal/web/ui/dist
+
+    - name: Build
+      run: |
+        make dist/alloy-windows-amd64.exe dist.temp/alloy-service-windows-amd64.exe
+      env:
+        RELEASE_BUILD: "1"
+        SKIP_CODE_GENERATION: "1"
+        SKIP_UI_BUILD: "1"
+        VERSION: ${{ env.RELEASE_TAG }}
+
+    - name: Publish unsigned Windows executables
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: windows-executables
+        path: |
+          ./dist/alloy-windows-amd64.exe
+          ./dist.temp/alloy-service-windows-amd64.exe
+        if-no-files-found: error
+
   sign_alloy_windows:
     name: Sign Alloy executables for Windows
     runs-on: windows-2025
     environment:
       name: azure-trusted-signing
     needs:
-    - build_alloy
+    - build_alloy_windows
     permissions:
       # This job needs OIDC to be able to sign the Windows executables
       contents: read
@@ -367,6 +474,8 @@ jobs:
     runs-on:
       labels: github-hosted-ubuntu-x64-large
     needs:
+    - build_alloy_binaries
+    - build_alloy_packages
     - build_alloy_darwin
     - sign_alloy_windows_installer
     - export_sbom
@@ -394,17 +503,13 @@ jobs:
           # This is to fix Git not liking owner of the checkout directory
           chown -R $(id -u):$(id -g) $PWD
 
+    # The pattern matches every binary and package artifact, including dist-darwin.
     - name: Download dist
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       with:
-        name: dist
+        pattern: dist-*
         path: dist
-
-    - name: Download macOS binaries
-      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-      with:
-        name: dist-darwin
-        path: dist
+        merge-multiple: true
 
     - name: Download SBOM
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
