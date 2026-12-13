@@ -4,14 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
-	"go.uber.org/atomic"
 
 	crip "github.com/grafana/alloy/internal/component/loki/process/stages/cri"
+	"github.com/grafana/alloy/internal/component/loki/process/stages/striped"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
 )
@@ -54,12 +53,13 @@ func newCRIStage(cfg CRIConfig, opts stageOpts) *criStage {
 	)
 
 	return &criStage{
-		cfg:                 cfg,
-		next:                opts.next,
-		logger:              logger,
-		partialLinesStriped: newPartialLinesStriped(cfg, logger, linesTruncated, linesFlushed),
-		linesFlushed:        linesFlushed,
-		linesTruncated:      linesTruncated,
+		cfg:            cfg,
+		next:           opts.next,
+		logger:         logger,
+		partialLines:   striped.New[Entry](cfg.MaxPartialLines),
+		linesFlushed:   linesFlushed,
+		linesTruncated: linesTruncated,
+		linesDropped:   opts.metrics.linesDropped.WithLabelValues(criFlushDropReason),
 	}
 }
 
@@ -89,13 +89,16 @@ type criStage struct {
 	cfg    CRIConfig
 	logger *slog.Logger
 
-	partialLinesStriped *partialLinesStriped
+	partialLines *striped.State[Entry]
 
 	linesFlushed   prometheus.Counter
 	linesTruncated prometheus.Counter
+	linesDropped   prometheus.Counter
 }
 
 const (
+	criFlushDropReason = "cri_stage_flush"
+
 	criFlags   = "flags"
 	criStream  = "stream"
 	criContent = "content"
@@ -113,18 +116,23 @@ func (c *criStage) process(ctx context.Context, entries []Entry) error {
 		}
 
 		setCRIProperties(&e, parsed)
+		c.partialLines.Compute(e.Labels.Fingerprint(), func(held Entry, ok bool) (Entry, striped.ComputeOp) {
+			if parsed.Flag == crip.FlagPartial {
+				// it's a partial-line buffer it and move on.
+				e.Line = ensureTruncateIfRequired(held.Line, e.Line, c.cfg, c.linesTruncated)
+				return e, striped.OpUpdate
+			}
 
-		fp := e.Labels.Fingerprint()
-		if parsed.Flag == crip.FlagPartial {
-			// it's a partial-line buffer it and move on.
-			c.partialLinesStriped.Append(fp, e)
-			continue
-		}
+			// If any old partial lines matches with this full-line stream, merge it,
+			// else just return the full line.
+			if ok {
+				e.Line = ensureTruncateIfRequired(held.Line, e.Line, c.cfg, c.linesTruncated)
+			}
 
-		// If any old partial lines matches with this full-line stream, merge it,
-		// else just return the full line.
-		entries[dst] = c.partialLinesStriped.Complete(fp, e)
-		dst++
+			entries[dst] = e
+			dst++
+			return Entry{}, striped.OpDelete
+		})
 	}
 
 	out := entries[:dst]
@@ -134,7 +142,11 @@ func (c *criStage) process(ctx context.Context, entries []Entry) error {
 	// our next call and a concurrent batch can reach next ahead of them. That
 	// can cause OOO for entries. We consider this an acceptable trade-off,
 	// since it is a safety mechanism and no logs are lost.
-	out = append(out, c.partialLinesStriped.FlushIfExceeded()...)
+	if flushed := c.partialLines.FlushIfAtLeast(c.cfg.MaxPartialLines); len(flushed) > 0 {
+		c.logger.Warn("partial lines upperbound exceeded, merging it to single line", "threshold", c.cfg.MaxPartialLines)
+		c.linesFlushed.Add(float64(len(flushed)))
+		out = append(out, flushed...)
+	}
 
 	if len(out) == 0 {
 		return nil
@@ -143,154 +155,24 @@ func (c *criStage) process(ctx context.Context, entries []Entry) error {
 	return c.next(ctx, out)
 }
 
-func (c *criStage) stop() {
-	const flushTimeout = 5 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
-	defer cancel()
-
-	entries := c.partialLinesStriped.FlushAll()
+func (c *criStage) stop(ctx context.Context) {
+	entries := c.partialLines.FlushAll()
 	if len(entries) == 0 {
 		return
 	}
+	c.linesFlushed.Add(float64(len(entries)))
+
+	linesByStream := make(map[string]int)
+	for _, e := range entries {
+		linesByStream[e.Labels.String()]++
+	}
 
 	if err := c.next(ctx, entries); err != nil {
-		c.logger.Error("failed to flush held partial lines on stop", "err", err)
+		// next doesn't report how many entries got through, so this can
+		// include entries a downstream stage already dropped or still holds.
+		c.linesDropped.Add(float64(len(entries)))
+		c.logger.Error("dropped held partial lines that could not be flushed on stop", "lines", len(entries), "streams", linesByStream, "err", err)
 	}
-}
-
-const (
-	stripeCount = 16
-	// maxPreallocPerStripe of 3k caps the up-front allocation at about 8 MiB across all 16 stripes.
-	maxPreallocPerStripe = 3000
-)
-
-// partialLinesStriped holds partial lines in a map sharded into a fixed
-// number of independently locked stripes. It is safe for concurrent use.
-type partialLinesStriped struct {
-	// size is only exact while every stripe lock is held. Other readers treat it as a hint.
-	size atomic.Int64
-	// flushing is used to prevent concurrent callers from all queueing on lockAll.
-	flushing atomic.Bool
-
-	stripes [stripeCount]partialLinesStripe
-
-	cfg            CRIConfig
-	logger         *slog.Logger
-	linesTruncated prometheus.Counter
-	linesFlushed   prometheus.Counter
-}
-
-type partialLinesStripe struct {
-	mu   sync.Mutex
-	data map[model.Fingerprint]Entry
-}
-
-func newPartialLinesStriped(cfg CRIConfig, logger *slog.Logger, linesTruncated prometheus.Counter, linesFlushed prometheus.Counter) *partialLinesStriped {
-	m := &partialLinesStriped{
-		cfg:            cfg,
-		logger:         logger,
-		linesFlushed:   linesFlushed,
-		linesTruncated: linesTruncated,
-	}
-
-	// MaxPartialLines is user supplied and has no upper bound, so cap what we
-	// pre-allocate. The stripe maps grow on demand, so a larger limit still
-	// works, it just pays for the growth as it goes.
-	perStripe := min(cfg.MaxPartialLines/stripeCount+1, maxPreallocPerStripe)
-
-	for i := range m.stripes {
-		m.stripes[i].data = make(map[model.Fingerprint]Entry, perStripe)
-	}
-	return m
-}
-
-func (m *partialLinesStriped) Append(fp model.Fingerprint, e Entry) {
-	s := m.stripe(fp)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	prev, existed := s.data[fp]
-	e.Line = ensureTruncateIfRequired(prev.Line, e.Line, m.cfg, m.linesTruncated)
-	s.data[fp] = e
-	if !existed {
-		m.size.Add(1)
-	}
-}
-
-func (m *partialLinesStriped) Complete(fp model.Fingerprint, e Entry) Entry {
-	s := m.stripe(fp)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	v, ok := s.data[fp]
-	if ok {
-		delete(s.data, fp)
-		m.size.Add(-1)
-		e.Line = ensureTruncateIfRequired(v.Line, e.Line, m.cfg, m.linesTruncated)
-	}
-
-	return e
-}
-
-func (m *partialLinesStriped) FlushAll() []Entry {
-	m.lockAll()
-	defer m.unlockAll()
-	entries := m.drainLocked()
-	m.linesFlushed.Add(float64(len(entries)))
-	return entries
-}
-
-func (m *partialLinesStriped) FlushIfExceeded() []Entry {
-	if int(m.size.Load()) < m.cfg.MaxPartialLines || !m.flushing.CompareAndSwap(false, true) {
-		return nil
-	}
-	defer m.flushing.Store(false)
-
-	m.lockAll()
-	defer m.unlockAll()
-
-	// Another caller may have drained the map while this one waited for the
-	// stripe locks, so re-check the exact size now that everything is held.
-	if int(m.size.Load()) < m.cfg.MaxPartialLines {
-		return nil
-	}
-	entries := m.drainLocked()
-
-	if len(entries) == 0 {
-		return nil
-	}
-
-	m.logger.Warn("partial lines upperbound exceeded, merging it to single line", "threshold", m.cfg.MaxPartialLines)
-	m.linesFlushed.Add(float64(len(entries)))
-	return entries
-}
-
-func (m *partialLinesStriped) stripe(fp model.Fingerprint) *partialLinesStripe {
-	return &m.stripes[fp&(stripeCount-1)]
-}
-
-func (m *partialLinesStriped) lockAll() {
-	for i := range m.stripes {
-		m.stripes[i].mu.Lock()
-	}
-}
-
-func (m *partialLinesStriped) unlockAll() {
-	for i := len(m.stripes) - 1; i >= 0; i-- {
-		m.stripes[i].mu.Unlock()
-	}
-}
-
-func (m *partialLinesStriped) drainLocked() []Entry {
-	buf := make([]Entry, 0, m.size.Load())
-	for i := range m.stripes {
-		for _, v := range m.stripes[i].data {
-			buf = append(buf, v)
-		}
-		clear(m.stripes[i].data)
-	}
-	m.size.Store(0)
-	return buf
 }
 
 func ensureTruncateIfRequired(prevLine, newLine string, cfg CRIConfig, linesTruncated prometheus.Counter) string {

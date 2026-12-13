@@ -409,20 +409,20 @@ func queryGrantedPermissions(ctx context.Context, conn *sql.Conn, queryTimeout t
 	return granted, nil
 }
 
-// isQueryStoreEnabled checks whether Query Store is usable (READ_WRITE) on
-// the database currently active on conn (set via a prior USE statement).
-// It mirrors the "usable" definition used by the query_metrics preflight in
-// checkQueryStoreState (query_store.go), rather than the raw ON/OFF state.
+// isQueryStoreEnabled checks whether the Query Store collectors can read the
+// database currently active on conn (set via a prior USE statement), rather
+// than the raw ON/OFF state. It uses the same resolveQueryStoreTarget as the
+// collectors' preflight in checkQueryStoreState (query_store.go), so the check
+// passes exactly when the collectors would collect.
 func isQueryStoreEnabled(ctx context.Context, conn *sql.Conn, queryTimeout time.Duration) (bool, error) {
-	_, actualState, _, _, err := queryStoreState(ctx, conn, queryTimeout)
+	_, _, unreadable, err := resolveQueryStoreTarget(ctx, conn, queryTimeout)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
 		return false, err
 	}
-
-	return strings.EqualFold(strings.TrimSpace(actualState.String), "READ_WRITE"), nil
+	return unreadable == "", nil
 }
 
 // queryStoreHasRows checks whether sys.query_store_runtime_stats has any row

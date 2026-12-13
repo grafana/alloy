@@ -50,7 +50,6 @@ func (s *sqlServerSeed) Install(ctx *harness.TestContext) error {
 	if err := util.Step("apply sql_server seed manifest", func() error {
 		return harness.ApplyManifest(s.namespace, seedManifest)
 	}); err != nil {
-		s.Cleanup()
 		return err
 	}
 	if err := util.Step("wait for sql_server seed job", func() error {
@@ -64,7 +63,6 @@ func (s *sqlServerSeed) Install(ctx *harness.TestContext) error {
 			"--timeout=5m",
 		)
 	}); err != nil {
-		s.Cleanup()
 		return err
 	}
 	return nil
@@ -140,10 +138,10 @@ func TestDatabaseObservabilitySQLServer(t *testing.T) {
 		"database_observability_query_duration_seconds_total",
 		"database_observability_query_errors_total",
 	}
-	mimir.QueryMetrics(t, testName, metrics)
-	mimir.QueryPositive(t, testName, []string{"database_observability_connection_info"})
+	mimir.AssertMetricNames(t, testName, metrics)
+	mimir.AssertSamplesPositive(t, testName, []string{"database_observability_connection_info"})
 
-	loki.QueryLogsPresent(t, testName,
+	loki.AssertLogsPresent(t, testName,
 		deps.LogMatcher{Labels: map[string]string{"op": "health_status"}},
 		deps.LogMatcher{Labels: map[string]string{"op": "query_association"}},
 		deps.LogMatcher{Labels: map[string]string{"op": "query_parsed_table_names_v2"}},

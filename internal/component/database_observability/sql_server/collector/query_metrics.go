@@ -43,6 +43,12 @@ type QueryMetrics struct {
 	registered       bool
 	state            *queryMetricsState
 
+	// lastOrigin is where the previous successful preflight read totals from;
+	// hasOrigin is false until the first one. Only the collect goroutine and
+	// Stop, after that goroutine has exited, access them.
+	lastOrigin queryMetricsOrigin
+	hasOrigin  bool
+
 	running *atomic.Bool
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -159,17 +165,20 @@ func (c *QueryMetrics) Stop() {
 		c.registered = false
 	}
 	c.state.reset()
+	c.hasOrigin = false
 }
 
 func (c *QueryMetrics) collect(ctx context.Context) error {
-	database, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
+	target, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
 	if !ok {
 		// Query Store is unavailable on the connected database, skip this cycle.
 		// Existing counters and baselines are preserved if this is a transient error.
 		return nil
 	}
+	c.logSourceChange(queryMetricsOriginOf(target))
 
-	sources, err := c.fetchQueryStoreMetrics(ctx, database)
+	query, args := c.queryMetricsStatement(target)
+	sources, err := c.fetchQueryStoreMetrics(ctx, target, query, args)
 	if err != nil {
 		return err
 	}
@@ -178,16 +187,61 @@ func (c *QueryMetrics) collect(ctx context.Context) error {
 	return nil
 }
 
-func (c *QueryMetrics) fetchQueryStoreMetrics(ctx context.Context, database string) ([]queryMetricSource, error) {
+// queryMetricsStatement returns the statement and arguments that read the
+// executions recorded by the connected server's replica role. On a primary
+// whose Query Store doesn't record replica roles, every row is read. Where
+// Query Store marks the queries Azure SQL runs for its own services, they're
+// skipped. On a read-only replica whose Query Store doesn't record its
+// executions, the plan cache is read instead.
+func (c *QueryMetrics) queryMetricsStatement(target queryStoreTarget) (string, []any) {
+	args := []any{
+		sql.Named("limit", c.limit),
+		sql.Named("lookback_window", int(c.lookback/time.Second)),
+		sql.Named("exclude_current_user", c.excludeCurrentUser),
+		sql.Named("collector_marker", QueryMarker),
+	}
+
+	if target.mode == queryStoreModePlanCache {
+		return selectPlanCacheQueryMetrics, args
+	}
+
+	// A secondary only reports READ_CAPTURE_SECONDARY when Query Store records
+	// replica roles, so the unfiltered statement is only needed on a primary.
+	if target.mode == queryStoreModePrimary && !target.replicaRolesSupported {
+		if target.cloudDBInternalQueriesColumnSupported {
+			return selectQueryMetricsExcludingCloudDBInternal, args
+		}
+		return selectQueryMetrics, args
+	}
+
+	args = append(args, sql.Named("role_type", target.roleType))
+	if target.cloudDBInternalQueriesColumnSupported {
+		return selectRoleQueryMetricsExcludingCloudDBInternal, args
+	}
+	return selectRoleQueryMetrics, args
+}
+
+// queryMetricsOriginOf returns the origin of the totals read for target.
+func queryMetricsOriginOf(target queryStoreTarget) queryMetricsOrigin {
+	return queryMetricsOrigin{mode: target.mode, roleType: target.roleType}
+}
+
+// logSourceChange logs where the totals are read from on the first successful
+// preflight and whenever that changes, for example after a failover.
+func (c *QueryMetrics) logSourceChange(origin queryMetricsOrigin) {
+	if c.hasOrigin && c.lastOrigin == origin {
+		return
+	}
+	c.logger.Info("query metrics source changed", "source", origin.mode.String(), "role_type", origin.roleType)
+	c.lastOrigin = origin
+	c.hasOrigin = true
+}
+
+func (c *QueryMetrics) fetchQueryStoreMetrics(ctx context.Context, target queryStoreTarget, query string, args []any) ([]queryMetricSource, error) {
+	origin := queryMetricsOriginOf(target)
 	var sources []queryMetricSource
 	err := withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
-		rows, err := c.dbConnection.QueryContext(
-			queryCtx, selectQueryMetrics,
-			sql.Named("limit", c.limit),
-			sql.Named("lookback_window", int(c.lookback/time.Second)),
-			sql.Named("exclude_current_user", c.excludeCurrentUser),
-			sql.Named("collector_marker", QueryMarker),
-		)
+		rows, err := c.dbConnection.QueryContext(queryCtx, query, args...)
 		if err != nil {
 			return fmt.Errorf("failed to query Query Store metrics: %w", err)
 		}
@@ -207,11 +261,12 @@ func (c *QueryMetrics) fetchQueryStoreMetrics(ctx context.Context, database stri
 			}
 
 			sources = append(sources, queryMetricSource{
-				database:        database,
+				database:        target.database,
 				queryHash:       queryHash,
 				executions:      executions,
 				errors:          errorExecutions,
 				durationSeconds: durationMicroseconds / 1e6,
+				origin:          origin,
 			})
 		}
 		if err := rows.Err(); err != nil {

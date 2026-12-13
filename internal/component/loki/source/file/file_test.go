@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -158,6 +160,57 @@ func TestComponent(t *testing.T) {
 	})
 }
 
+func TestComponentStops(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	t.Run("stop while retrying unreadable file", func(t *testing.T) {
+		// chmod 000 doesn't stop root from opening a file.
+		if os.Geteuid() == 0 {
+			t.Skip("skipping test as root, root ignores file permissions")
+		}
+
+		runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "app.log")
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				require.NoError(t, err)
+
+				recv := env.NewReceiver(t)
+				ctrl, stop := env.Run(t, "loki.source.file", Arguments{
+					Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+						"__path__": path,
+					})},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileWatch: FileWatch{MinPollFrequency: 10 * time.Millisecond, MaxPollFrequency: 50 * time.Millisecond},
+					FileMatch: match,
+				})
+
+				comp, err := ctrl.GetComponent()
+				require.NoError(t, err)
+				c := comp.(*Component)
+
+				_, err = f.WriteString("line 1\n")
+				require.NoError(t, err)
+				recv.Next(t, 1)
+
+				// Rotate to a file that can't be opened, so the tailer keeps retrying to reopen it.
+				require.NoError(t, f.Close())
+				require.NoError(t, os.Rename(path, path+".1"))
+				f = createUnreadable(t, path)
+				defer func() { f.Close() }()
+
+				// Fake time only advances while every goroutine is blocked, so the tailer retries meanwhile.
+				time.Sleep(time.Second)
+				require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.filesActive))
+
+				// stop waits for the component and its tailers to exit, so it only returns once the tailer stopped retrying.
+				stop()
+				require.Equal(t, float64(0), testutil.ToFloat64(c.metrics.filesActive))
+			})
+		})
+	})
+}
+
 func TestUpdateRemoveFileWhileReading(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
@@ -218,6 +271,245 @@ func TestUpdateRemoveFileWhileReading(t *testing.T) {
 		cancelWorkers()
 		wg.Wait()
 		require.NoError(t, backgroundErr)
+	})
+}
+
+func TestRemoveTarget(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	t.Run("drain file when removed", func(t *testing.T) {
+		runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
+			synctest.Test(t, func(t *testing.T) {
+				f, err := os.CreateTemp(t.TempDir(), "example")
+				require.NoError(t, err)
+
+				_, err = f.WriteString("line 1\nline 2\nline 3\nline 4\nline 5\n")
+				require.NoError(t, err)
+				require.NoError(t, f.Close())
+
+				// The receiver holds back entries until the target is removed.
+				recv := env.NewReceiver(t)
+				recv.Pause()
+
+				ctrl, _ := env.Run(t, "loki.source.file", Arguments{
+					Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+						"__path__": f.Name(),
+						"foo":      "bar",
+					})},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileMatch: match,
+				})
+
+				// Wait until the tailer has read the file and is blocked delivering it.
+				synctest.Wait()
+
+				require.NoError(t, ctrl.Update(Arguments{
+					Targets:   []discovery.Target{},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileMatch: match,
+				}))
+
+				recv.Resume()
+
+				var lines []string
+				for _, entry := range recv.Next(t, 5) {
+					lines = append(lines, entry.Line)
+				}
+				require.Equal(t, []string{"line 1", "line 2", "line 3", "line 4", "line 5"}, lines)
+			})
+		})
+	})
+
+	t.Run("drain lines written since last poll when removed", func(t *testing.T) {
+		runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
+			synctest.Test(t, func(t *testing.T) {
+				f, err := os.CreateTemp(t.TempDir(), "example")
+				require.NoError(t, err)
+				defer f.Close()
+
+				_, err = f.WriteString("line 1\n")
+				require.NoError(t, err)
+
+				recv := env.NewReceiver(t)
+				ctrl, _ := env.Run(t, "loki.source.file", Arguments{
+					Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+						"__path__": f.Name(),
+						"foo":      "bar",
+					})},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileMatch: match,
+				})
+				recv.Next(t, 1)
+
+				// Wait until the tailer is idle and waiting for the file to change.
+				synctest.Wait()
+
+				// No time passes before the target is removed, so the tailer has not polled these lines.
+				_, err = f.WriteString("line 2\nline 3\nline 4")
+				require.NoError(t, err)
+
+				require.NoError(t, ctrl.Update(Arguments{
+					Targets:   []discovery.Target{},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileMatch: match,
+				}))
+
+				var lines []string
+				for _, entry := range recv.Next(t, 3) {
+					lines = append(lines, entry.Line)
+				}
+				require.Equal(t, []string{"line 2", "line 3", "line 4"}, lines)
+			})
+		})
+	})
+
+	t.Run("does not drain on shutdown", func(t *testing.T) {
+		runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
+			synctest.Test(t, func(t *testing.T) {
+				f, err := os.CreateTemp(t.TempDir(), "example")
+				require.NoError(t, err)
+				defer f.Close()
+
+				_, err = f.WriteString("line 1\nline 2\n")
+				require.NoError(t, err)
+
+				recv := env.NewReceiver(t)
+				ctrl, stop := env.Run(t, "loki.source.file", Arguments{
+					Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+						"__path__": f.Name(),
+						"foo":      "bar",
+					})},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileMatch: match,
+				})
+				recv.Next(t, 2)
+
+				// The receiver holds back the next lines, so they are not delivered when the component stops.
+				recv.Pause()
+				_, err = f.WriteString("line 3\nline 4\nline 5\n")
+				require.NoError(t, err)
+
+				// Let the tailer poll the new lines and block delivering them.
+				time.Sleep(time.Second)
+				synctest.Wait()
+
+				c, err := ctrl.GetComponent()
+				require.NoError(t, err)
+				posFile := c.(*Component).posFile
+				key := model.LabelSet{"foo": "bar"}.String()
+
+				// With pipeline v1 the component accepts one more entry before it blocks, so we compare with the position before stopping.
+				before, err := posFile.Get(f.Name(), key)
+				require.NoError(t, err)
+				require.Greater(t, before, int64(0))
+
+				// Stopping waits for the component to exit, so it would hang if it tried to drain.
+				stop()
+
+				after, err := posFile.Get(f.Name(), key)
+				require.NoError(t, err)
+				require.Equal(t, before, after)
+			})
+		})
+	})
+
+	t.Run("drain rotated file when removed", func(t *testing.T) {
+		runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "example")
+				require.NoError(t, os.WriteFile(path, []byte("line 1\nline 2\nline 3\nline 4\nline 5\n"), 0o600))
+
+				// The receiver holds back entries so the tailer is blocked delivering when the file is rotated.
+				recv := env.NewReceiver(t)
+				recv.Pause()
+
+				ctrl, _ := env.Run(t, "loki.source.file", Arguments{
+					Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+						"__path__": path,
+						"foo":      "bar",
+					})},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileMatch: match,
+				})
+
+				// Wait until the tailer has read the file and is blocked delivering it.
+				synctest.Wait()
+
+				// Rotate file.
+				require.NoError(t, os.Rename(path, path+".1"))
+				require.NoError(t, os.WriteFile(path, []byte("new line\n"), 0o600))
+
+				require.NoError(t, ctrl.Update(Arguments{
+					Targets:   []discovery.Target{},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileMatch: match,
+				}))
+
+				recv.Resume()
+
+				// FIXME: A rotated file is not followed when draining, so "new line" is not delivered.
+				// Expect it as the sixth line once the new file is drained as well.
+				var lines []string
+				for _, entry := range recv.Next(t, 5) {
+					lines = append(lines, entry.Line)
+				}
+				require.Equal(t, []string{"line 1", "line 2", "line 3", "line 4", "line 5"}, lines)
+			})
+		})
+	})
+
+	t.Run("stop retrying unreadable file when removed", func(t *testing.T) {
+		// chmod 000 doesn't stop root from opening a file.
+		if os.Geteuid() == 0 {
+			t.Skip("skipping test as root, root ignores file permissions")
+		}
+
+		runTests(t, func(t *testing.T, match FileMatch, env lokitest.Env) {
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "app.log")
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				require.NoError(t, err)
+
+				recv := env.NewReceiver(t)
+				ctrl, _ := env.Run(t, "loki.source.file", Arguments{
+					Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+						"__path__": path,
+					})},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileWatch: FileWatch{MinPollFrequency: 10 * time.Millisecond, MaxPollFrequency: 50 * time.Millisecond},
+					FileMatch: match,
+				})
+
+				comp, err := ctrl.GetComponent()
+				require.NoError(t, err)
+				c := comp.(*Component)
+
+				_, err = f.WriteString("line 1\n")
+				require.NoError(t, err)
+				recv.Next(t, 1)
+
+				// Rotate to a file that can't be opened, so the tailer keeps retrying to reopen it.
+				require.NoError(t, f.Close())
+				require.NoError(t, os.Rename(path, path+".1"))
+				f = createUnreadable(t, path)
+				defer func() { f.Close() }()
+
+				// Fake time only advances while every goroutine is blocked, so the tailer retries meanwhile.
+				time.Sleep(time.Second)
+				require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.filesActive))
+
+				require.NoError(t, ctrl.Update(Arguments{
+					Targets:   []discovery.Target{},
+					ForwardTo: []loki.LogsReceiver{recv},
+					FileWatch: FileWatch{MinPollFrequency: 10 * time.Millisecond, MaxPollFrequency: 50 * time.Millisecond},
+					FileMatch: match,
+				}))
+
+				// The tailer stops retrying and exits once its target is removed.
+				time.Sleep(time.Second)
+				require.Equal(t, float64(0), testutil.ToFloat64(c.metrics.filesActive))
+			})
+		})
 	})
 }
 
@@ -283,6 +575,50 @@ func TestUpdate_NoLeak(t *testing.T) {
 			err := ctrl.Update(args)
 			require.NoError(t, err)
 		}
+	})
+}
+
+func TestIgnoreOlderThanStopsExistingSources(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
+		dir := t.TempDir()
+		recent := filepath.Join(dir, "recent.log")
+		old := filepath.Join(dir, "old.log")
+		require.NoError(t, os.WriteFile(recent, []byte("recent\n"), 0o644))
+		require.NoError(t, os.WriteFile(old, []byte("old\n"), 0o644))
+
+		oldTime := time.Now().Add(-2 * time.Hour)
+		require.NoError(t, os.Chtimes(old, oldTime, oldTime))
+
+		recv := env.NewReceiver(t)
+		ctrl, _ := env.Run(t, "loki.source.file", Arguments{
+			Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+				"__path__": filepath.Join(dir, "*.log"),
+			})},
+			ForwardTo: []loki.LogsReceiver{recv},
+			FileMatch: FileMatch{
+				Enabled:         true,
+				SyncPeriod:      20 * time.Millisecond,
+				IgnoreOlderThan: time.Hour,
+			},
+		})
+
+		comp, err := ctrl.GetComponent()
+		require.NoError(t, err)
+		c := comp.(*Component)
+
+		// Only the recent file is tailed; the old file is filtered out.
+		require.Eventually(t, func() bool {
+			return testutil.ToFloat64(c.metrics.filesActive) == 1
+		}, 5*time.Second, 10*time.Millisecond)
+
+		// Age out the remaining file. The next sync must stop its source.
+		require.NoError(t, os.Chtimes(recent, oldTime, oldTime))
+
+		require.Eventually(t, func() bool {
+			return testutil.ToFloat64(c.metrics.filesActive) == 0
+		}, 5*time.Second, 10*time.Millisecond)
 	})
 }
 
@@ -675,6 +1011,134 @@ func runTests(t *testing.T, run func(t *testing.T, match FileMatch, env lokitest
 			lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
 				run(t, m, env)
 			})
+		})
+	}
+}
+
+func TestUnreadableFile(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	// chmod 000 doesn't stop root from opening a file.
+	if os.Geteuid() == 0 {
+		t.Skip("skipping test as root, root ignores file permissions")
+	}
+
+	type testCase struct {
+		name string
+		// skip is the reason to skip the test, on skipOS only if it is set.
+		skip   string
+		skipOS string
+		// setup creates the file before the component starts and returns it for writing.
+		setup func(t *testing.T, path string) *os.File
+		// fail makes the file unreadable while it is tailed and returns the file to write to.
+		fail func(t *testing.T, f *os.File, path string) *os.File
+		// restore makes the file readable again and returns the file to write to.
+		restore func(t *testing.T, f *os.File, path string) *os.File
+		// wantFromStart and wantFromEnd are the lines expected with tail_from_end false and true.
+		wantFromStart []string
+		wantFromEnd   []string
+	}
+
+	tests := []testCase{
+		{
+			name: "renamed to unreadable file",
+			setup: func(t *testing.T, path string) *os.File {
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				require.NoError(t, err)
+				return f
+			},
+			fail: func(t *testing.T, f *os.File, path string) *os.File {
+				require.NoError(t, f.Close())
+				require.NoError(t, os.Rename(path, path+".1"))
+				return createUnreadable(t, path)
+			},
+			restore:       makeReadable,
+			wantFromStart: []string{"before", "during", "after"},
+			wantFromEnd:   []string{"before", "during", "after"},
+		},
+		{
+			name:   "directory access lost",
+			skip:   "os.Chmod cannot revoke directory access",
+			skipOS: "windows",
+			setup: func(t *testing.T, path string) *os.File {
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				require.NoError(t, err)
+				return f
+			},
+			fail: func(t *testing.T, f *os.File, path string) *os.File {
+				dir := filepath.Dir(path)
+				require.NoError(t, os.Chmod(dir, 0o000))
+				t.Cleanup(func() { os.Chmod(dir, 0o755) })
+				return f
+			},
+			restore: func(t *testing.T, f *os.File, path string) *os.File {
+				require.NoError(t, os.Chmod(filepath.Dir(path), 0o755))
+				return f
+			},
+			wantFromStart: []string{"before", "during", "after"},
+			wantFromEnd:   []string{"before", "during", "after"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.skip != "" && (tt.skipOS == "" || tt.skipOS == runtime.GOOS) {
+				t.Skip(tt.skip)
+			}
+
+			for _, tailFromEnd := range []bool{false, true} {
+				name, want := "tail from start", tt.wantFromStart
+				if tailFromEnd {
+					name, want = "tail from end", tt.wantFromEnd
+				}
+
+				t.Run(name, func(t *testing.T) {
+					lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
+						synctest.Test(t, func(t *testing.T) {
+							path := filepath.Join(t.TempDir(), "app.log")
+							f := tt.setup(t, path)
+							defer func() { f.Close() }()
+
+							recv := env.NewReceiver(t)
+							env.Run(t, "loki.source.file", Arguments{
+								Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+									"__path__": path,
+								})},
+								TailFromEnd: tailFromEnd,
+								ForwardTo:   []loki.LogsReceiver{recv},
+								FileWatch:   FileWatch{MinPollFrequency: 10 * time.Millisecond, MaxPollFrequency: 50 * time.Millisecond},
+								FileMatch:   FileMatch{Enabled: false, SyncPeriod: 10 * time.Second},
+							})
+
+							// Fake time only advances while every goroutine is blocked, so each sleep
+							// lets the tailer poll and act on the previous step.
+							time.Sleep(time.Second)
+
+							_, err := f.WriteString("before\n")
+							require.NoError(t, err)
+							time.Sleep(time.Second)
+
+							f = tt.fail(t, f, path)
+							_, err = f.WriteString("during\n")
+							require.NoError(t, err)
+							time.Sleep(time.Second)
+
+							f = tt.restore(t, f, path)
+							time.Sleep(time.Second)
+
+							_, err = f.WriteString("after\n")
+							require.NoError(t, err)
+							time.Sleep(time.Second)
+
+							var lines []string
+							for _, entry := range recv.Entries() {
+								lines = append(lines, entry.Line)
+							}
+							require.Equal(t, want, lines)
+						})
+					})
+				})
+			}
 		})
 	}
 }

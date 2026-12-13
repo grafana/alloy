@@ -18,12 +18,12 @@ func ValueFromLiteral(lit string, tok token.Token) (value.Value, error) {
 		return value.Null, nil
 
 	case token.NUMBER:
-		intVal, err1 := strconv.ParseInt(lit, 0, 64)
+		intVal, err1 := strconv.ParseInt(lit, 10, 64)
 		if err1 == nil {
 			return value.Int(intVal), nil
 		}
 
-		uintVal, err2 := strconv.ParseUint(lit, 0, 64)
+		uintVal, err2 := strconv.ParseUint(lit, 10, 64)
 		if err2 == nil {
 			return value.Uint(uintVal), nil
 		}

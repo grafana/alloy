@@ -74,14 +74,14 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		c.receiver = loki.NewLogsReceiver(loki.WithComponentID(o.ID))
 	}
 
-	// Call to Update() once at the start.
+	// Export when New returns, also on failure. A failed New exports a stopped
+	// receiver, so dependents retry until the component is rebuilt.
+	defer o.OnStateChange(Exports{Receiver: c.receiver})
+
 	if err := c.Update(args); err != nil {
+		c.stopped = true
 		return nil, err
 	}
-
-	// Immediately export the receiver which remains the same for the component
-	// lifetime.
-	o.OnStateChange(Exports{Receiver: c.receiver})
 
 	return c, nil
 }

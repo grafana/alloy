@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/grafana/alloy/internal/service/livedebugging"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 )
 
 // FakeSecret holds a fake secret value for tests.
@@ -134,11 +135,14 @@ func init() {
 	}
 }
 
-// GetServiceData returns the livedebugging service for component tests.
+// GetServiceData returns the livedebugging service and the lokipipelinev2 service,
+// with Loki pipeline v2 disabled, for component tests.
 func GetServiceData(name string) (any, error) {
 	switch name {
 	case livedebugging.ServiceName:
 		return livedebugging.NewLiveDebugging(), nil
+	case lokipipelinev2.ServiceName:
+		return lokipipelinev2.New(lokipipelinev2.Options{PipelineV2: false}).Data(), nil
 	default:
 		return nil, fmt.Errorf("service not found %s", name)
 	}

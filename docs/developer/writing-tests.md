@@ -8,7 +8,7 @@ The table below shows the levels of tests we use in Alloy, from the cheapest and
 | --- | --- | --- |
 | **Unit tests** | Regular Go tests at unit, package, and component level. Test any logic and edge cases or failure modes that the code is expected to handle. | Every PR |
 | **Pipeline tests** | Tests which run a pipeline of Alloy components and verify the expected output. Focus is on making sure the components work together correctly and propagate data as expected. Covers some failure modes and safety mechanisms. | Every PR |
-| **Integration tests** | These verify that Alloy components that connect to an external dependency work correctly with it (integrate with it). We also verify the configuration and engine features such as the Helm chart or the health check endpoints. We use Docker and local k8s clusters to keep tests realistic. | Every PR |
+| **Integration tests** | These verify that Alloy components that connect to an external dependency work correctly with it (integrate with it). We also verify the configuration and engine features such as the Helm chart or the health check endpoints. We use local k8s clusters to keep tests realistic, and Docker only where k8s does not fit. | Every PR |
 | **Dogfooding** | Maintainers run Alloy in their own clusters in real-world scenarios. Covers e2e and scale at the same time, but only for functionality we currently use. | 24/7 |
 | **End-to-end tests** | (Planned) Further tests of the most important use-cases in more realistic environments. Can run for longer and at larger scale. | Nightly (TBD) |
 | **Scale tests** | (Planned) Benchmarks for performance and resource use at scale. Purpose is to produce useful performance metrics and catch any regressions. | Nightly (TBD) |
@@ -38,9 +38,9 @@ Components that talk to an external dependency would ideally have an integration
 
 Cross-cutting features like Alloy's configuration management via Helm chart or its API and endpoints are also good candidates for integration tests.
 
-Be careful not to implement tests that verify components inside a pipeline work correctly together. These would typically be covered by pipeline tests.
+Be careful not to implement tests that verify components inside a pipeline work correctly together. These would typically be covered by pipeline tests. If the test only checks what Alloy outputs, write a pipeline test instead. An integration test is still worth it for a very important feature, or for behaviour specific to Kubernetes.
 
-Integration tests can be found in the `integration-tests` directory. We recommend using the `k8s` tests whenever possible, as they are the most frequent deployment target and should be able to scale to larger number of tests.
+Integration tests can be found in the `integration-tests` directory. Write them as `k8s` tests, as Kubernetes is the most frequent deployment target and the suite scales to a larger number of tests. Add a `docker` test only for behaviour specific to Docker or to other non-Kubernetes environments, such as bare metal.
 
 ### Consider: dogfooding
 
@@ -70,11 +70,11 @@ Ideally we want to scale our efforts and add automated tests that will prevent r
 
 ## Writing good tests
 
-These apply to anyone writing tests, including AI agents:
+These rules apply to all tests, whether written by hand or with AI assistance:
 
-* Try to match a source file with a test file. For example, when testing functionality in `example.go`, the test should ideally go in `example_test.go`.
+* Put tests in the test file that matches the source file under test. For example, tests for `traces.go` go in `traces_test.go`. Don't create a test file that has no matching source file.
 * Keep tests small, readable, and straight to the point. For example, a bug report may mention a convoluted sequence of steps as a way to reproduce the bug. If there is a way to avoid this convoluted sequence and write a more direct test, do it.
-* Prefer table-driven tests. They tend to be extendable, readable and concise.
+* Prefer table-driven tests because they are extendable, readable and concise. Before adding a new test function, check whether an existing table can take the new case. Don't copy a test function just to change its inputs.
 
 ## Benchmarking a pull request
 

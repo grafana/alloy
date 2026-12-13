@@ -1,0 +1,41 @@
+SQL Server showplan XML generated from a cursor declaration shaped like:
+
+```
+DECLARE order_snapshot CURSOR STATIC FOR
+SELECT OrderID, Total
+FROM Orders
+```
+
+A cursor plan carrying only a PopulateQuery operation and no FetchQuery. The
+populate plan is used on its own, with its worktable insert still labelled as
+the cursor worktable.
+
+-- stmt_cursor_populate_only.xml --
+<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan">
+  <BatchSequence>
+    <Batch>
+      <Statements>
+        <StmtCursor StatementText="DECLARE order_snapshot CURSOR STATIC FOR SELECT OrderID, Total FROM Orders" StatementId="1" StatementCompId="1" StatementType="DECLARE CURSOR">
+          <CursorPlan CursorName="order_snapshot" CursorActualType="Static" CursorRequestedType="Static" CursorConcurrency="Read Only" ForwardOnly="false">
+            <Operation OperationType="PopulateQuery">
+              <QueryPlan>
+                <RelOp PhysicalOp="Clustered Index Insert" LogicalOp="Insert" EstimateRows="25" EstimatedTotalSubtreeCost="0.02">
+                  <OutputList />
+                  <Update>
+                    <Object Database="[tempdb]" Index="[CWT_PrimaryKey]" Storage="RowStore" />
+                    <RelOp PhysicalOp="Clustered Index Scan" LogicalOp="Clustered Index Scan" EstimateRows="25" EstimatedTotalSubtreeCost="0.012">
+                      <OutputList />
+                      <IndexScan Ordered="0">
+                        <Object Database="[Shop]" Schema="[dbo]" Table="[Orders]" Index="[PK_Orders]" IndexKind="Clustered" Storage="RowStore" />
+                      </IndexScan>
+                    </RelOp>
+                  </Update>
+                </RelOp>
+              </QueryPlan>
+            </Operation>
+          </CursorPlan>
+        </StmtCursor>
+      </Statements>
+    </Batch>
+  </BatchSequence>
+</ShowPlanXML>

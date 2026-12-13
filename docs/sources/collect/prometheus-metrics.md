@@ -429,4 +429,4 @@ prometheus.remote_write "default" {
 [prometheus.remote_write]: ../../reference/components/prometheus/prometheus.remote_write/
 [prometheus.scrape]: ../../reference/components/prometheus/prometheus.scrape/
 [Components]: ../../get-started/components/
-[Objects]: ../../get-started/configuration-syntax/expressions/types_and_values/#objects
+[Objects]: ../../get-started/expressions/types_and_values/#objects

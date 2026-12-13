@@ -48,6 +48,11 @@ func TestLimitStage(t *testing.T) {
 				newEntry(map[string]any{}, model.LabelSet{}, "4", now),
 				newEntry(map[string]any{}, model.LabelSet{}, "5", now),
 			},
+			expectedMetrics: `
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="ratelimit_drop_stage"} 0
+`,
 		},
 		{
 			name: "drop throttled entries",

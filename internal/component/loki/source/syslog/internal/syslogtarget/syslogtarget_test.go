@@ -32,6 +32,7 @@ import (
 	scrapeconfig "github.com/grafana/alloy/internal/component/loki/source/syslog/config"
 	"github.com/grafana/alloy/internal/component/loki/source/syslog/internal/syslogtarget/syslogparser"
 	"github.com/grafana/alloy/internal/runtime/logging"
+	"github.com/grafana/alloy/internal/util"
 )
 
 var (
@@ -693,11 +694,11 @@ func parseCefLogLines(t *testing.T, lines iter.Seq[string]) []cefLogLine {
 }
 
 func TestSyslogTarget_RFC3164CiscoComponents(t *testing.T) {
-	currentYear := time.Now().Year()
 	parseDate := func(layout, value string) time.Time {
 		r, err := time.Parse(layout, value)
 		require.NoError(t, err, "failed to parse date")
-		return r.AddDate(currentYear, 0, 0)
+		util.SetYearForLimitedTimeFormat(&r, time.Now())
+		return r
 	}
 
 	cases := []struct {

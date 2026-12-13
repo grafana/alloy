@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: gcp-pubsub
-          image: thekevjames/gcloud-pubsub-emulator:592.0.0
+          image: thekevjames/gcloud-pubsub-emulator:592.0.0@sha256:142fff1a0fa63e23559e86de8f39774e342c1654b533fd15532a495adabe9626
           imagePullPolicy: Never
           env:
             - name: PUBSUB_PROJECT1
