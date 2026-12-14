@@ -139,8 +139,8 @@ func (b *StreamBatcherV2) Flush(ctx context.Context) error {
 }
 
 // Batcher collects entries of any number of streams from one producer and
-// delivers them on Flush. A Batcher can be reused after Flush and is not safe for
-// concurrent use.
+// delivers them on Flush. A Batcher can be reused after Flush and is not safe
+// for concurrent use.
 type Batcher interface {
 	// Add adds an entry to the stream matching labels and reports whether the
 	// caller must Flush before the next Add.
