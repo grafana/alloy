@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 )
 
 func Test_TryExtractTraceParent(t *testing.T) {

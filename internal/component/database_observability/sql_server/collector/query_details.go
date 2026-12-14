@@ -15,7 +15,8 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -244,7 +245,7 @@ func (c *QueryDetails) emit(database, queryHash, queryText string) bool {
 	statementText := strings.TrimSpace(stripSQLServerParameterDeclarations(commentFree))
 
 	obfuscated := c.obfuscator.Obfuscate(statementText, sqllexer.WithDBMS(sqllexer.DBMSSQLServer))
-	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+	c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntry(
 		logging.LevelInfo,
 		database_observability.OP_QUERY_ASSOCIATION,
 		fmt.Sprintf(`database=%q query_hash=%q querytext=%q`, database, queryHash, obfuscated),
@@ -277,7 +278,7 @@ func (c *QueryDetails) emit(database, queryHash, queryText string) bool {
 		c.logger.Error("failed to encode parsed tables", "err", err)
 		return false
 	}
-	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+	c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntry(
 		logging.LevelInfo,
 		database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2,
 		fmt.Sprintf(`database=%q query_hash=%q tables=%q`, database, queryHash, tablesJSON),

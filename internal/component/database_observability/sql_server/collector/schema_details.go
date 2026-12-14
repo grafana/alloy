@@ -16,7 +16,8 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -674,7 +675,7 @@ func (c *SchemaDetails) listTables(ctx context.Context, conn *sql.Conn, dbName s
 // were simply not observed this cycle.
 func (c *SchemaDetails) emitDatabaseSchema(ctx context.Context, dbName string, schema databaseSchema, now time.Time) error {
 	for _, table := range schema.tables {
-		if err := c.sendEntry(ctx, database_observability.BuildLokiEntry(
+		if err := c.sendEntry(ctx, dbo11ycomponent.BuildLokiEntry(
 			logging.LevelInfo,
 			database_observability.OP_TABLE_DETECTION,
 			fmt.Sprintf(`database=%q schema=%q table=%q`, table.database, table.schema, table.tableName),
@@ -684,7 +685,7 @@ func (c *SchemaDetails) emitDatabaseSchema(ctx context.Context, dbName string, s
 	}
 
 	for _, table := range schema.tablesWithSpecs {
-		if err := c.sendEntry(ctx, database_observability.BuildLokiEntry(
+		if err := c.sendEntry(ctx, dbo11ycomponent.BuildLokiEntry(
 			logging.LevelInfo,
 			database_observability.OP_CREATE_STATEMENT,
 			fmt.Sprintf(

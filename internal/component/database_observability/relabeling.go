@@ -9,6 +9,7 @@ import (
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/common/relabel"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 )
 
 const (
@@ -228,7 +229,7 @@ func joinActions(actions []relabel.Action) string {
 	return strings.Join(names, ", ")
 }
 
-func GetRelabelingRules(serverID string, cp *CloudProvider) []*relabel.Config {
+func GetRelabelingRules(serverID string, cp *database_observability.CloudProvider) []*relabel.Config {
 	r := relabel.DefaultRelabelConfig // use default to avoid defining all fields
 	r.Replacement = serverID
 	r.TargetLabel = "server_id"

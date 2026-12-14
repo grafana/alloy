@@ -24,7 +24,8 @@ import (
 	"golang.org/x/tools/txtar"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 	"github.com/grafana/alloy/internal/util/syncbuffer"
 )
@@ -3177,7 +3178,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 			)
 			lokiEntries := lokiClient.Received()
 			require.Equal(t, 1, len(lokiEntries))
-			ep, err := database_observability.ExtractExplainPlanOutputFromLogMsg(lokiEntries[0])
+			ep, err := dbo11ycomponent.ExtractExplainPlanOutputFromLogMsg(lokiEntries[0])
 			require.NoError(t, err)
 			require.Equal(t, database_observability.ExplainProcessingResultSkipped, ep.Metadata.ProcessingResult)
 			require.Equal(t, "query is truncated", ep.Metadata.ProcessingResultReason)
@@ -3564,7 +3565,7 @@ func TestExplainPlanFetchExplainPlans(t *testing.T) {
 
 					// The failure leaves the plan sent to Loki as it would have been.
 					require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 10*time.Millisecond)
-					entry, err := database_observability.ExtractExplainPlanOutputFromLogMsg(lokiClient.Received()[0])
+					entry, err := dbo11ycomponent.ExtractExplainPlanOutputFromLogMsg(lokiClient.Received()[0])
 					require.NoError(t, err)
 					require.Equal(t, database_observability.ExplainProcessingResultSuccess, entry.Metadata.ProcessingResult)
 				})

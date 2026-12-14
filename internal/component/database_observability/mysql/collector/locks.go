@@ -12,7 +12,8 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -164,7 +165,7 @@ func (c *Locks) fetchLocks(ctx context.Context) error {
 				picosecondsToMilliseconds(blockingLockTime),
 			)
 
-			c.entryHandler.Chan() <- database_observability.BuildLokiEntry(logging.LevelInfo, database_observability.OP_DATA_LOCKS, lockMsg)
+			c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntry(logging.LevelInfo, database_observability.OP_DATA_LOCKS, lockMsg)
 		}
 	}
 

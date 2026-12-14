@@ -7,7 +7,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/microsoft/go-mssqldb/msdsn"
 
-	"github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 )
 
 func populateCloudProviderFromConfig(config *CloudProvider) (*database_observability.CloudProvider, error) {

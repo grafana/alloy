@@ -1,22 +1,23 @@
 package database_observability
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/prometheus/common/model"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 	"github.com/grafana/loki/pkg/push"
 )
 
 func BuildLokiEntryWithTimestamp(level logging.Level, op, line string, timestamp int64) loki.Entry {
+	r := database_observability.Record{Op: op, Level: database_observability.Level(level), Line: line, Timestamp: time.Unix(0, timestamp)}
 	return loki.NewEntry(
-		model.LabelSet{"op": model.LabelValue(op)},
+		model.LabelSet{"op": model.LabelValue(r.Op)},
 		push.Entry{
-			Timestamp: time.Unix(0, timestamp),
-			Line:      fmt.Sprintf(`level=%q %s`, level, line),
+			Timestamp: r.Timestamp,
+			Line:      r.Body(),
 		},
 	)
 }

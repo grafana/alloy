@@ -15,7 +15,8 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -538,7 +539,7 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 			lastDigestLogged = row.Digest.String
 			lastEventIDLogged = row.StatementEventID.String
 
-			c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
+			c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntryWithTimestamp(
 				logging.LevelInfo,
 				database_observability.OP_QUERY_SAMPLE,
 				logMessage,
@@ -586,7 +587,7 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 					strconv.Quote(objectType),
 					waitTimeMs,
 				)
-				c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
+				c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntryWithTimestamp(
 					logging.LevelInfo,
 					database_observability.OP_WAIT_EVENT_V2,
 					waitV2LogMessage,
@@ -612,7 +613,7 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 					strconv.Quote(objectType),
 					waitTimeMs,
 				)
-				c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
+				c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntryWithTimestamp(
 					logging.LevelInfo,
 					database_observability.OP_WAIT_EVENT,
 					waitLogMessage,

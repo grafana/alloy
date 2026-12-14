@@ -15,7 +15,8 @@ import (
 
 	"github.com/grafana/alloy/internal/build"
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -156,7 +157,7 @@ func (c *HealthCheck) emit(result healthCheckResult) {
 		return
 	}
 	msg := fmt.Sprintf(`check="%s" result="%v" value="%s"`, result.name, result.result, result.value)
-	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+	c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntry(
 		logging.LevelInfo,
 		database_observability.OP_HEALTH_STATUS,
 		msg,

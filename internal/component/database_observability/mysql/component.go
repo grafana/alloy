@@ -25,11 +25,12 @@ import (
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/common/relabel"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
 	"github.com/grafana/alloy/internal/component/database_observability/mysql/collector"
 	"github.com/grafana/alloy/internal/component/discovery"
 	exporter_mysql "github.com/grafana/alloy/internal/component/prometheus/exporter/mysql"
 	"github.com/grafana/alloy/internal/featuregate"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/service/cluster"
 	http_service "github.com/grafana/alloy/internal/service/http"
 	"github.com/grafana/alloy/internal/static/integrations/mysqld_exporter"
@@ -309,11 +310,11 @@ func (a *Arguments) Validate() error {
 			return fmt.Errorf("database_instance %q: %w", db.Name, err)
 		}
 
-		if err := database_observability.ValidateRelabelRules(db.Rules); err != nil {
+		if err := dbo11ycomponent.ValidateRelabelRules(db.Rules); err != nil {
 			return fmt.Errorf("database_instance %q: %w", db.Name, err)
 		}
 
-		if value, known := database_observability.StaticInstanceLabel(db.Rules); known {
+		if value, known := dbo11ycomponent.StaticInstanceLabel(db.Rules); known {
 			if other, ok := instances[value]; ok {
 				return fmt.Errorf("database_instance blocks %q and %q both set the instance label to %q, which would collapse them onto one series", other, db.Name, value)
 			}
@@ -886,7 +887,7 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 		inst.exporterCollector = exporter
 	}
 
-	builtinRules := database_observability.GetRelabelingRules(generatedServerID, cp)
+	builtinRules := dbo11ycomponent.GetRelabelingRules(generatedServerID, cp)
 
 	allTargets := append([]discovery.Target{inst.baseTarget}, inst.cfg.targets...)
 	targets := make([]discovery.Target, 0, len(allTargets))
@@ -897,7 +898,7 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 		}
 		// The per-database rules run second, so that a rule can use the labels
 		// the component's own rules set, such as server_id, as source_labels.
-		if !database_observability.ApplyRules(builder, inst.cfg.rules) {
+		if !dbo11ycomponent.ApplyRules(builder, inst.cfg.rules) {
 			continue
 		}
 		targets = append(targets, builder.Target())
@@ -1282,7 +1283,7 @@ func formatDSN(dsn string, params ...string) string {
 func addLokiLabels(entryHandler loki.EntryHandler, instanceKey string, serverID string, rules []*relabel.Config) loki.EntryHandler {
 	// One middleware adds the labels and applies the per-database rules, in
 	// that order, so the rules can read these labels as source_labels.
-	entryHandler = database_observability.AddLabelsAndRelabelMiddleware(model.LabelSet{
+	entryHandler = dbo11ycomponent.AddLabelsAndRelabelMiddleware(model.LabelSet{
 		"job":       database_observability.JobName,
 		"instance":  model.LabelValue(instanceKey),
 		"server_id": model.LabelValue(serverID),

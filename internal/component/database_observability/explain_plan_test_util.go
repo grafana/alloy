@@ -8,11 +8,12 @@ import (
 
 	"github.com/go-logfmt/logfmt"
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 )
 
 // ExtractExplainPlanOutputFromLogMsg extracts the explain plan output from a log message. It is only used for testing by both mysql and postgres explain plan collectors.
-func ExtractExplainPlanOutputFromLogMsg(lokiEntry loki.Entry) (ExplainPlanOutput, error) {
-	var explainPlanOutput ExplainPlanOutput
+func ExtractExplainPlanOutputFromLogMsg(lokiEntry loki.Entry) (database_observability.ExplainPlanOutput, error) {
+	var explainPlanOutput database_observability.ExplainPlanOutput
 	var explainPlanOutputString string
 	decoder := logfmt.NewDecoder(strings.NewReader(lokiEntry.Line))
 	for decoder.ScanRecord() {

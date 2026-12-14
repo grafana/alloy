@@ -14,7 +14,8 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -271,7 +272,7 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 		})
 		seenTables[fullyQualifiedName(schema, tableName)] = struct{}{}
 
-		c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+		c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntry(
 			logging.LevelInfo,
 			database_observability.OP_TABLE_DETECTION,
 			fmt.Sprintf(`schema=%q table=%q`, schema, tableName),
@@ -355,7 +356,7 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 			}
 			table.b64TableSpec = b64Spec
 
-			c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+			c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntry(
 				logging.LevelInfo,
 				database_observability.OP_CREATE_STATEMENT,
 				fmt.Sprintf(

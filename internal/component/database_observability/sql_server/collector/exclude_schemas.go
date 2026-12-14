@@ -1,6 +1,8 @@
 package collector
 
-import "github.com/grafana/alloy/internal/component/database_observability"
+import (
+	"github.com/grafana/alloy/internal/lib/database_observability"
+)
 
 var excludedSchemas = AlwaysExcludedSchemas()
 

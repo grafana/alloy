@@ -16,7 +16,8 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -531,7 +532,7 @@ func (c *QuerySamples) emitSample(state *querySampleState) {
 	if !state.lastRow.StartTime.IsZero() {
 		timestamp = state.lastRow.StartTime.UnixNano()
 	}
-	c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
+	c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntryWithTimestamp(
 		logging.LevelInfo,
 		database_observability.OP_QUERY_SAMPLE,
 		c.buildQuerySampleLine(state.lastRow),
@@ -545,7 +546,7 @@ func (c *QuerySamples) emitSample(state *querySampleState) {
 		if c.waitEventMinDuration > 0 && wait.duration < c.waitEventMinDuration {
 			continue
 		}
-		c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
+		c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntryWithTimestamp(
 			logging.LevelInfo,
 			database_observability.OP_WAIT_EVENT_V2,
 			c.buildWaitEventLine(state.lastRow, wait),

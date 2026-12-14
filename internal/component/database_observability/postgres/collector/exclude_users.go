@@ -3,7 +3,7 @@ package collector
 import (
 	"fmt"
 
-	"github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 )
 
 func buildExcludedUsersClause(users []string, columnExpr string) string {

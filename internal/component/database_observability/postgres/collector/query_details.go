@@ -14,8 +14,9 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
 	"github.com/grafana/alloy/internal/component/database_observability/postgres/fingerprint"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -236,7 +237,7 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 	} else {
 		body = fmt.Sprintf(`queryid=%q querytext=%q datname=%q`, queryID, queryText, databaseName)
 	}
-	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+	c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntry(
 		logging.LevelInfo,
 		database_observability.OP_QUERY_ASSOCIATION,
 		body,
@@ -274,7 +275,7 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 		c.logger.Error("failed to encode parsed tables", "err", err)
 		return nil
 	}
-	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+	c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntry(
 		logging.LevelInfo,
 		database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2,
 		fmt.Sprintf(`queryid=%q datname=%q tables=%q`, queryID, databaseName, tablesJSON),

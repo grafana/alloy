@@ -15,8 +15,9 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
 	"github.com/grafana/alloy/internal/component/database_observability/postgres/fingerprint"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -608,7 +609,7 @@ func (l *Logs) emitErrorEntry(p *pendingError) {
 	// Blocking send by design (backpressure over dropping entries), but guarded
 	// by the collector context so a stalled downstream can't wedge Stop().
 	select {
-	case l.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
+	case l.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntryWithTimestamp(
 		logging.LevelInfo,
 		database_observability.OP_ERROR_MESSAGE,
 		body,

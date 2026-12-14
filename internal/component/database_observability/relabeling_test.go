@@ -13,6 +13,7 @@ import (
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/component/discovery"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/loki/pkg/push"
 )
 
@@ -27,8 +28,8 @@ func Test_GetRelabelingRules(t *testing.T) {
 	})
 
 	t.Run("return relabeling rules with AWS config", func(t *testing.T) {
-		rr := GetRelabelingRules("some-server-id", &CloudProvider{
-			AWS: &AWSCloudProviderInfo{
+		rr := GetRelabelingRules("some-server-id", &database_observability.CloudProvider{
+			AWS: &database_observability.AWSCloudProviderInfo{
 				ARN: arn.ARN{
 					Region:    "some-region",
 					AccountID: "some-account",
@@ -55,8 +56,8 @@ func Test_GetRelabelingRules(t *testing.T) {
 	})
 
 	t.Run("return relabeling rules with Azure config", func(t *testing.T) {
-		rr := GetRelabelingRules("some-server-id", &CloudProvider{
-			Azure: &AzureCloudProviderInfo{
+		rr := GetRelabelingRules("some-server-id", &database_observability.CloudProvider{
+			Azure: &database_observability.AzureCloudProviderInfo{
 				ServerName:     "some-resource",
 				ResourceGroup:  "some-resource-group",
 				SubscriptionID: "some-subscription-id",
@@ -82,8 +83,8 @@ func Test_GetRelabelingRules(t *testing.T) {
 	})
 
 	t.Run("return relabeling rules with GCP config", func(t *testing.T) {
-		rr := GetRelabelingRules("some-server-id", &CloudProvider{
-			GCP: &GCPCloudProviderInfo{
+		rr := GetRelabelingRules("some-server-id", &database_observability.CloudProvider{
+			GCP: &database_observability.GCPCloudProviderInfo{
 				ProjectID:  "some-project-id",
 				Region:     "some-region",
 				InstanceID: "some-instance-id",

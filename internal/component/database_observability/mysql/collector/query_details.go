@@ -13,8 +13,9 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/component/database_observability"
+	dbo11ycomponent "github.com/grafana/alloy/internal/component/database_observability"
 	"github.com/grafana/alloy/internal/component/database_observability/mysql/collector/parser"
+	"github.com/grafana/alloy/internal/lib/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -192,7 +193,7 @@ func (c *QueryDetails) tablesFromEventsStatements(ctx context.Context) error {
 // be re-emitted once schema collection populates tableRegistry.
 func (c *QueryDetails) emit(schema, digest, digestText, sampleText string) map[string]struct{} {
 	tables, parserErr := c.tryParseTableNames(sampleText, digestText)
-	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+	c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntry(
 		logging.LevelInfo,
 		database_observability.OP_QUERY_ASSOCIATION,
 		fmt.Sprintf(`schema=%q parseable="%t" digest=%q digest_text=%q`, schema, parserErr == nil, digest, digestText),
@@ -233,7 +234,7 @@ func (c *QueryDetails) emit(schema, digest, digestText, sampleText string) map[s
 		c.logger.Error("failed to encode parsed tables", "err", err)
 		return nil
 	}
-	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+	c.entryHandler.Chan() <- dbo11ycomponent.BuildLokiEntry(
 		logging.LevelInfo,
 		database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2,
 		fmt.Sprintf(`schema=%q digest=%q tables=%q`, schema, digest, tablesJSON),
