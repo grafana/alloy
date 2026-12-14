@@ -53,17 +53,28 @@ func TestPrometheusOperatorClustering(t *testing.T) {
 
 	assertEachTargetScrapedOnce(t, mimir, 3)
 
-	require.NoError(t, harness.RunCommand("kubectl", "--namespace", ns.Name(),
-		"scale", "statefulset", release, "--replicas=5"))
-	require.NoError(t, harness.RunCommand("kubectl", "--namespace", ns.Name(),
-		"rollout", "status", "statefulset", release, "--timeout=5m"))
-
+	// New instances take targets from the existing ones.
+	scale(t, ns.Name(), 5)
 	assertEachTargetScrapedOnce(t, mimir, 5)
+
+	// The remaining instances take over the targets of the removed ones.
+	scale(t, ns.Name(), 3)
+	assertEachTargetScrapedOnce(t, mimir, 3)
+}
+
+func scale(t *testing.T, namespace string, replicas int) {
+	t.Helper()
+	require.NoError(t, harness.RunCommand("kubectl", "--namespace", namespace,
+		"scale", "statefulset", release, "--replicas="+strconv.Itoa(replicas)))
+	require.NoError(t, harness.RunCommand("kubectl", "--namespace", namespace,
+		"rollout", "status", "statefulset", release, "--timeout=5m"))
 }
 
 // assertEachTargetScrapedOnce waits until every target is scraped by exactly
-// one Alloy instance, and all but at most one of the instances scrape some
-// targets. After a scale up, that shows the new instances took over targets.
+// one Alloy instance, and the targets are spread over the given number of
+// instances, give or take one that owns none. After a scale up, that shows
+// the new instances took over targets. After a scale down, it shows the
+// removed instances stopped scraping.
 func assertEachTargetScrapedOnce(t *testing.T, mimir *deps.Mimir, instances int) {
 	t.Helper()
 	query := `timestamp(up{alloy_test_name="operator-clustering"}) > time() - ` + freshness
@@ -84,5 +95,6 @@ func assertEachTargetScrapedOnce(t *testing.T, mimir *deps.Mimir, instances int)
 		// At most one instance may own no targets. With 24 targets, the chance
 		// that two of them own none is below 1e-4, so this does not flake.
 		require.GreaterOrEqualf(c, len(used), instances-1, "targets are spread over %v", used)
+		require.LessOrEqualf(c, len(used), instances, "targets are spread over %v", used)
 	}, convergeTimeout, time.Second)
 }
