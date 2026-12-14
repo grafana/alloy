@@ -2,12 +2,7 @@
 
 PARENT_MAKEFILE := $(firstword $(MAKEFILE_LIST))
 
-.PHONY: dist clean-dist
-dist: dist-alloy-binaries              \
-      dist-alloy-boringcrypto-binaries \
-      dist-alloy-packages              \
-      dist-alloy-installer-windows
-
+.PHONY: clean-dist
 clean-dist:
 	rm -rf ./dist/* ./dist.temp/*
 
@@ -79,9 +74,8 @@ dist/alloy-linux-s390x: generate-ui
 #
 # Alloy release binaries for macOS
 #
-# macOS binaries are built natively on a Mac only. They are not part of `dist`,
-# which runs on Linux inside the build image, so they must be built explicitly
-# with `make alloy-darwin`.
+# macOS binaries are built natively on a Mac only, with `make alloy-darwin`.
+# The other release binaries are built on Linux inside the build image.
 #
 
 # Fails unless the host running make is macOS. Listed before generate-ui so
