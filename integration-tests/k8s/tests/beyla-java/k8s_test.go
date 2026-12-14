@@ -39,14 +39,14 @@ func TestBeylaJava(t *testing.T) {
 	}
 
 	t.Run("Metrics", func(t *testing.T) {
-		mimir.QueryMetricsWithLabelMatch(t, testName, []string{
+		mimir.AssertMetricNamesWithLabels(t, testName, []string{
 			"http_server_request_duration_seconds_count",
 			"http_server_request_duration_seconds_sum",
 		}, javaAppPod)
 	})
 
 	t.Run("Traces", func(t *testing.T) {
-		mimir.QueryMetricsWithLabelMatch(t, testName, []string{
+		mimir.AssertMetricNamesWithLabels(t, testName, []string{
 			"traces_span_metrics_calls_total",
 		}, map[string]string{"service_name": "java-app", "telemetry_sdk_language": "java"})
 	})
@@ -54,7 +54,7 @@ func TestBeylaJava(t *testing.T) {
 	// Only the Java agent that Beyla attaches to the JVM reports these. They
 	// are missing with OTEL_EBPF_JAVAAGENT_ENABLED=false.
 	t.Run("JavaAgent", func(t *testing.T) {
-		mimir.QueryMetricsWithLabelMatch(t, testName, []string{
+		mimir.AssertMetricNamesWithLabels(t, testName, []string{
 			"jvm_class_count",
 			"jvm_gc_duration_seconds_count",
 			"jvm_thread_count",

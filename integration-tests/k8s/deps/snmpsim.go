@@ -12,7 +12,6 @@ import (
 var snmpSimManifest string
 
 const (
-	snmpSimImage    = "tandrup/snmpsim:v0.4"
 	snmpSimSelector = "app=snmpsim"
 )
 
@@ -40,15 +39,15 @@ func (s *SNMPSim) Install(_ *harness.TestContext) error {
 	if s.opts.Namespace == "" {
 		return fmt.Errorf("snmpsim namespace is required")
 	}
-	if err := ensureKindImage(snmpSimImage); err != nil {
+	if err := ensureKindImages(snmpSimManifest); err != nil {
 		return err
 	}
+	s.installed = true
 	if err := util.Step("apply snmpsim manifest", func() error {
 		return harness.ApplyManifest(s.opts.Namespace, snmpSimManifest)
 	}); err != nil {
 		return err
 	}
-	s.installed = true
 
 	return util.Step("wait for snmpsim pod ready", func() error {
 		return harness.WaitForReady(s.opts.Namespace, snmpSimSelector)
