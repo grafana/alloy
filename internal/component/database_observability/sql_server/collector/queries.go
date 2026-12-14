@@ -464,15 +464,18 @@ const (
 			AND name NOT IN %s
 		ORDER BY name`
 
+	// selectTablesTemplate must spell INFORMATION_SCHEMA identifiers in
+	// uppercase: under case-sensitive or binary collations they only
+	// resolve with their exact casing.
 	selectTablesTemplate = `
 		SELECT ` + QueryMarker + `
-			table_catalog,
-			table_schema,
-			table_name,
-			table_type
-		FROM information_schema.tables
-		WHERE table_schema NOT IN %s
-		ORDER BY table_schema, table_name`
+			TABLE_CATALOG,
+			TABLE_SCHEMA,
+			TABLE_NAME,
+			TABLE_TYPE
+		FROM INFORMATION_SCHEMA.TABLES
+		WHERE TABLE_SCHEMA NOT IN %s
+		ORDER BY TABLE_SCHEMA, TABLE_NAME`
 
 	// selectColumnsTemplate returns columns information for every table in
 	// the given IN-clause of table names, scoped to a single schema.

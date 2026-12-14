@@ -108,6 +108,11 @@ integrations:
   mongodb_exporter:
     enabled: true
     mongodb_uri: mongodb://mongodb-a:27017
+    collstats_colls: [db1.col1, db2.col2]
+    collstats_limit: 10
+    indexstats_colls: [db1.col1]
+    global_conn_pool: true
+    profile_time_ts: 60
     instance: 'instance-key-value'
     relabel_configs:
     - source_labels: [__address__]

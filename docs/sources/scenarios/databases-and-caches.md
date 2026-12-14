@@ -1,6 +1,6 @@
 ---
 canonical: https://grafana.com/docs/alloy/latest/scenarios/databases-and-caches/
-description: Runnable scenarios that monitor databases and in-memory caches with Grafana Alloy
+description: Monitor MySQL, PostgreSQL, Redis, and other databases and caches with Grafana Alloy
 menuTitle: Databases and caches
 review_date: 2026-11-17
 title: Database and cache scenarios

@@ -1,6 +1,6 @@
 ---
 canonical: https://grafana.com/docs/alloy/latest/scenarios/metrics/
-description: Runnable scenarios that collect and forward metrics with Grafana Alloy
+description: Scrape and receive Prometheus, OpenTelemetry, StatsD, and Datadog metrics with Grafana Alloy
 menuTitle: Metrics
 review_date: 2026-11-17
 title: Metrics scenarios
