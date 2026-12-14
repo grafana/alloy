@@ -19,10 +19,26 @@ import (
 // https://github.com/kubernetes-sigs/kind/issues/3795. Images from the
 // classic image store hold a single platform, so importing that platform
 // works the same with either store.
+//
+// A reference pinned to a digest, such as busybox:1.36@sha256:..., must also
+// have a tag. `docker image save` drops the registry digest, so the image is
+// saved by its tag and the digest reference is then added on each node.
+// Without it, a pod using the pinned reference with imagePullPolicy: Never
+// would not find the image.
 func KindLoadImage(cluster, image string) error {
 	platform, err := dockerPlatform()
 	if err != nil {
 		return err
+	}
+
+	tagged, pinned, err := splitPinnedImage(image)
+	if err != nil {
+		return err
+	}
+	if pinned != "" {
+		if err := RunCommand("docker", "tag", image, tagged); err != nil {
+			return err
+		}
 	}
 
 	out, err := RunCommandOutput("kind", "get", "nodes", "--name", cluster)
@@ -34,11 +50,54 @@ func KindLoadImage(cluster, image string) error {
 		return fmt.Errorf("kind cluster %q has no nodes", cluster)
 	}
 	for _, node := range nodes {
-		if err := importImageToNode(node, image, platform); err != nil {
+		if err := importImageToNode(node, tagged, platform); err != nil {
 			return fmt.Errorf("load %s into node %s: %w", image, node, err)
+		}
+		if pinned == "" {
+			continue
+		}
+		if err := RunCommand("docker", "exec", node,
+			"ctr", "--namespace=k8s.io", "images", "tag", "--force", tagged, pinned,
+		); err != nil {
+			return fmt.Errorf("tag %s in node %s: %w", pinned, node, err)
 		}
 	}
 	return nil
+}
+
+// splitPinnedImage returns image without its digest and, if image is pinned
+// to a digest, the reference containerd stores for it. Both are fully
+// qualified, as containerd names images, for example
+// docker.io/library/busybox:1.36 and docker.io/library/busybox@sha256:....
+// An image that is not pinned is returned unchanged with an empty pinned.
+func splitPinnedImage(image string) (tagged, pinned string, err error) {
+	name, digest, ok := strings.Cut(image, "@")
+	if !ok {
+		return image, "", nil
+	}
+	// The tag follows the last colon, unless that colon is part of a
+	// registry host:port, before the last slash.
+	i := strings.LastIndex(name, ":")
+	if i < 0 || i < strings.LastIndex(name, "/") || i == len(name)-1 {
+		return "", "", fmt.Errorf("pinned image %q needs a tag", image)
+	}
+	repo, tag := name[:i], name[i+1:]
+	repo = qualifyImageName(repo)
+	return repo + ":" + tag, repo + "@" + digest, nil
+}
+
+// qualifyImageName adds the Docker Hub registry, and the library namespace
+// for official images, the way Docker and containerd do.
+func qualifyImageName(repo string) string {
+	first, _, hasSlash := strings.Cut(repo, "/")
+	switch {
+	case !hasSlash:
+		return "docker.io/library/" + repo
+	case strings.ContainsAny(first, ".:") || first == "localhost":
+		return repo
+	default:
+		return "docker.io/" + repo
+	}
 }
 
 // dockerPlatform returns the local Docker daemon's platform, for example

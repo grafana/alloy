@@ -80,6 +80,7 @@
 - otelcol.encoding.jsonlog
 - otelcol.encoding.text
 - otelcol.exporter.awss3
+- otelcol.exporter.azureblob
 - otelcol.exporter.datadog
 - otelcol.exporter.debug
 - otelcol.exporter.faro
