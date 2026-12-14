@@ -48,7 +48,7 @@ func TestQueryDetails(t *testing.T) {
 				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
-				`level="info" queryid="abc123" querytext="` + ("SELECT * FROM some_table WHERE id IN (" + strings.Repeat("$1,", 100000))[:database_observability.MaxQueryTextLogBytes-len("...")] + `..." datname="some_database"`,
+				`level="info" queryid="abc123" querytext="` + ("SELECT * FROM some_table WHERE id IN (" + strings.Repeat("$1,", 100000))[:database_observability.MaxQueryTextLogBytes-len("...")] + `..." querytext_truncated="true" querytext_original_bytes="300078" datname="some_database"`,
 				`level="info" queryid="abc123" datname="some_database" tables="[{\"table\":\"some_table\",\"validated\":true},{\"table\":\"tail_table\",\"validated\":false}]"`,
 			},
 			tableRegistry: &TableRegistry{

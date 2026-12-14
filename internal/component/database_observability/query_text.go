@@ -1,6 +1,7 @@
 package database_observability
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -14,6 +15,15 @@ const (
 	MaxQueryTextLogBytes = 128 * 1024
 
 	queryTextTruncationMarker = "..."
+
+	// TruncatedFieldSuffix is appended to the name of a logfmt field to name the
+	// flag set to "true" when Alloy cut that field's text, so a consumer can tell
+	// it from text the database cut itself.
+	TruncatedFieldSuffix = "_truncated"
+
+	// OriginalBytesFieldSuffix is appended to the name of a logfmt field to name
+	// the field holding the size, in bytes, the text had before Alloy cut it.
+	OriginalBytesFieldSuffix = "_original_bytes"
 )
 
 // TruncateQueryText shortens text so that its %q-quoted form is at most
@@ -45,6 +55,18 @@ func TruncateQueryText(text string, maxQuotedBytes int) string {
 		i += width
 	}
 	return text
+}
+
+// QueryTextLogField renders text as a logfmt field. Text that had to be cut is
+// written, cut, under name and followed by a name+"_truncated" flag set to
+// "true" and a name+"_original_bytes" field with its size before the cut, so a
+// consumer knows Alloy shortened it and by how much. Text that fits has neither.
+func QueryTextLogField(name, text string) string {
+	truncated := TruncateQueryText(text, MaxQueryTextLogBytes)
+	if truncated == text {
+		return fmt.Sprintf("%s=%q", name, text)
+	}
+	return fmt.Sprintf(`%s=%q %s%s="true" %s%s="%d"`, name, truncated, name, TruncatedFieldSuffix, name, OriginalBytesFieldSuffix, len(text))
 }
 
 // quotedLen is the length of s as written by %q, without its surrounding quotes.

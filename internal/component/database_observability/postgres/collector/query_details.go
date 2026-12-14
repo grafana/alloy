@@ -232,12 +232,12 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 
 	// pg_stat_statements keeps the whole statement, so an enormous one would push the entry past Loki's
 	// size limit and lose it. Only the logged text is cut: tables are read from the full text below.
-	loggedText := database_observability.TruncateQueryText(queryText, database_observability.MaxQueryTextLogBytes)
+	queryTextField := database_observability.QueryTextLogField("querytext", queryText)
 	var body string
 	if fp != "" {
-		body = fmt.Sprintf(`queryid=%q query_fingerprint=%q querytext=%q datname=%q`, queryID, fp, loggedText, databaseName)
+		body = fmt.Sprintf(`queryid=%q query_fingerprint=%q %s datname=%q`, queryID, fp, queryTextField, databaseName)
 	} else {
-		body = fmt.Sprintf(`queryid=%q querytext=%q datname=%q`, queryID, loggedText, databaseName)
+		body = fmt.Sprintf(`queryid=%q %s datname=%q`, queryID, queryTextField, databaseName)
 	}
 	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 		logging.LevelInfo,

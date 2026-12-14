@@ -41,7 +41,7 @@ func TestQueryTables(t *testing.T) {
 				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
 			},
 			logsLines: []string{
-				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"" + ("SELECT * FROM `some_table` WHERE `id` IN (" + strings.Repeat("?,", 100000))[:database_observability.MaxQueryTextLogBytes-len("...")] + "...\"",
+				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"" + ("SELECT * FROM `some_table` WHERE `id` IN (" + strings.Repeat("?,", 100000))[:database_observability.MaxQueryTextLogBytes-len("...")] + "...\" digest_text_truncated=\"true\" digest_text_original_bytes=\"200044\"",
 				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
 			},
 		},

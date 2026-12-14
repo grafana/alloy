@@ -70,3 +70,14 @@ func TestTruncateQueryText(t *testing.T) {
 		require.True(t, strings.HasPrefix(text, strings.TrimSuffix(got, "...")))
 	})
 }
+
+func TestQueryTextLogField(t *testing.T) {
+	t.Run("text that fits is written without a flag", func(t *testing.T) {
+		require.Equal(t, `querytext="SELECT \"a\" FROM t"`, QueryTextLogField("querytext", `SELECT "a" FROM t`))
+	})
+
+	t.Run("text that was cut is followed by a truncated flag", func(t *testing.T) {
+		got := QueryTextLogField("digest_text", strings.Repeat("a", MaxQueryTextLogBytes+1))
+		require.Equal(t, `digest_text="`+strings.Repeat("a", MaxQueryTextLogBytes-3)+`..." digest_text_truncated="true" digest_text_original_bytes="`+strconv.Itoa(MaxQueryTextLogBytes+1)+`"`, got)
+	})
+}

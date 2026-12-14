@@ -228,8 +228,9 @@ func TestQueryDetails_CutsQueryTextTooLargeForOneLogEntryButReadsTablesFromTheWh
 	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[0].Labels)
 	prefix := `level="info" database="books_store" query_hash="0011223344556677" querytext="SELECT o.total, o.total, `
 	require.True(t, strings.HasPrefix(entries[0].Line, prefix), entries[0].Line[:200])
-	require.True(t, strings.HasSuffix(entries[0].Line, `, o.to..."`), entries[0].Line[len(entries[0].Line)-50:])
-	require.Len(t, entries[0].Line, len(`level="info" database="books_store" query_hash="0011223344556677" querytext=""`)+database_observability.MaxQueryTextLogBytes)
+	require.Regexp(t, `, o\.to\.\.\." querytext_truncated="true" querytext_original_bytes="\d+"$`, entries[0].Line)
+	cutText, _, _ := strings.Cut(entries[0].Line, ` querytext_truncated=`)
+	require.Len(t, cutText, len(`level="info" database="books_store" query_hash="0011223344556677" querytext=""`)+database_observability.MaxQueryTextLogBytes)
 
 	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[1].Labels)
 	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.orders\",\"validated\":true}]"`, entries[1].Line)
