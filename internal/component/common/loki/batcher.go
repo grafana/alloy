@@ -138,8 +138,8 @@ func (b *StreamBatcherV2) Flush(ctx context.Context) error {
 	})
 }
 
-// Batcher collects entries of multiple streams from one producer and delivers
-// them on Flush. A Batcher can be reused after Flush and is not safe for
+// Batcher collects entries of any number of streams from one producer and
+// delivers them on Flush. A Batcher can be reused after Flush and is not safe for
 // concurrent use.
 type Batcher interface {
 	// Add adds an entry to the stream matching labels and reports whether the
@@ -189,9 +189,9 @@ func (b *BatcherV1) Flush(ctx context.Context) (int, error) {
 
 var _ Batcher = (*BatcherV2)(nil)
 
-// BatcherV2 collects entries into streams and passes them to a Consumer on
-// Flush. Flush retries while the consumer has stopped, until the consumer
-// accepts the batch or the context is canceled.
+// BatcherV2 collects entries of any number of streams and passes them to a
+// Consumer as one Batch on Flush. Flush retries while the consumer has stopped,
+// until the consumer accepts the batch or the context is canceled.
 type BatcherV2 struct {
 	consumer  Consumer
 	flushSize int
@@ -204,8 +204,8 @@ type BatcherV2 struct {
 	attempt []push.Entry
 }
 
-// NewBatcherV2 creates a BatcherV2 that collects entries and passes them to
-// consumer on Flush. Add asks for a Flush once flushSize entries are added.
+// NewBatcherV2 creates a BatcherV2 that passes entries to consumer as one Batch
+// on Flush. Add asks for a Flush once flushSize entries are added.
 func NewBatcherV2(logger *slog.Logger, consumer Consumer, flushSize int) *BatcherV2 {
 	return &BatcherV2{
 		consumer:  consumer,
