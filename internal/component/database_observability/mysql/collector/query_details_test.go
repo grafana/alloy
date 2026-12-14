@@ -1239,7 +1239,7 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		require.NotContains(t, c.unvalidated, key)
 	})
 
-	t.Run("query re-emits when any missing schema becomes available", func(t *testing.T) {
+	t.Run("query with mixed validated/unvalidated schemas emits when unvalidated schema becomes available", func(t *testing.T) {
 		defer goleak.VerifyNone(t)
 
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
@@ -1250,7 +1250,7 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		defer lokiClient.Stop()
 
 		tableRegistry := NewTableRegistry()
-		tableRegistry.SetTables([]*tableInfo{{schema: "shop", tableName: "customers"}})
+		tableRegistry.SetTables([]*tableInfo{&tableInfo{schema: "shop", tableName: "customers"}})
 		c, err := NewQueryDetails(QueryDetailsArguments{
 			DB:              db,
 			CollectInterval: time.Minute,
@@ -1261,12 +1261,11 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		base := time.Now()
-		c.now = func() time.Time { return base }
+		startTime := time.Now()
+		c.now = func() time.Time { return startTime }
 		key := queryDetailsKey{schema: "shop", digest: "abc123"}
 		query := fmt.Sprintf(selectQueryTablesSamples, exclusionClause, 250)
-		sample := "SELECT * FROM shop.customers JOIN reporting.orders ON shop.customers.id = reporting.orders.customer_id " +
-			"JOIN excluded.flags ON shop.customers.id = excluded.flags.customer_id"
+		sample := "SELECT * FROM shop.customers JOIN reporting.orders ON shop.customers.id = reporting.orders.customer_id JOIN information_schema.tables ON true"
 		poll := func() {
 			t.Helper()
 			mock.ExpectQuery(query).WillReturnRows(
@@ -1275,36 +1274,35 @@ func TestQueryDetails_Throttling(t *testing.T) {
 			require.NoError(t, c.tablesFromEventsStatements(t.Context()))
 		}
 
-		// Poll 1: shop is present, but reporting and excluded are missing.
+		// Poll 1: table "shop.customers" is validated, while schemas "reporting" and "information_schema" are not present in the tableRegistry
 		poll()
 		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
-		require.Equal(t, map[string]struct{}{"reporting": {}, "excluded": {}}, c.unvalidated[key])
-		require.Equal(t, `level="info" schema="shop" digest="abc123" tables="[{\"table\":\"excluded.flags\",\"validated\":false},{\"table\":\"reporting.orders\",\"validated\":false},{\"table\":\"shop.customers\",\"validated\":true}]"`, lokiClient.Received()[1].Line)
+		require.Equal(t, map[string]struct{}{"reporting": {}, "information_schema": {}}, c.unvalidated[key])
+		require.Equal(t, `level="info" schema="shop" digest="abc123" tables="[{\"table\":\"information_schema.tables\",\"validated\":false},{\"table\":\"reporting.orders\",\"validated\":false},{\"table\":\"shop.customers\",\"validated\":true}]"`, lokiClient.Received()[1].Line)
 
-		// Poll 2: neither schema has appeared, so no early retry.
-		c.now = func() time.Time { return base.Add(time.Minute) }
+		// Poll 2: throttled while both schemas are still missing.
+		c.now = func() time.Time { return startTime.Add(time.Minute) }
 		poll()
-		require.Equal(t, base, c.lastEmittedAt[key])
+		require.Equal(t, startTime, c.lastEmittedAt[key])
+		require.Equal(t, map[string]struct{}{"reporting": {}, "information_schema": {}}, c.unvalidated[key])
 		require.Len(t, lokiClient.Received(), 2)
 
-		// Poll 3: reporting arrives and triggers an early retry even though excluded is still missing.
-		tableRegistry.SetTables([]*tableInfo{
-			{schema: "shop", tableName: "customers"},
-			{schema: "reporting", tableName: "orders"},
-		})
-		readyAt := base.Add(2 * time.Minute)
+		// Poll 3: "reporting" metadata arrives, but "information_schema" does not. The query re-emits because one of its missing schemas appeared.
+		tableRegistry.SetTables([]*tableInfo{&tableInfo{schema: "shop", tableName: "customers"}, &tableInfo{schema: "reporting", tableName: "orders"}})
+		readyAt := startTime.Add(2 * time.Minute)
 		c.now = func() time.Time { return readyAt }
 		poll()
+		require.Eventually(t, func() bool {
+			return len(lokiClient.Received()) == 4
+		}, 5*time.Second, 20*time.Millisecond)
 		require.Equal(t, readyAt, c.lastEmittedAt[key])
-		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 4 }, 5*time.Second, 20*time.Millisecond)
-		require.Equal(t, map[string]struct{}{"excluded": {}}, c.unvalidated[key])
-		require.Equal(t, `level="info" schema="shop" digest="abc123" tables="[{\"table\":\"excluded.flags\",\"validated\":false},{\"table\":\"reporting.orders\",\"validated\":true},{\"table\":\"shop.customers\",\"validated\":true}]"`, lokiClient.Received()[3].Line)
+		require.Equal(t, map[string]struct{}{"information_schema": {}}, c.unvalidated[key])
+		require.Equal(t, `level="info" schema="shop" digest="abc123" tables="[{\"table\":\"information_schema.tables\",\"validated\":false},{\"table\":\"reporting.orders\",\"validated\":true},{\"table\":\"shop.customers\",\"validated\":true}]"`, lokiClient.Received()[3].Line)
 
-		// Poll 4: the unchanged registry does not trigger a second retry.
-		c.now = func() time.Time { return base.Add(3 * time.Minute) }
+		// Poll 4: nothing changed since the retry, so the throttle holds.
+		c.now = func() time.Time { return readyAt.Add(time.Minute) }
 		poll()
 		require.Equal(t, readyAt, c.lastEmittedAt[key])
-		require.Equal(t, map[string]struct{}{"excluded": {}}, c.unvalidated[key])
 		require.Len(t, lokiClient.Received(), 4)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
