@@ -202,10 +202,11 @@ func TestPassthrough_AppendExemplar(t *testing.T) {
 		Ts:     time.Now().UnixMilli(),
 	}
 
-	// Test AppendExemplar - this will panic in collectingappender but we test that passthrough forwards it
-	require.Panics(t, func() {
-		_, _ = a.AppendExemplar(storage.SeriesRef(400), testLabels, testExemplar)
-	})
+	// The collecting appender ignores exemplars and returns the ref it gets, so
+	// this checks that passthrough forwards the call and the ref.
+	ref, err := a.AppendExemplar(storage.SeriesRef(400), testLabels, testExemplar)
+	require.NoError(t, err)
+	require.Equal(t, storage.SeriesRef(400), ref)
 }
 
 // failingAppender is a test appender that always returns an error on Append
