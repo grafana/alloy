@@ -2,8 +2,6 @@ package tail
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"time"
@@ -11,6 +9,7 @@ import (
 	"github.com/grafana/dskit/backoff"
 
 	"github.com/grafana/alloy/internal/component/loki/source/file/internal/tail/fileext"
+	"github.com/grafana/alloy/internal/util"
 )
 
 // NewFile creates a new File for the specified file path.
@@ -147,12 +146,7 @@ func (f *File) Close() error {
 // It returns once the caller should resume calling Next, or an error if ctx is canceled
 // or the wait fails.
 func (f *File) Wait(ctx context.Context) error {
-	offset, err := f.offset()
-	if err != nil {
-		return err
-	}
-
-	event, err := blockUntilEvent(ctx, f.file, offset, f.cfg)
+	event := blockUntilEvent(ctx, f.file, f.reader.consumed(), f.cfg)
 	switch event {
 	case eventModified:
 		f.logger.Debug("file modified")
@@ -170,11 +164,11 @@ func (f *File) Wait(ctx context.Context) error {
 			f.logger.Debug("finish reading deleted file before reopen")
 			return nil
 		}
-		// In polling mode we could miss events when a file is deleted, so before we give up
-		// we try to reopen the file.
+		// The file was deleted or renamed. reopen waits until a file exists at the path
+		// again and can be read, or until ctx is canceled when the target is removed.
 		return f.reopen(ctx)
 	default:
-		return err
+		return ctx.Err()
 	}
 }
 
@@ -188,15 +182,6 @@ func (f *File) handleTruncation() error {
 
 	f.signature = sig
 	return f.reader.reset(f.file, 0)
-}
-
-// offset returns the current byte offset in the file where the next read will occur.
-func (f *File) offset() (int64, error) {
-	offset, err := f.file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return 0, err
-	}
-	return offset, nil
 }
 
 // drain reads all remaining complete lines from the current file handle and stores
@@ -236,42 +221,46 @@ func (f *File) drain() {
 }
 
 // reopen closes the current file handle and opens a new one at the same path after
-// a delete, rename, or pending-delete event. It waits until the path exists again.
+// a delete, rename, or pending-delete event. It retries until the new file is opened
+// or ctx is canceled.
 func (f *File) reopen(ctx context.Context) error {
-	f.file.Close()
+	_ = f.file.Close()
+	logger := util.NewRateLimitedLogger(f.logger, util.WithRateLimitMinLevel(slog.LevelWarn))
 
 	backoff := backoff.New(ctx, backoff.Config{
 		MinBackoff: f.cfg.WatcherConfig.MinPollFrequency,
 		MaxBackoff: f.cfg.WatcherConfig.MaxPollFrequency,
-		MaxRetries: 20,
 	})
 
 	for backoff.Ongoing() {
 		file, err := fileext.OpenFile(f.cfg.Filename)
+		if os.IsNotExist(err) {
+			logger.Debug("waiting for file to appear")
+			backoff.Wait()
+			continue
+		}
+
 		if err != nil {
-			if os.IsNotExist(err) {
-				f.logger.Debug("waiting for file to appear", "filename", f.cfg.Filename)
-				if err := blockUntilExists(ctx, f.cfg); err != nil {
-					return fmt.Errorf("failed to detect creation of %s: %w", f.cfg.Filename, err)
-				}
-				continue
-			}
-			return fmt.Errorf("unable to open file %s: %s", f.cfg.Filename, err)
+			logger.Warn("failed to open file", "err", err)
+			backoff.Wait()
+			continue
 		}
 
 		// File exists and is opened, get information about it.
 		nf, err := file.Stat()
 		if err != nil {
-			f.logger.Debug("failed to stat new file to be tailed, will try to open it again")
-			file.Close()
+			_ = file.Close()
+			logger.Warn("failed to stat file", "err", err)
 			backoff.Wait()
 			continue
 		}
 
 		sig, err := newSignatureFromFile(file)
 		if err != nil {
-			file.Close()
-			return err
+			_ = file.Close()
+			logger.Warn("failed to read file signature", "err", err)
+			backoff.Wait()
+			continue
 		}
 
 		// A file recreated at this path starts from the beginning, unless its signature
@@ -283,14 +272,18 @@ func (f *File) reopen(ctx context.Context) error {
 			offset = min(f.reader.position(), nf.Size())
 		}
 
-		f.file = file
-		f.signature = sig
-		if err := f.reader.reset(f.file, offset); err != nil {
-			file.Close()
-			return err
+		if err := f.reader.reset(file, offset); err != nil {
+			_ = file.Close()
+			logger.Warn("failed to reset reader", "err", err)
+			backoff.Wait()
+			continue
 		}
 
-		break
+		f.file = file
+		f.signature = sig
+
+		logger.Debug("reopened file")
+		return nil
 	}
 
 	return backoff.Err()

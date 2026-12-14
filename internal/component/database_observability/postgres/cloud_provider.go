@@ -6,7 +6,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/grafana/alloy/internal/component/database_observability"
-	"github.com/grafana/alloy/internal/component/database_observability/postgres/collector"
+	"github.com/grafana/alloy/internal/util/postgresdsn"
 )
 
 func populateCloudProviderFromConfig(config *CloudProvider) (*database_observability.CloudProvider, error) {
@@ -44,7 +44,7 @@ func populateCloudProviderFromConfig(config *CloudProvider) (*database_observabi
 func populateCloudProviderFromDSN(dsn string) (*database_observability.CloudProvider, error) {
 	var cloudProvider database_observability.CloudProvider
 
-	parts, err := collector.ParseURL(dsn)
+	parts, err := postgresdsn.Parse(dsn)
 	if err != nil {
 		return nil, err
 	}

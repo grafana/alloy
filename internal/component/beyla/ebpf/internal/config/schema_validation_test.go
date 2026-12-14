@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,8 +25,7 @@ var allowlist = map[string]bool{
 // key-existence check: the maximal config uses placeholder values, so type and enum
 // mismatches are expected and ignored.
 func TestEmittedConfigMatchesSchema(t *testing.T) {
-	var args Arguments
-	fillValue(reflect.ValueOf(&args).Elem(), 0)
+	args := populatedArguments()
 	cfg := buildYAML(t, args, Runtime{Port: 12345})
 
 	schema := loadBeylaSchema(t)
@@ -60,8 +59,7 @@ func loadBeylaSchema(t *testing.T) map[string]any {
 }
 
 func TestSupportedSectionsCoverSchema(t *testing.T) {
-	var args Arguments
-	fillValue(reflect.ValueOf(&args).Elem(), 0)
+	args := populatedArguments()
 	cfg := buildYAML(t, args, Runtime{Port: 12345})
 	defs := loadBeylaSchema(t)["$defs"].(map[string]any)
 
@@ -69,6 +67,13 @@ func TestSupportedSectionsCoverSchema(t *testing.T) {
 		definition string
 		path       []string
 	}{
+		{"Attributes", []string{"attributes"}},
+		{"BeylaDiscoveryConfig", []string{"discovery"}},
+		{"SDKInject", []string{"injector"}},
+		{"NodeJSConfig", []string{"nodejs"}},
+		{"InternalMetricsConfig", []string{"internal_metrics"}},
+		{"AttributesConfig", []string{"filter"}},
+		{"PrometheusConfig", []string{"prometheus_export"}},
 		{"EBPFTracer", []string{"ebpf"}},
 		{"Buckets", []string{"prometheus_export", "buckets"}},
 		{"CloudMetadataConfig", []string{"cloud_metadata"}},
@@ -80,6 +85,7 @@ func TestSupportedSectionsCoverSchema(t *testing.T) {
 		{"PeerMetadataConfig", []string{"peer_metadata"}},
 		{"MetadataCentralConfig", []string{"peer_metadata", "central"}},
 		{"PeerMetadataTLSConfig", []string{"peer_metadata", "tls"}},
+		{"RustConfig", []string{"rust"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.definition, func(t *testing.T) {
@@ -90,11 +96,65 @@ func TestSupportedSectionsCoverSchema(t *testing.T) {
 			}
 			definition, ok := defs[tt.definition].(map[string]any)
 			require.True(t, ok, "Beyla schema no longer defines %s; update this test and the Alloy translation", tt.definition)
-			properties := definition["properties"].(map[string]any)
-			for key := range properties {
-				require.Contains(t, emitted, key, "Beyla option missing from Alloy: %s.%s", tt.definition, key)
-			}
+			assertSchemaCoverage(t, defs, tt.definition, definition, emitted, strings.Join(tt.path, "."))
 		})
+	}
+}
+
+// These properties are intentionally unsupported, managed by Alloy, or redundant upstream aliases.
+var omittedSchemaProperties = map[string]bool{
+	"BeylaDiscoveryConfig.infer_service_namespace": true, // Go namespace inference is not exposed by Alloy.
+	"EBPFTracer.log_enricher":                      true, // Log enrichment is not ready for Alloy.
+	"PrometheusConfig.path":                        true,
+	"InternalMetricsConfig.prometheus":             true,
+	"RegexSelector.exe_path_regexp":                true, // exe_path accepts the same regexp.
+}
+
+func assertSchemaCoverage(t *testing.T, defs map[string]any, name string, definition map[string]any, emitted any, path string) {
+	t.Helper()
+	if ref, ok := definition["$ref"].(string); ok {
+		name = strings.TrimPrefix(ref, "#/$defs/")
+		definition = defs[name].(map[string]any)
+	}
+	// These types marshal as strings, despite the schema describing their Go fields.
+	if name == "IntEnum" || name == "InstrumentableType" {
+		return
+	}
+	if items, ok := definition["items"].(map[string]any); ok {
+		values := emitted.([]any)
+		require.NotEmpty(t, values)
+		assertSchemaCoverage(t, defs, name, items, values[0], path)
+	}
+	if properties, ok := definition["properties"].(map[string]any); ok && len(properties) > 0 {
+		values, ok := emitted.(map[string]any)
+		require.True(t, ok, "%s must emit a mapping", name)
+		for key, child := range properties {
+			if omittedSchemaProperties[name+"."+key] {
+				continue
+			}
+			// Beyla's shared selector schema exposes identity fields in injector
+			// rules, but its configuration validation explicitly rejects them.
+			if strings.HasPrefix(path, "injector.") &&
+				(key == "service_name" || key == "service_namespace") {
+
+				continue
+			}
+			require.Contains(t, values, key, "Beyla option missing from Alloy: %s.%s", name, key)
+			assertSchemaCoverage(t, defs, name+"."+key, child.(map[string]any), values[key], path+"."+key)
+		}
+	}
+}
+
+func TestInstrumentationsCoverSchema(t *testing.T) {
+	defs := loadBeylaSchema(t)["$defs"].(map[string]any)
+	for _, name := range []string{"MetricsConfig", "PrometheusConfig", "TracesConfig"} {
+		properties := defs[name].(map[string]any)["properties"].(map[string]any)
+		items := properties["instrumentations"].(map[string]any)["items"].(map[string]any)
+		var values []string
+		for _, value := range items["enum"].([]any) {
+			values = append(values, value.(string))
+		}
+		require.ElementsMatch(t, values, instrumentationValues, name)
 	}
 }
 
@@ -145,7 +205,7 @@ func denyUnknownKeys(v any) {
 }
 
 // stripPatterns removes the "pattern" keyword from every schema node. Some of
-// Beyla's upstream patterns (e.g. the log-enricher field-name charset) use
+// Beyla's upstream patterns use
 // \uXXXX escapes, which are valid PCRE/JS regex syntax but not the RE2 syntax
 // Go's regexp package implements. gojsonschema compiles every "pattern" while
 // loading the schema, so one such pattern fails schema loading outright rather
