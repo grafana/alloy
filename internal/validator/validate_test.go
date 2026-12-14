@@ -42,6 +42,45 @@ func TestValidate(t *testing.T) {
 	testDirectory(t, "./testdata/default", featuregate.StabilityExperimental, false)
 }
 
+func TestValidateMode(t *testing.T) {
+	const refToOtherFile = `
+prometheus.scrape "x" {
+  targets    = []
+  forward_to = [prometheus.remote_write.default.receiver]
+}`
+
+	tests := []struct {
+		name    string
+		source  string
+		mode    Mode
+		wantErr string
+	}{
+		{name: "full reports reference to another file", source: refToOtherFile, mode: ModeFull, wantErr: "does not exist or is out of scope"},
+		{name: "default mode is full", source: refToOtherFile, wantErr: "does not exist or is out of scope"},
+		{name: "syntax ignores reference to another file", source: refToOtherFile, mode: ModeSyntax},
+		{name: "syntax ignores declare from another file", source: `mydecl "a" {}`, mode: ModeSyntax},
+		{name: "syntax reports syntax error", source: `local.file "a" {`, mode: ModeSyntax, wantErr: "expected"},
+		{name: "syntax reports top level attribute", source: `foo = 1`, mode: ModeSyntax, wantErr: "unrecognized attribute foo"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := Validate(Options{
+				Sources:           map[string][]byte{"main.alloy": []byte(tt.source)},
+				ComponentRegistry: component.NewDefaultRegistry(featuregate.StabilityGenerallyAvailable, false),
+				MinStability:      featuregate.StabilityGenerallyAvailable,
+				Mode:              tt.mode,
+			})
+
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
 func testDirectory(t *testing.T, dir string, minStability featuregate.Stability, enableCommunityComps bool) {
 	require.NoError(t, filepath.WalkDir(dir, func(path string, d fs.DirEntry, _ error) error {
 		if d.IsDir() && path != dir {

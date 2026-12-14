@@ -138,10 +138,10 @@ func TestDatabaseObservabilitySQLServer(t *testing.T) {
 		"database_observability_query_duration_seconds_total",
 		"database_observability_query_errors_total",
 	}
-	mimir.QueryMetrics(t, testName, metrics)
-	mimir.QueryPositive(t, testName, []string{"database_observability_connection_info"})
+	mimir.AssertMetricNames(t, testName, metrics)
+	mimir.AssertSamplesPositive(t, testName, []string{"database_observability_connection_info"})
 
-	loki.QueryLogsPresent(t, testName,
+	loki.AssertLogsPresent(t, testName,
 		deps.LogMatcher{Labels: map[string]string{"op": "health_status"}},
 		deps.LogMatcher{Labels: map[string]string{"op": "query_association"}},
 		deps.LogMatcher{Labels: map[string]string{"op": "query_parsed_table_names_v2"}},

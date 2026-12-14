@@ -53,7 +53,7 @@ func TestLokiSourcePodlogs(t *testing.T) {
 		Dependencies: []harness.Dependency{namespace, targetA, targetB, targetC, genA, genB, genC, loki, alloy, podLogsA},
 	})
 
-	loki.QueryLogs(t, "loki-source-podlogs",
+	loki.AssertLogCounts(t, "loki-source-podlogs",
 		deps.ExpectedLogResult{
 			EntryCount:         10,
 			Labels:             map[string]string{"namespace": targetA.Name()},
@@ -81,7 +81,7 @@ func TestLokiSourcePodlogs(t *testing.T) {
 
 	ctx.AddDependency(t, podLogsBC)
 
-	loki.QueryLogs(t, "loki-source-podlogs",
+	loki.AssertLogCounts(t, "loki-source-podlogs",
 		deps.ExpectedLogResult{
 			EntryCount:         10,
 			Labels:             map[string]string{"namespace": targetA.Name()},

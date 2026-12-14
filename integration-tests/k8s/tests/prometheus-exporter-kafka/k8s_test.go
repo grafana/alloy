@@ -67,17 +67,17 @@ func TestPrometheusExporterKafka(t *testing.T) {
 		Dependencies: []harness.Dependency{ns, kafka, kafkaGen, mimir, alloy},
 	})
 
-	mimir.QueryMetrics(t, testName, kafkaMetrics)
+	mimir.AssertMetricNames(t, testName, kafkaMetrics)
 
 	// The broker, topic and consumer group values must be real, not just
 	// present.
-	mimir.QueryPositive(t, testName, []string{
+	mimir.AssertSamplesPositive(t, testName, []string{
 		"kafka_brokers",
 		"kafka_topic_partition_current_offset",
 		"kafka_consumergroup_current_offset",
 	})
 
-	mimir.QueryMetricWithLabelsPresent(t, testName, "kafka_broker_info", "id", "address")
+	mimir.AssertMetricWithLabels(t, testName, "kafka_broker_info", "id", "address")
 
 	// Label names are part of the metrics' contract. A single partition topic
 	// is read by a single group.
@@ -97,19 +97,19 @@ func TestPrometheusExporterKafka(t *testing.T) {
 		"kafka_consumergroup_uncommitted_offsets_sum": groupLabels,
 		"kafka_consumergroup_members":                 {"consumergroup": group},
 	} {
-		mimir.QueryMetricsWithLabelMatch(t, testName, []string{metric}, labels)
+		mimir.AssertMetricNamesWithLabels(t, testName, []string{metric}, labels)
 	}
 
 	// kafka_cluster_name = "exporter=filtered" becomes a constant label on
 	// broker, topic and group metrics, and topics_exclude_regex drops the
 	// ignored topic. The topic exists on the broker, so its absence is the
 	// filter's doing.
-	mimir.QueryMetricsWithLabelMatch(t, testName, []string{
+	mimir.AssertMetricNamesWithLabels(t, testName, []string{
 		"kafka_brokers",
 		"kafka_broker_info",
 		"kafka_topic_partitions",
 		"kafka_consumergroup_members",
 	}, map[string]string{"exporter": "filtered"})
-	mimir.QueryNoSeries(t, testName, "kafka_topic_partitions", map[string]string{"topic": ignoredTopic})
-	mimir.QueryNoSeries(t, testName, "kafka_topic_partition_current_offset", map[string]string{"topic": ignoredTopic})
+	mimir.AssertNoSeries(t, testName, "kafka_topic_partitions", map[string]string{"topic": ignoredTopic})
+	mimir.AssertNoSeries(t, testName, "kafka_topic_partition_current_offset", map[string]string{"topic": ignoredTopic})
 }

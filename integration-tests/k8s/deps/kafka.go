@@ -24,8 +24,6 @@ const (
 	// kafkaBootstrap is used by the Kafka CLI tools inside the broker pod.
 	kafkaBootstrap = "localhost:9092"
 
-	kafkaImage = "apache/kafka:4.1.0"
-
 	kafkaLeaderTimeout      = time.Minute
 	kafkaLeaderPollInterval = time.Second
 )
@@ -64,7 +62,7 @@ func (k *Kafka) Install(_ *harness.TestContext) error {
 		return errors.New("kafka namespace is required")
 	}
 
-	if err := ensureKindImage(kafkaImage); err != nil {
+	if err := ensureKindImages(kafkaManifest); err != nil {
 		return fmt.Errorf("failed to load kafka image: %w", err)
 	}
 

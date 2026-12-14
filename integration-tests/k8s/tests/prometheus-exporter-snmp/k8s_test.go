@@ -47,8 +47,8 @@ func TestPrometheusExporterSNMP(t *testing.T) {
 		Dependencies: []harness.Dependency{ns, snmpSim, mimir, alloy},
 	})
 
-	mimir.QueryMetrics(t, "snmp-targets", commonMetrics)
-	mimir.QueryMetrics(t, "snmp-target-block", commonMetrics)
-	mimir.QueryMetrics(t, "snmp-multi-module", slices.Concat(commonMetrics, []string{"hrDeviceIndex"}))
-	mimir.QueryMetrics(t, "snmp-merge", slices.Concat(commonMetrics, []string{"hrDeviceID"}))
+	mimir.AssertMetricNames(t, "snmp-targets", commonMetrics)
+	mimir.AssertMetricNames(t, "snmp-target-block", commonMetrics)
+	mimir.AssertMetricNames(t, "snmp-multi-module", slices.Concat(commonMetrics, []string{"hrDeviceIndex"}))
+	mimir.AssertMetricNames(t, "snmp-merge", slices.Concat(commonMetrics, []string{"hrDeviceID"}))
 }

@@ -4,9 +4,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grafana/loki/pkg/push"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/common/regexp"
 	"github.com/grafana/alloy/syntax"
 )
 
@@ -163,6 +166,40 @@ func TestReplaceStage(t *testing.T) {
 				newEntry(map[string]any{}, model.LabelSet{}, ``, now),
 			},
 		},
+		{
+			name: "unmatched optional named capture group",
+			config: `
+			stage.replace {
+				expression = "(?P<prefix>foo-)?(?P<value>\\S+)"
+				replace    = "{{ .Value | ToUpper }}"
+			}
+			`,
+			entries: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{}, `bar`, now),
+			},
+			expected: []Entry{
+				newEntry(map[string]any{
+					"value": "BAR",
+				}, model.LabelSet{}, `BAR`, now),
+			},
+		},
+		{
+			name: "multiple matches with named capture group extracts first match",
+			config: `
+			stage.replace {
+				expression = "(?P<word>\\w+)"
+				replace    = "{{ .Value | ToUpper }}"
+			}
+			`,
+			entries: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{}, `foo bar`, now),
+			},
+			expected: []Entry{
+				newEntry(map[string]any{
+					"word": "FOO",
+				}, model.LabelSet{}, `FOO BAR`, now),
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -238,6 +275,53 @@ func TestUnmarshalReplaceConfig(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func BenchmarkReplaceStage(b *testing.B) {
+	const apacheLine = `11.11.11.11 - frank [25/Jan/2000:14:00:01 -0500] "GET /1986.js HTTP/1.1" 200 932 "-" "Mozilla/5.0 (Windows; U; Windows NT 5.1; de; rv:1.9.1.7) Gecko/20091221 Firefox/3.5.7 GTB6"`
+
+	tests := []struct {
+		name       string
+		expression string
+		replace    string
+		line       string
+	}{
+		{
+			name:       "no match",
+			expression: `(\d{3}-\d{2}-\d{4})`,
+			replace:    "***",
+			line:       apacheLine,
+		},
+		{
+			name:       "single match",
+			expression: `(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})`,
+			replace:    "***",
+			line:       apacheLine,
+		},
+		{
+			name:       "named capture groups",
+			expression: "^(?P<ip>\\S+) (?P<identd>\\S+) (?P<user>\\S+) \\[(?P<timestamp>[\\w:/]+\\s[+\\-]\\d{4})\\] \"(?P<action>\\S+)\\s?(?P<path>\\S+)?\\s?(?P<protocol>\\S+)?\" (?P<status>\\d{3}|-) (\\d+|-)\\s?\"?(?P<referer>[^\"]*)\"?\\s?\"?(?P<useragent>[^\"]*)?\"?$",
+			replace:    "{{ .Value | ToUpper }}",
+			line:       apacheLine,
+		},
+	}
+
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			cfg := ReplaceConfig{
+				Expression: *regexp.MustCompile(tt.expression),
+				Replace:    Template(tt.replace),
+			}
+
+			batch := loki.NewBatch()
+			batch.Add(loki.NewStream(model.LabelSet{}, push.Entry{
+				Timestamp: time.Now(),
+				Line:      tt.line,
+			}))
+
+			runPipelineBenchmark(b, []StageConfig{{ReplaceConfig: &cfg}}, []loki.Batch{batch})
 		})
 	}
 }
