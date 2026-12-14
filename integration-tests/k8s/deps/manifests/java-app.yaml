@@ -86,4 +86,6 @@ spec:
           command:
             - sh
             - -c
-            - while true; do wget -q -O /dev/null http://java-app:8080/; sleep 1; done
+            # -T keeps the loop going if a request hangs, for example while Beyla attaches its
+            # Java agent. Without it, busybox wget can wait for a response for 15 minutes.
+            - while true; do wget -q -T 5 -O /dev/null http://java-app:8080/; sleep 1; done

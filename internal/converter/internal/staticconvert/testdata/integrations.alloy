@@ -401,6 +401,11 @@ prometheus.exporter.mongodb "integrations_mongodb_exporter" {
 	mongodb_uri      = "mongodb://mongodb-a:27017"
 	direct_connect   = true
 	discovering_mode = true
+	collstats_colls  = ["db1.col1", "db2.col2"]
+	collstats_limit  = 10
+	indexstats_colls = ["db1.col1"]
+	global_conn_pool = true
+	profile_time_ts  = 60
 }
 
 discovery.relabel "integrations_mongodb_exporter" {

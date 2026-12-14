@@ -77,8 +77,6 @@ func (r *replaceStage) processEntry(e Entry) Entry {
 		input = value
 	}
 
-	// Get string of matched captured groups. We will use this to extract all named captured groups
-	match := r.cfg.Expression.FindStringSubmatch(input)
 	matchAllIndex := r.cfg.Expression.FindAllStringSubmatchIndex(input, -1)
 
 	if matchAllIndex == nil {
@@ -101,12 +99,18 @@ func (r *replaceStage) processEntry(e Entry) Entry {
 		e.Line = result
 	}
 
-	// All the named captured group will be extracted
+	// All the named captured groups of the first match will be extracted.
+	firstMatch := matchAllIndex[0]
 	for i, name := range r.cfg.Expression.SubexpNames() {
-		if i != 0 && name != "" {
-			if v, ok := capturedMap[match[i]]; ok {
-				e.Extracted[name] = v
-			}
+		if i == 0 || name == "" {
+			continue
+		}
+		var captured string
+		if firstMatch[2*i] >= 0 {
+			captured = input[firstMatch[2*i]:firstMatch[2*i+1]]
+		}
+		if v, ok := capturedMap[captured]; ok {
+			e.Extracted[name] = v
 		}
 	}
 	if debugEnabled(r.logger) {
