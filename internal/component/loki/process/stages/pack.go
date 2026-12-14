@@ -10,7 +10,6 @@ import (
 	"time"
 
 	json "github.com/json-iterator/go"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 )
 
@@ -115,26 +114,19 @@ func (p *PackConfig) SetToDefault() {
 var _ entryProcessor = (*packStage)(nil)
 
 // newPackStage creates a PackStage from config
-func newPackStage(config PackConfig, opts stageOpts) (*packStage, error) {
-	dropCount, err := getDropCountMetric(opts.registerer)
-	if err != nil {
-		return nil, err
-	}
-
+func newPackStage(config PackConfig, opts stageOpts) *packStage {
 	return &packStage{
-		next:      opts.next,
-		logger:    opts.slogger.With("stage", "pack"),
-		cfg:       &config,
-		dropCount: dropCount,
-	}, nil
+		next:   opts.next,
+		logger: opts.slogger.With("stage", "pack"),
+		cfg:    &config,
+	}
 }
 
 // packStage applies Label matchers to determine if the include stages should be run
 type packStage struct {
-	next      nextFn
-	logger    *slog.Logger
-	cfg       *PackConfig
-	dropCount *prometheus.CounterVec
+	next   nextFn
+	logger *slog.Logger
+	cfg    *PackConfig
 }
 
 func (m *packStage) process(ctx context.Context, entries []Entry) error {

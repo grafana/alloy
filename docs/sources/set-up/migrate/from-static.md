@@ -378,7 +378,7 @@ The following list is specific to the convert command and not {{< param "PRODUCT
 [run]: ../../../reference/cli/run/
 [run alloy]: ../../../set-up/run/
 [UI_debug]: ../../../troubleshoot/debug/
-[configuration]: ../../../get-started/configuration-syntax/
+[configuration]: ../../../get-started/syntax/
 [Integrations next]: https://grafana.com/docs/agent/latest/static/configuration/integrations/integrations-next/
 [Agent Management]: https://grafana.com/docs/agent/latest/static/configuration/agent-management/
 [sys.env]: ../../../reference/stdlib/sys/

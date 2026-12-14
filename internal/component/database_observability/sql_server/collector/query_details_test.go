@@ -186,6 +186,42 @@ func TestQueryDetails_ObfuscatesAndTrimsQueryTextWithoutNormalizingStructure(t *
 	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.orders\",\"validated\":true},{\"table\":\"customers\",\"validated\":true}]"`, entries[1].Line)
 }
 
+func TestQueryDetails_ReadsPlanCacheOnReadOnlyReplica(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	c, err := NewQueryDetails(QueryDetailsArguments{
+		DB:              db,
+		CollectInterval: time.Minute,
+		EntryHandler:    lokiClient,
+		Tracker:         trackerFor(testHash),
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	query, args, err := buildPlanCacheQueryTextStatement([]string{testHash}, false)
+	require.NoError(t, err)
+	mockSelectQueryStoreStateWithReason(mock, "READ_ONLY", queryStoreReadonlyReasonSecondary)
+	mock.ExpectQuery(query).
+		WithArgs(namedArgs(args)...).
+		RowsWillBeClosed().
+		WillReturnRows(mockQueryTextRows([]driver.Value{queryHashBytes, "SELECT title FROM books WHERE id = @id"}))
+
+	require.NoError(t, c.collect(context.Background()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+	entries := lokiClient.Received()
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[0].Labels)
+	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" querytext="SELECT title FROM books WHERE id = @id"`, entries[0].Line)
+}
+
 func TestQueryDetailsMarksUpdateAliasAsNotValidated(t *testing.T) {
 	lokiClient := loki.NewCollectingHandler()
 	defer lokiClient.Stop()

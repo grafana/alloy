@@ -103,12 +103,12 @@ Refer to the [`http` block][http-block] for configuration options.
 ## Next steps
 
 - [Configure {{< param "PRODUCT_NAME" >}} on Windows][configure-windows]
-- [Monitor Windows with {{< param "PRODUCT_NAME" >}}][monitor-windows]
+- [Infrastructure and platform scenarios][infrastructure-scenarios]
 - [Collect and forward data][collect]
 
 [install-windows]: ../../set-up/install/windows/
 [configure-windows]: ../../configure/windows/
-[monitor-windows]: ../../monitor/monitor-windows/
+[infrastructure-scenarios]: ../../scenarios/infrastructure-and-platforms/
 [collect]: ../../collect/
 [http-block]: ../../reference/config-blocks/http/
 [acl]: https://learn.microsoft.com/windows/win32/secauthz/access-control-lists

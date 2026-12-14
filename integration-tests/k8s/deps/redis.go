@@ -37,12 +37,12 @@ func (r *Redis) Install(_ *harness.TestContext) error {
 	if r.opts.Namespace == "" {
 		return fmt.Errorf("redis namespace is required")
 	}
+	r.installed = true
 	if err := util.Step("apply redis manifest", func() error {
 		return harness.ApplyManifest(r.opts.Namespace, redisManifest)
 	}); err != nil {
 		return err
 	}
-	r.installed = true
 
 	if err := util.Step("wait for redis pod ready", func() error {
 		return harness.WaitForReady(r.opts.Namespace, redisSelector)

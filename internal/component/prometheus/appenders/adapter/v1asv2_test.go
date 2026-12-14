@@ -143,10 +143,29 @@ func TestAppenderV1AsV2_ExemplarErrorsArePartial(t *testing.T) {
 	// other exemplar failures are reported as a partial error.
 	var partialErr *storage.AppendPartialError
 	require.ErrorAs(t, err, &partialErr)
-	require.Equal(t, []error{oooErr}, partialErr.ExemplarErrors)
+	require.Equal(t, []storage.ExemplarError{{Index: 2, Err: oooErr}}, partialErr.ExemplarErrors)
 
 	// Metadata is still updated after exemplar failures.
 	require.Equal(t, call{method: "UpdateMetadata", ref: 3, m: meta}, rec.calls[len(rec.calls)-1])
+}
+
+func TestAppenderV1AsV2_AppendExemplars(t *testing.T) {
+	oooErr := storage.ErrOutOfOrderExemplar
+	rec := &recordingAppender{exemplarErrs: []error{nil, storage.ErrDuplicateExemplar, oooErr}}
+	app := adapter.AppenderV1AsV2(rec)
+
+	ref, err := adapter.AppendExemplars(app, 3, testLabels, []exemplar.Exemplar{
+		{Value: 1, Ts: 900, HasTs: true},
+		{Value: 2, Ts: 900, HasTs: true},
+		{Value: 3, Ts: 800, HasTs: true},
+	})
+	require.Equal(t, storage.SeriesRef(3), ref)
+
+	// Duplicates are dropped silently; other failures are reported with their index.
+	var partialErr *storage.AppendPartialError
+	require.ErrorAs(t, err, &partialErr)
+	require.Equal(t, []storage.ExemplarError{{Index: 2, Err: oooErr}}, partialErr.ExemplarErrors)
+	require.Len(t, rec.calls, 3)
 }
 
 func TestAppenderV1AsV2_RejectOutOfOrder(t *testing.T) {
