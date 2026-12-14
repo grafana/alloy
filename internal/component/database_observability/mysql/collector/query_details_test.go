@@ -29,6 +29,23 @@ func TestQueryTables(t *testing.T) {
 		logsLines           []string
 	}{
 		{
+			name: "digest text too large for one log entry is cut in the association",
+			eventStatementsRows: [][]driver.Value{{
+				"abc123",
+				"SELECT * FROM `some_table` WHERE `id` IN (" + strings.Repeat("?,", 100000) + "?)",
+				"some_schema",
+				"select * from some_table where id = 1",
+			}},
+			logsLabels: []model.LabelSet{
+				{"op": database_observability.OP_QUERY_ASSOCIATION},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
+			},
+			logsLines: []string{
+				"level=\"info\" schema=\"some_schema\" parseable=\"true\" digest=\"abc123\" digest_text=\"" + ("SELECT * FROM `some_table` WHERE `id` IN (" + strings.Repeat("?,", 100000))[:database_observability.MaxQueryTextLogBytes-len("...")] + "...\"",
+				`level="info" schema="some_schema" digest="abc123" tables="[{\"table\":\"some_table\",\"validated\":false}]"`,
+			},
+		},
+		{
 			name: "select query",
 			eventStatementsRows: [][]driver.Value{{
 				"abc123",

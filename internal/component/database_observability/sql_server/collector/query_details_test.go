@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -184,6 +185,54 @@ func TestQueryDetails_ObfuscatesAndTrimsQueryTextWithoutNormalizingStructure(t *
 
 	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[1].Labels)
 	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.orders\",\"validated\":true},{\"table\":\"customers\",\"validated\":true}]"`, entries[1].Line)
+}
+
+func TestQueryDetails_CutsQueryTextTooLargeForOneLogEntryButReadsTablesFromTheWholeText(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	tableRegistry := NewTableRegistry()
+	tableRegistry.SetTablesForDatabase(testDatabase, []*tableInfo{
+		{database: testDatabase, schema: "dbo", tableName: "orders"},
+	})
+
+	c, err := NewQueryDetails(QueryDetailsArguments{
+		DB:              db,
+		CollectInterval: time.Minute,
+		EntryHandler:    lokiClient,
+		Tracker:         trackerFor(testHash),
+		TableRegistry:   tableRegistry,
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	// The only table sits after the part that is cut, so it is only found in the whole text.
+	queryText := "SELECT " + strings.Repeat("o.total, ", 40000) + "o.id FROM [dbo].[orders] o"
+
+	expectQueryText(t, mock, []string{testHash}, []driver.Value{queryHashBytes, queryText})
+
+	require.NoError(t, c.collect(context.Background()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.Eventually(t, func() bool {
+		return len(lokiClient.Received()) == 2
+	}, 5*time.Second, 20*time.Millisecond)
+
+	entries := lokiClient.Received()
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[0].Labels)
+	prefix := `level="info" database="books_store" query_hash="0011223344556677" querytext="SELECT o.total, o.total, `
+	require.True(t, strings.HasPrefix(entries[0].Line, prefix), entries[0].Line[:200])
+	require.True(t, strings.HasSuffix(entries[0].Line, `, o.to..."`), entries[0].Line[len(entries[0].Line)-50:])
+	require.Len(t, entries[0].Line, len(`level="info" database="books_store" query_hash="0011223344556677" querytext=""`)+database_observability.MaxQueryTextLogBytes)
+
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2}, entries[1].Labels)
+	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.orders\",\"validated\":true}]"`, entries[1].Line)
 }
 
 func TestQueryDetails_ReadsPlanCacheOnReadOnlyReplica(t *testing.T) {

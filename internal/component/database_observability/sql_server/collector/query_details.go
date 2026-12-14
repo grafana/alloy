@@ -247,7 +247,8 @@ func (c *QueryDetails) emit(database, queryHash, queryText string) bool {
 	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 		logging.LevelInfo,
 		database_observability.OP_QUERY_ASSOCIATION,
-		fmt.Sprintf(`database=%q query_hash=%q querytext=%q`, database, queryHash, obfuscated),
+		fmt.Sprintf(`database=%q query_hash=%q querytext=%q`, database, queryHash,
+			database_observability.TruncateQueryText(obfuscated, database_observability.MaxQueryTextLogBytes)),
 	)
 
 	_, metadata, err := c.normalizer.Normalize(statementText, sqllexer.WithDBMS(sqllexer.DBMSSQLServer))
