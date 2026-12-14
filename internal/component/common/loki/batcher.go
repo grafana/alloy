@@ -102,7 +102,7 @@ func NewStreamBatcherV2(logger *slog.Logger, consumer Consumer, labels model.Lab
 		consumer:  consumer,
 		labels:    labels,
 		flushSize: flushSize,
-		logger:    logger,
+		logger:    logger.With("labels", labels),
 	}
 }
 
@@ -129,15 +129,140 @@ func (b *StreamBatcherV2) Flush(ctx context.Context) error {
 		b.attempt = b.attempt[:0]
 	}()
 
-	var retry *backoff.Backoff
-	for {
+	return consumeWithRetry(ctx, b.logger, b.consumer, func() Batch {
 		// Rebuild the batch from a copy of the entries on every attempt, since downstream may have modified it.
 		b.batch.Reset()
 		b.attempt = cloneEntriesInto(b.attempt, b.entries)
 		b.batch.Add(NewStreamWithCreatedUnixMicro(b.labels, b.created, b.attempt...))
+		return b.batch
+	})
+}
 
+// Batcher collects entries of multiple streams from one producer and delivers
+// them on Flush. A Batcher can be reused after Flush and is not safe for
+// concurrent use.
+type Batcher interface {
+	// Add adds an entry to the stream matching labels and reports whether the
+	// caller must Flush before the next Add.
+	Add(labels model.LabelSet, entry push.Entry) bool
+	// Flush delivers all entries added since the last Flush and returns how many
+	// were delivered, or 0 with an error. A V2 batcher retries while a consumer
+	// has stopped, and entries are dropped only when ctx is canceled or the
+	// consumer returns an unexpected error. Dropped entries may have reached some
+	// targets, and a later Flush does not resend them.
+	Flush(ctx context.Context) (int, error)
+}
+
+var _ Batcher = (*BatcherV1)(nil)
+
+// BatcherV1 holds the last added entry and sends it to a Fanout on Flush.
+type BatcherV1 struct {
+	fanout  *Fanout
+	labels  model.LabelSet
+	entry   push.Entry
+	pending bool
+}
+
+// NewBatcherV1 creates a BatcherV1 that sends entries to fanout.
+func NewBatcherV1(fanout *Fanout) *BatcherV1 {
+	return &BatcherV1{fanout: fanout}
+}
+
+func (b *BatcherV1) Add(labels model.LabelSet, entry push.Entry) bool {
+	b.labels = labels
+	b.entry = entry
+	b.pending = true
+	return true
+}
+
+func (b *BatcherV1) Flush(ctx context.Context) (int, error) {
+	if !b.pending {
+		return 0, nil
+	}
+
+	b.pending = false
+	if err := b.fanout.Send(ctx, NewEntry(b.labels, b.entry)); err != nil {
+		return 0, err
+	}
+	return 1, nil
+}
+
+var _ Batcher = (*BatcherV2)(nil)
+
+// BatcherV2 collects entries into streams and passes them to a Consumer on
+// Flush. Flush retries while the consumer has stopped, until the consumer
+// accepts the batch or the context is canceled.
+type BatcherV2 struct {
+	consumer  Consumer
+	flushSize int
+	logger    *slog.Logger
+
+	created int64
+	batch   Batch
+	labels  []model.LabelSet
+	entries []push.Entry
+	attempt []push.Entry
+}
+
+// NewBatcherV2 creates a BatcherV2 that collects entries and passes them to
+// consumer on Flush. Add asks for a Flush once flushSize entries are added.
+func NewBatcherV2(logger *slog.Logger, consumer Consumer, flushSize int) *BatcherV2 {
+	return &BatcherV2{
+		consumer:  consumer,
+		flushSize: flushSize,
+		logger:    logger,
+	}
+}
+
+func (b *BatcherV2) Add(labels model.LabelSet, entry push.Entry) bool {
+	if len(b.entries) == 0 {
+		b.created = time.Now().UnixMicro()
+	}
+	b.labels = append(b.labels, labels)
+	b.entries = append(b.entries, entry)
+	return len(b.entries) >= b.flushSize
+}
+
+func (b *BatcherV2) Flush(ctx context.Context) (int, error) {
+	n := len(b.entries)
+	if n == 0 {
+		return 0, nil
+	}
+
+	defer func() {
+		b.batch.Reset()
+		// Clear so the last flush's labels, lines and metadata are not kept alive while idle.
+		clear(b.labels)
+		b.labels = b.labels[:0]
+		clear(b.entries)
+		b.entries = b.entries[:0]
+		clear(b.attempt)
+		b.attempt = b.attempt[:0]
+	}()
+
+	err := consumeWithRetry(ctx, b.logger, b.consumer, func() Batch {
+		// Rebuild the batch from a copy of the entries on every attempt, since downstream may have modified it.
+		b.batch.Reset()
+		b.attempt = cloneEntriesInto(b.attempt, b.entries)
+		for i, entry := range b.attempt {
+			b.batch.AddEntry(b.labels[i], b.created, entry)
+		}
+		return b.batch
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// consumeWithRetry passes the batch returned by build to consumer and retries
+// while the consumer has stopped, until it accepts the batch or ctx is
+// canceled. build is called before every attempt.
+func consumeWithRetry(ctx context.Context, logger *slog.Logger, consumer Consumer, build func() Batch) error {
+	var retry *backoff.Backoff
+	for {
 		// The error handling must follow the Consume contract, including the order of the checks.
-		err := b.consumer.Consume(ctx, b.batch)
+		err := consumer.Consume(ctx, build())
 		if err == nil {
 			return nil
 		}
@@ -155,7 +280,7 @@ func (b *StreamBatcherV2) Flush(ctx context.Context) error {
 		}
 
 		if retryWarning.Allow() {
-			b.logger.Warn("failed to send entries, retrying until they are accepted", "labels", b.labels, "err", err, "retries", retry.NumRetries())
+			logger.Warn("failed to send entries, retrying until they are accepted", "err", err, "retries", retry.NumRetries())
 		}
 
 		retry.Wait()
