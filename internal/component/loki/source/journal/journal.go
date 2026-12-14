@@ -106,7 +106,6 @@ func (c *Component) Run(ctx context.Context) error {
 			c.tailer.Stop()
 		}
 		c.positions.Stop()
-
 	}()
 
 	for {
@@ -177,7 +176,7 @@ func (c *Component) reloadTailer() {
 		tailerOptions{
 			logger:  c.opts.Logger,
 			metrics: c.metrics,
-			send:    c.newSend(),
+			batcher: c.newBatcher(),
 			id:      c.opts.ID,
 			pos:     c.positions,
 			rcs:     alloy_relabel.ComponentToPromRelabelConfigs(c.args.RelabelRules),
@@ -196,11 +195,13 @@ func (c *Component) reloadTailer() {
 	}
 }
 
-func (c *Component) newSend() sendFunc {
+func (c *Component) newBatcher() loki.Batcher {
 	if c.pipelineV2 {
-		return sendToV2(c.opts.Logger, c.fanoutV2)
+		// FIXME(kalleep): This should be configurable https://github.com/grafana/alloy/issues/7630
+		const maxBatchSize = 100
+		return loki.NewBatcherV2(c.opts.Logger, c.fanoutV2, maxBatchSize)
 	}
-	return sendToV1(c.fanout)
+	return loki.NewBatcherV1(c.fanout)
 }
 
 func newTailer(path, matches string, maxAge time.Duration, opts tailerOptions) (*tailer, error) {
