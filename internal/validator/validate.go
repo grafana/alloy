@@ -37,6 +37,8 @@ type Options struct {
 	// MinStability is the minimum stability level of features that can be used by the collector. It is defined by
 	// the user, for example, via command-line flags.
 	MinStability featuregate.Stability
+	// Mode controls how much is validated. The zero value is ModeFull.
+	Mode Mode
 }
 
 func Validate(opts Options) error {
@@ -45,6 +47,7 @@ func Validate(opts Options) error {
 }
 
 type validator struct {
+	mode         Mode
 	minStability featuregate.Stability
 	sources      map[string][]byte
 	sm           map[string]service.Definition
@@ -57,6 +60,7 @@ func newValidator(opts Options) *validator {
 	}
 
 	return &validator{
+		mode:         opts.Mode,
 		minStability: opts.MinStability,
 		sources:      opts.Sources,
 		sm:           sm,
@@ -67,6 +71,11 @@ func (v *validator) run(cr *componentRegistry) error {
 	s, err := alloy_runtime.ParseSources(v.sources)
 	if err != nil {
 		return err
+	}
+
+	// In syntax mode the sources may be incomplete, so only parsing is checked.
+	if v.mode == ModeSyntax {
+		return nil
 	}
 
 	components, services := splitComponents(s.Components(), v.sm)
