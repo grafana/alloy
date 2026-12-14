@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+#
+# zigcc / zigc++: C and C++ compiler wrapper that maps the Go target (GOOS/GOARCH) to a Zig target and execs `zig cc` / `zig c++`.
+#
+# It is used as CC (zigcc) and CXX (zigc++) in the build image so that every cgo dependency is cross-compiled with Zig, regardless of the build host.
+#
+# Overrides:
+#   ZIGCC_OS, ZIGCC_ARCH              Use these instead of GOOS/GOARCH.
+#   ZIGCC_TARGET                      Use this Zig target verbatim.
+#   ZIGCC_GLIBC                       Override the glibc baseline (e.g. 2.17).
+#   ZIGCC_FREEBSD_SYSROOT             FreeBSD base sysroot (default /opt/freebsd-sysroot).
+#   ZIGCC_SYSTEM_INCLUDE              Host include dir searched last on Linux, for headers Zig doesn't ship, such as libsystemd's (default /usr/include, empty to disable).
+#
+# Darwin is intentionally unsupported: it needs an Apple SDK and is built on macOS runners instead.
+#
+# shellcheck disable=SC2054 # Commas are part of -Wl, flags, not separators.
+set -euo pipefail
+
+case "$(basename "$0")" in
+  *c++ | *cxx) mode=c++ ;;
+  *) mode=cc ;;
+esac
+
+host_arch() {
+  case "$(uname -m)" in
+    x86_64) echo amd64 ;;
+    aarch64 | arm64) echo arm64 ;;
+    ppc64le) echo ppc64le ;;
+    s390x) echo s390x ;;
+    *) uname -m ;;
+  esac
+}
+host_os() {
+  case "$(uname -s)" in
+    Linux) echo linux ;;
+    *) uname -s | tr '[:upper:]' '[:lower:]' ;;
+  esac
+}
+
+os=${ZIGCC_OS:-${GOOS:-$(host_os)}}
+arch=${ZIGCC_ARCH:-${GOARCH:-$(host_arch)}}
+
+die() {
+  echo "zigcc: $*" >&2
+  exit 1
+}
+
+extra=()
+
+if [ -n "${ZIGCC_TARGET:-}" ]; then
+  target=$ZIGCC_TARGET
+else
+  case "$os" in
+    linux)
+      glibc=${ZIGCC_GLIBC:-2.17}
+      case "$arch" in
+        amd64) target=x86_64-linux-gnu.$glibc ;;
+        arm64) target=aarch64-linux-gnu.$glibc ;;
+        ppc64le)
+          # 2.19 is the lowest glibc Zig supports on ppc64le.
+          target=powerpc64le-linux-gnu.${ZIGCC_GLIBC:-2.19}
+          extra+=(-mabi=ibmlongdouble)
+          ;;
+        s390x) target=s390x-linux-gnu.$glibc ;;
+        *) die "unsupported linux architecture: $arch" ;;
+      esac
+      # Zig doesn't search the host include dirs.
+      # Add /usr/include with -idirafter so it is searched after Zig's own glibc headers: host libc headers never shadow Zig's, but headers Zig doesn't ship are found, such as libsystemd's (loki.source.journal; libsystemd itself is dlopen'd at runtime).
+      # Arch-specific host headers live in /usr/include/<triple> and are not searched.
+      inc=${ZIGCC_SYSTEM_INCLUDE-/usr/include}
+      [ -n "$inc" ] && [ -d "$inc" ] && extra+=(-idirafter "$inc")
+      ;;
+    windows)
+      case "$arch" in
+        amd64) target=x86_64-windows-gnu ;;
+        *) die "unsupported windows architecture: $arch" ;;
+      esac
+      ;;
+    freebsd)
+      case "$arch" in
+        amd64) target=x86_64-freebsd ;;
+        *) die "unsupported freebsd architecture: $arch" ;;
+      esac
+      # Zig ships only libc for FreeBSD.
+      # node_exporter's devstat collector needs headers and libs (devstat, geom, kvm, elf) from the base system.
+      # -idirafter keeps Zig's own headers first.
+      # libkvm references a private libc symbol that Zig's libc stub lacks (it resolves on a real FreeBSD).
+      sr=${ZIGCC_FREEBSD_SYSROOT:-/opt/freebsd-sysroot}
+      [ -d "$sr/usr/include" ] || die "FreeBSD sysroot not found at $sr"
+      extra+=(-idirafter "$sr/usr/include" "-L$sr/usr/lib" "-L$sr/lib"
+        -Wl,--allow-shlib-undefined -Wno-unused-command-line-argument)
+      ;;
+    darwin)
+      die "darwin is not built with Zig; use a macOS runner"
+      ;;
+    *) die "unsupported OS: $os" ;;
+  esac
+fi
+
+# In zig cc, -s and -g override each other and the last one wins.
+# GCC and clang treat them independently.
+# `go build -ldflags=-s` puts -s early in the host link command, followed by -g from the default CGO_LDFLAGS, so Zig would keep the symbol table and debug info.
+# Strip at the linker instead, which doesn't depend on flag order.
+# PE binaries (Windows) are not affected.
+post=()
+case "$target" in
+  *windows*) ;;
+  *)
+    for arg in "$@"; do
+      if [ "$arg" = "-s" ]; then
+        post+=(-Wl,--strip-all)
+        break
+      fi
+    done
+    ;;
+esac
+
+exec zig "$mode" -target "$target" "${extra[@]}" "$@" "${post[@]}"

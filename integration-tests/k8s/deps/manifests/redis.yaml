@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: redis
-          image: redis:6.2.22-alpine
+          image: redis:6.2.22-alpine@sha256:c9ab371a96b057d3642be9bd71cb1b3fe97920d345dc949860578bffb3d54460
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 6379
@@ -51,7 +51,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: seed
-          image: redis:6.2.22-alpine
+          image: redis:6.2.22-alpine@sha256:c9ab371a96b057d3642be9bd71cb1b3fe97920d345dc949860578bffb3d54460
           imagePullPolicy: IfNotPresent
           command: ["sh", "-c"]
           args:

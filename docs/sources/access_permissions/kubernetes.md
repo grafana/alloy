@@ -119,7 +119,7 @@ helm template alloy grafana/alloy --show-only templates/rbac.yaml
 ## Next steps
 
 - [Configure {{< param "PRODUCT_NAME" >}} on Kubernetes][configure-kubernetes]
-- [Monitor Kubernetes logs with {{< param "PRODUCT_NAME" >}}][monitor-kubernetes-logs]
+- [Infrastructure and platform scenarios][infrastructure-scenarios]
 - [Collect and forward data][collect]
 
 [image]: https://hub.docker.com/r/grafana/alloy
@@ -129,5 +129,5 @@ helm template alloy grafana/alloy --show-only templates/rbac.yaml
 [Grafana Helm chart]: ../../configure/kubernetes/#configure-the-helm-chart
 [http-block]: ../../reference/config-blocks/http/
 [configure-kubernetes]: ../../configure/kubernetes/
-[monitor-kubernetes-logs]: ../../monitor/monitor-kubernetes-logs/
+[infrastructure-scenarios]: ../../scenarios/infrastructure-and-platforms/
 [collect]: ../../collect/

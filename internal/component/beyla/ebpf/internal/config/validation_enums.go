@@ -3,6 +3,7 @@ package config
 // instrumentationValues are the values Beyla's schema accepts at "MetricsConfig.instrumentations".
 var instrumentationValues = []string{
 	"*",
+	"aerospike",
 	"amqp",
 	"couchbase",
 	"dns",

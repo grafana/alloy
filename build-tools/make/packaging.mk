@@ -19,9 +19,13 @@ clean-dist:
 # everything needed is always passed through.
 PACKAGING_VARS = RELEASE_BUILD=1 GO_TAGS="$(GO_TAGS)" GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) GOEXPERIMENT=$(GOEXPERIMENT) CGO_LDFLAGS="$(CGO_LDFLAGS)"
 
-# The alloy-build-image container cross-compiles Windows binaries on Linux.
-# It uses an older mingw-w64 toolchain through viceroy. That toolchain needs
-# -lssp to resolve the __stack_chk_fail symbol.
+# The alloy-build-image container cross-compiles Windows binaries on Linux with Zig (zigcc, x86_64-windows-gnu).
+# Linking statically avoids runtime dependencies on MinGW DLLs such as libssp-0.dll or libwinpthread-1.dll (see grafana/alloy#6972).
+#
+# -lssp comes from the toolchain used before Zig: viceroy's GCC-based mingw-w64 (Debian bullseye).
+# It needed libssp, GCC's stack protector runtime, to resolve the __stack_chk_fail symbol.
+# Zig bundles its own mingw-w64 and links with LLVM, so it doesn't need -lssp.
+# The flag is harmless there and kept so the flags match earlier releases.
 #
 # Native Windows runners use a different, newer mingw64 toolchain. For
 # example, the Windows service integration test job builds natively on a
@@ -45,8 +49,6 @@ dist-alloy-binaries: dist/alloy-linux-amd64                    \
                      dist/alloy-linux-arm64                    \
                      dist/alloy-linux-ppc64le                  \
                      dist/alloy-linux-s390x                    \
-                     dist/alloy-darwin-amd64                   \
-                     dist/alloy-darwin-arm64                   \
                      dist/alloy-windows-amd64.exe              \
                      dist/alloy-freebsd-amd64
 
@@ -74,16 +76,38 @@ dist/alloy-linux-s390x: GOARCH  := s390x
 dist/alloy-linux-s390x: generate-ui
 	$(PACKAGING_VARS) ALLOY_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy
 
+#
+# Alloy release binaries for macOS
+#
+# macOS binaries are built natively on a Mac only. They are not part of `dist`,
+# which runs on Linux inside the build image, so they must be built explicitly
+# with `make alloy-darwin`.
+#
+
+# Fails unless the host running make is macOS. Listed before generate-ui so
+# the check runs before the UI build.
+.PHONY: require-darwin-host
+require-darwin-host:
+ifneq ($(shell go env GOHOSTOS),darwin)
+	$(error macOS binaries must be built natively on a Mac (host is $(shell go env GOHOSTOS)))
+endif
+
+.PHONY: alloy-darwin
+alloy-darwin: dist/alloy-darwin-amd64 \
+              dist/alloy-darwin-arm64
+
 dist/alloy-darwin-amd64: GO_TAGS += netgo embedalloyui
 dist/alloy-darwin-amd64: GOOS    := darwin
 dist/alloy-darwin-amd64: GOARCH  := amd64
-dist/alloy-darwin-amd64: generate-ui
+dist/alloy-darwin-amd64: require-darwin-host generate-ui
 	$(PACKAGING_VARS) ALLOY_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy
 
-dist/alloy-darwin-arm64: GO_TAGS += netgo embedalloyui
-dist/alloy-darwin-arm64: GOOS    := darwin
-dist/alloy-darwin-arm64: GOARCH  := arm64
-dist/alloy-darwin-arm64: generate-ui
+# -ld_classic matches the native arm64 build in .github/workflows/build.yml.
+dist/alloy-darwin-arm64: GO_TAGS     += netgo embedalloyui
+dist/alloy-darwin-arm64: GOOS        := darwin
+dist/alloy-darwin-arm64: GOARCH      := arm64
+dist/alloy-darwin-arm64: CGO_LDFLAGS += -ld_classic
+dist/alloy-darwin-arm64: require-darwin-host generate-ui
 	$(PACKAGING_VARS) ALLOY_BINARY=$@ "$(MAKE)" -f $(PARENT_MAKEFILE) alloy
 
 # NOTE(rfratto): do not use netgo when building Windows binaries, which
@@ -194,39 +218,23 @@ dist-alloy-packages: dist-alloy-packages-amd64   \
 
 .PHONY: dist-alloy-packages-amd64
 dist-alloy-packages-amd64: dist/alloy-linux-amd64
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	$(call generate_alloy_fpm,deb,amd64,amd64,$(ALLOY_PACKAGE_PREFIX).amd64.deb)
 	$(call generate_alloy_fpm,rpm,x86_64,amd64,$(ALLOY_PACKAGE_PREFIX).amd64.rpm)
-endif
 
 .PHONY: dist-alloy-packages-arm64
 dist-alloy-packages-arm64: dist/alloy-linux-arm64
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	$(call generate_alloy_fpm,deb,arm64,arm64,$(ALLOY_PACKAGE_PREFIX).arm64.deb)
 	$(call generate_alloy_fpm,rpm,aarch64,arm64,$(ALLOY_PACKAGE_PREFIX).arm64.rpm)
-endif
 
 .PHONY: dist-alloy-packages-ppc64le
 dist-alloy-packages-ppc64le: dist/alloy-linux-ppc64le
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	$(call generate_alloy_fpm,deb,ppc64el,ppc64le,$(ALLOY_PACKAGE_PREFIX).ppc64el.deb)
 	$(call generate_alloy_fpm,rpm,ppc64le,ppc64le,$(ALLOY_PACKAGE_PREFIX).ppc64le.rpm)
-endif
 
 .PHONY: dist-alloy-packages-s390x
 dist-alloy-packages-s390x: dist/alloy-linux-s390x
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	$(call generate_alloy_fpm,deb,s390x,s390x,$(ALLOY_PACKAGE_PREFIX).s390x.deb)
 	$(call generate_alloy_fpm,rpm,s390x,s390x,$(ALLOY_PACKAGE_PREFIX).s390x.rpm)
-endif
 
 #
 # Windows installer
@@ -234,10 +242,6 @@ endif
 
 .PHONY: dist-alloy-installer-windows
 dist-alloy-installer-windows: dist/alloy-windows-amd64.exe dist.temp/alloy-service-windows-amd64.exe
-ifeq ($(USE_CONTAINER),1)
-	$(RERUN_IN_CONTAINER)
-else
 	# quotes around mkdir are mandatory. ref: https://github.com/grafana/agent/pull/5664#discussion_r1378796371
 	"mkdir" -p dist
 	makensis -V4 -DVERSION=$(VERSION) -DOUT="../../dist/alloy-installer-windows-amd64.exe" ./packaging/windows/install_script.nsis
-endif

@@ -74,6 +74,7 @@ Usage:
 Flags:
       --feature.community-components.enabled   Enable community components.
   -h, --help                                   help for validate
+      --mode <mode>                            Validation mode. "full" checks the whole configuration, "syntax" only checks that it can be parsed. (default full)
       --stability.level <stability_level>      Minimum stability level of features to enable. Supported values: "generally-available", "public-preview", "experimental" (default "generally-available")
 `
 
@@ -88,6 +89,7 @@ Flags:
       --config.format string                   The format of the source file. Supported formats: "otelcol", "prometheus", "promtail", "static". (default "alloy")
       --feature.community-components.enabled   Enable community components.
   -h, --help                                   help for validate
+      --mode <mode>                            Validation mode. "full" checks the whole configuration, "syntax" only checks that it can be parsed. (default full)
       --stability.level <stability_level>      Minimum stability level of features to enable. Supported values: "generally-available", "public-preview", "experimental" (default "generally-available")
 `
 
