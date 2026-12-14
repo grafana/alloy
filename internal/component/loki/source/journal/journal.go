@@ -170,19 +170,20 @@ func (c *Component) reloadTailer() {
 	c.mut.Lock()
 	defer c.mut.Unlock()
 
-	tailer, err := newTailer(tailerOptions{
-		logger:  c.opts.Logger,
-		metrics: c.metrics,
-		send:    c.newSend(),
-		path:    c.args.Path,
-		id:      c.opts.ID,
-		pos:     c.positions,
-		matches: c.args.Matches,
-		maxAge:  c.args.MaxAge,
-		rcs:     alloy_relabel.ComponentToPromRelabelConfigs(c.args.RelabelRules),
-		labels:  c.args.Labels,
-		asJSON:  c.args.FormatAsJson,
-	})
+	tailer, err := newTailer(
+		c.args.Path,
+		c.args.Matches,
+		c.args.MaxAge,
+		tailerOptions{
+			logger:  c.opts.Logger,
+			metrics: c.metrics,
+			send:    c.newSend(),
+			id:      c.opts.ID,
+			pos:     c.positions,
+			rcs:     alloy_relabel.ComponentToPromRelabelConfigs(c.args.RelabelRules),
+			labels:  c.args.Labels,
+			asJSON:  c.args.FormatAsJson,
+		})
 
 	if err != nil {
 		c.tailer = nil
@@ -202,15 +203,15 @@ func (c *Component) newSend() sendFunc {
 	return sendToV1(c.fanout)
 }
 
-func newTailer(opts tailerOptions) (*tailer, error) {
+func newTailer(path, matches string, maxAge time.Duration, opts tailerOptions) (*tailer, error) {
 	key := positions.CursorKey(opts.id)
 	cursor := opts.pos.GetString(key, "")
 
 	journal, err := sdjournal.New(sdjournal.Options{
-		Path:    opts.path,
+		Path:    path,
 		Cursor:  cursor,
-		MaxAge:  opts.maxAge,
-		Matches: strings.Fields(opts.matches),
+		MaxAge:  maxAge,
+		Matches: strings.Fields(matches),
 	})
 	if err != nil {
 		return nil, err

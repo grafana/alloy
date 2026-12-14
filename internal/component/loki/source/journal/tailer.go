@@ -84,15 +84,12 @@ type tailerOptions struct {
 	metrics *metrics
 	send    sendFunc
 
-	path string
-	id   string
-	pos  positions.Positions
+	id  string
+	pos positions.Positions
 
-	matches string
-	maxAge  time.Duration
-	rcs     []*relabel.Config
-	labels  map[string]string
-	asJSON  bool
+	rcs    []*relabel.Config
+	labels map[string]string
+	asJSON bool
 }
 
 func newTailerWithJournal(opts tailerOptions, journal journal) *tailer {
