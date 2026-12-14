@@ -17,6 +17,7 @@ It runs standard OpenTelemetry Collector YAML configuration without translating 
 You can run it with the CLI, the OpenTelemetry Collector Helm chart, or a service installation.
 To run a {{< param "DEFAULT_ENGINE" >}} pipeline inside the {{< param "OTEL_ENGINE" >}}, add the {{< param "PRODUCT_NAME" >}} Engine extension to any of these.
 You can also build your own binary with the OpenTelemetry Collector Builder.
+To include only the {{< param "DEFAULT_ENGINE" >}} components you need, [build a custom {{< param "PRODUCT_NAME" >}} binary][DefaultCustomBuilds].
 
 To manage the {{< param "OTEL_ENGINE" >}} configuration remotely, use the [`otel-supervisor`][OTelSupervisorCommand] command.
 It runs the {{< param "OTEL_ENGINE" >}} under an embedded OpAMP supervisor that receives the configuration from [Grafana Fleet Management][FleetManagement].
@@ -32,6 +33,7 @@ To learn when to use each engine, refer to [OpenTelemetry in {{< param "PRODUCT_
 - [`otel` command reference][OTelCommand]
 - [`otel-supervisor` command reference][OTelSupervisorCommand]
 
+[DefaultCustomBuilds]: ../custom-builds/
 [FleetManagement]: https://grafana.com/docs/grafana-cloud/send-data/fleet-management/
 [OTelAlloy]: ../../introduction/otel_alloy/
 [OTelCommand]: ../../reference/cli/otel/
