@@ -63,8 +63,7 @@ func NewInterceptor(componentID string, exited *atomic.Bool, debugDataPublisher 
 			if ls.Enabled() {
 				localRef := ls.GetLocalRefID(componentID, uint64(ref))
 				newLocalRef, nextErr := next.Append(storage.SeriesRef(localRef), l, st, t, v, h, fh, opts)
-				// A partial error means the sample was appended but some of its
-				// exemplars weren't, so the series still gets linked.
+				// The sample was appended but something else caused the error, so the series still gets linked.
 				if appenders.SampleAppended(nextErr) {
 					handleLocalLink(uint64(ref), l, localRef, uint64(newLocalRef))
 				}
