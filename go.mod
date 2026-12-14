@@ -68,7 +68,7 @@ require (
 	github.com/gorilla/mux v1.8.1
 	github.com/grafana/alloy-remote-config v0.0.12
 	github.com/grafana/alloy/syntax v0.1.4 // x-release-please-version
-	github.com/grafana/ckit v0.0.0-20261125111442-36139162a68a
+	github.com/grafana/ckit v0.0.0-20261214110310-df7f892aff94
 	github.com/grafana/cloudflare-go v0.0.0-20230110200409-c627cf6792f2
 	github.com/grafana/databricks-prometheus-exporter v0.0.0-20260428132210-9d662a9256ff
 	github.com/grafana/dskit v0.0.0-20260909113722-8b24b9af5808
