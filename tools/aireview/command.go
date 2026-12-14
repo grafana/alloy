@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/go-github/v57/github"
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 	"github.com/spf13/cobra"
 	"golang.org/x/oauth2"
 
@@ -36,7 +36,7 @@ func Command() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&args.Model, "model", openai.ChatModelGPT5, "OpenAI model to use")
+	cmd.Flags().StringVar(&args.Model, "model", openai.ChatModelGPT6_2Sol, "OpenAI model to use")
 	cmd.Flags().StringVar(&args.PromptFile, "prompt-file", "", "Path to file containing AI prompt/rules")
 	cmd.Flags().StringVar(&args.Marker, "marker", "<!-- ai-review -->", "HTML comment marker to identify bot comments")
 	cmd.Flags().StringVar(&args.Slug, "slug", "", "Repository slug (owner/repo) - required for GitHub mode")
