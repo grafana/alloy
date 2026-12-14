@@ -528,7 +528,7 @@ require (
 	github.com/gosnmp/gosnmp v1.43.2 // indirect
 	github.com/grafana/alloy-remote-config v0.0.12 // indirect
 	github.com/grafana/alloy/syntax v0.1.4 // indirect
-	github.com/grafana/ckit v0.0.0-20261125111442-36139162a68a // indirect
+	github.com/grafana/ckit v0.0.0-20261214110310-df7f892aff94 // indirect
 	github.com/grafana/cloudflare-go v0.0.0-20230110200409-c627cf6792f2 // indirect
 	github.com/grafana/clusterurl v0.3.0 // indirect
 	github.com/grafana/databricks-prometheus-exporter v0.0.0-20260428132210-9d662a9256ff // indirect
