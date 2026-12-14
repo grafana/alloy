@@ -300,19 +300,20 @@ func TestMetrics(t *testing.T) {
 		name    string
 		action  string
 		appends testappender.Appends
-		want    counters
+		// want is for V1. V2 relabels once per append, so its metrics count less work.
+		want, wantV2 counters
 	}{
-		{name: "kept", action: "replace", appends: appendSample(0), want: counters{processed: 4, outgoing: 1, cacheHits: 3, cacheMisses: 1, debugCount: 4}},
-		{name: "dropped", action: "drop", appends: appendSample(0), want: counters{processed: 4, cacheHits: 3, cacheMisses: 1}},
-		{name: "kept with ST", action: "replace", appends: appendSample(5), want: counters{processed: 5, outgoing: 1, cacheHits: 4, cacheMisses: 1, debugCount: 5}},
-		{name: "dropped with ST", action: "drop", appends: appendSample(5), want: counters{processed: 5, cacheHits: 4, cacheMisses: 1}},
+		{name: "kept", action: "replace", appends: appendSample(0), want: counters{processed: 4, outgoing: 1, cacheHits: 3, cacheMisses: 1, debugCount: 4}, wantV2: counters{processed: 1, outgoing: 1, cacheMisses: 1, debugCount: 1}},
+		{name: "dropped", action: "drop", appends: appendSample(0), want: counters{processed: 4, cacheHits: 3, cacheMisses: 1}, wantV2: counters{processed: 1, cacheMisses: 1}},
+		{name: "kept with ST", action: "replace", appends: appendSample(5), want: counters{processed: 5, outgoing: 1, cacheHits: 4, cacheMisses: 1, debugCount: 5}, wantV2: counters{processed: 1, outgoing: 1, cacheMisses: 1, debugCount: 1}},
+		{name: "dropped with ST", action: "drop", appends: appendSample(5), want: counters{processed: 5, cacheHits: 4, cacheMisses: 1}, wantV2: counters{processed: 1, cacheMisses: 1}},
 		// Exemplars don't count as written.
-		{name: "kept exemplars without a sample", action: "replace", appends: exemplarsOnly, want: counters{processed: 2, cacheHits: 1, cacheMisses: 1, debugCount: 2}},
-		{name: "dropped exemplars without a sample", action: "drop", appends: exemplarsOnly, want: counters{processed: 2, cacheHits: 1, cacheMisses: 1}},
-		{name: "no exemplars", action: "replace", appends: noExemplars, want: counters{}},
-		// Histograms don't count as written, see the TODO in the V2 hook.
-		{name: "kept histogram", action: "replace", appends: appendHistogram(lbls, &histogram.Histogram{}, nil), want: counters{processed: 1, cacheMisses: 1, debugCount: 1}},
-		{name: "kept float histogram", action: "replace", appends: appendHistogram(lbls, nil, &histogram.FloatHistogram{}), want: counters{processed: 1, cacheMisses: 1, debugCount: 1}},
+		{name: "kept exemplars without a sample", action: "replace", appends: exemplarsOnly, want: counters{processed: 2, cacheHits: 1, cacheMisses: 1, debugCount: 2}, wantV2: counters{processed: 1, cacheMisses: 1, debugCount: 1}},
+		{name: "dropped exemplars without a sample", action: "drop", appends: exemplarsOnly, want: counters{processed: 2, cacheHits: 1, cacheMisses: 1}, wantV2: counters{processed: 1, cacheMisses: 1}},
+		{name: "no exemplars", action: "replace", appends: noExemplars, want: counters{}, wantV2: counters{}},
+		// TODO: The V1 histogram hook doesn't count histograms as written, so kept histograms look dropped.
+		{name: "kept histogram", action: "replace", appends: appendHistogram(lbls, &histogram.Histogram{}, nil), want: counters{processed: 1, cacheMisses: 1, debugCount: 1}, wantV2: counters{processed: 1, outgoing: 1, cacheMisses: 1, debugCount: 1}},
+		{name: "kept float histogram", action: "replace", appends: appendHistogram(lbls, nil, &histogram.FloatHistogram{}), want: counters{processed: 1, cacheMisses: 1, debugCount: 1}, wantV2: counters{processed: 1, outgoing: 1, cacheMisses: 1, debugCount: 1}},
 	} {
 		for _, version := range testappender.Versions {
 			t.Run(tc.name+"/"+version, func(t *testing.T) {
@@ -321,7 +322,11 @@ func TestMetrics(t *testing.T) {
 				c.debugDataPublisher = publisher
 				require.NoError(t, tc.appends.AppendAndCommit(t.Context(), version, c.receiver))
 
-				require.Equal(t, tc.want, counters{
+				want := tc.want
+				if version == "V2" {
+					want = tc.wantV2
+				}
+				require.Equal(t, want, counters{
 					processed:   testutilCounter(t, c.metricsProcessed),
 					outgoing:    testutilCounter(t, c.metricsOutgoing),
 					cacheHits:   testutilCounter(t, c.cacheHits),
