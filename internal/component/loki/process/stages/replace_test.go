@@ -166,6 +166,40 @@ func TestReplaceStage(t *testing.T) {
 				newEntry(map[string]any{}, model.LabelSet{}, ``, now),
 			},
 		},
+		{
+			name: "unmatched optional named capture group",
+			config: `
+			stage.replace {
+				expression = "(?P<prefix>foo-)?(?P<value>\\S+)"
+				replace    = "{{ .Value | ToUpper }}"
+			}
+			`,
+			entries: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{}, `bar`, now),
+			},
+			expected: []Entry{
+				newEntry(map[string]any{
+					"value": "BAR",
+				}, model.LabelSet{}, `BAR`, now),
+			},
+		},
+		{
+			name: "multiple matches with named capture group extracts first match",
+			config: `
+			stage.replace {
+				expression = "(?P<word>\\w+)"
+				replace    = "{{ .Value | ToUpper }}"
+			}
+			`,
+			entries: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{}, `foo bar`, now),
+			},
+			expected: []Entry{
+				newEntry(map[string]any{
+					"word": "FOO",
+				}, model.LabelSet{}, `FOO BAR`, now),
+			},
+		},
 	}
 
 	for _, tt := range tests {
