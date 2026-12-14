@@ -477,6 +477,8 @@ jobs:
     - build_alloy_binaries
     - build_alloy_packages
     - build_alloy_darwin
+    # sign_alloy_windows_installer is the last job of the Windows chain that starts with build_alloy_windows.
+    # The chain is build_alloy_windows, sign_alloy_windows, build_alloy_windows_installer, then sign_alloy_windows_installer.
     - sign_alloy_windows_installer
     - export_sbom
     permissions:
