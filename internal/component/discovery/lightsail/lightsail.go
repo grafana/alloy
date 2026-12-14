@@ -22,16 +22,16 @@ func init() {
 	component.Register(component.Registration{
 		Name:      "discovery.lightsail",
 		Stability: featuregate.StabilityGenerallyAvailable,
-		Args:      LightsailArguments{},
+		Args:      Arguments{},
 		Exports:   discovery.Exports{},
 		Build: func(opts component.Options, args component.Arguments) (component.Component, error) {
-			return NewLightsail(opts, args.(LightsailArguments))
+			return NewLightsail(opts, args.(Arguments))
 		},
 	})
 }
 
-// LightsailArguments is the configuration for AWS Lightsail based service discovery.
-type LightsailArguments struct {
+// Arguments is the configuration for AWS Lightsail based service discovery.
+type Arguments struct {
 	Endpoint         string                  `alloy:"endpoint,attr,optional"`
 	Region           string                  `alloy:"region,attr,optional"`
 	AccessKey        string                  `alloy:"access_key,attr,optional"`
@@ -43,7 +43,7 @@ type LightsailArguments struct {
 	HTTPClientConfig config.HTTPClientConfig `alloy:",squash"`
 }
 
-func (args LightsailArguments) Convert() *promaws.LightsailSDConfig {
+func (args Arguments) Convert() *promaws.LightsailSDConfig {
 	cfg := &promaws.LightsailSDConfig{
 		Endpoint:         args.Endpoint,
 		Region:           args.Region,
@@ -59,19 +59,19 @@ func (args LightsailArguments) Convert() *promaws.LightsailSDConfig {
 }
 
 // DefaultLightsailSDConfig is the default Lightsail SD configuration.
-var DefaultLightsailSDConfig = LightsailArguments{
+var DefaultLightsailSDConfig = Arguments{
 	Port:             80,
 	RefreshInterval:  60 * time.Second,
 	HTTPClientConfig: config.DefaultHTTPClientConfig,
 }
 
 // SetToDefault implements syntax.Defaulter.
-func (args *LightsailArguments) SetToDefault() {
+func (args *Arguments) SetToDefault() {
 	*args = DefaultLightsailSDConfig
 }
 
 // Validate implements syntax.Validator.
-func (args *LightsailArguments) Validate() error {
+func (args *Arguments) Validate() error {
 	if args.Region == "" {
 		cfgCtx := context.TODO()
 		cfg, err := awsConfig.LoadDefaultConfig(cfgCtx)
@@ -90,8 +90,8 @@ func (args *LightsailArguments) Validate() error {
 }
 
 // NewLightsail creates a new discovery.lightsail component.
-func NewLightsail(opts component.Options, args LightsailArguments) (component.Component, error) {
+func NewLightsail(opts component.Options, args Arguments) (component.Component, error) {
 	return discovery.New(opts, args, func(args component.Arguments) (discovery.DiscovererConfig, error) {
-		return args.(LightsailArguments).Convert(), nil
+		return args.(Arguments).Convert(), nil
 	})
 }

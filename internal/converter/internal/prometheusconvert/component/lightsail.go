@@ -24,12 +24,12 @@ func ValidateDiscoveryLightsail(sdConfig *prom_aws.LightsailSDConfig) diag.Diagn
 	return common.ValidateHttpClientConfig(&sdConfig.HTTPClientConfig)
 }
 
-func toDiscoveryLightsail(sdConfig *prom_aws.LightsailSDConfig) *lightsail.LightsailArguments {
+func toDiscoveryLightsail(sdConfig *prom_aws.LightsailSDConfig) *lightsail.Arguments {
 	if sdConfig == nil {
 		return nil
 	}
 
-	return &lightsail.LightsailArguments{
+	return &lightsail.Arguments{
 		Endpoint:         sdConfig.Endpoint,
 		Region:           sdConfig.Region,
 		AccessKey:        sdConfig.AccessKey,

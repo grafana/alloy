@@ -1,4 +1,4 @@
-// Package metricstarttime provides an otelcol.processor.metricstarttime component.
+// Package metric_start_time provides an otelcol.processor.metric_start_time component.
 package metric_start_time
 
 import (

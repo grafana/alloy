@@ -24,12 +24,12 @@ func ValidateDiscoveryEC2(sdConfig *prom_aws.EC2SDConfig) diag.Diagnostics {
 	return common.ValidateHttpClientConfig(&sdConfig.HTTPClientConfig)
 }
 
-func toDiscoveryEC2(sdConfig *prom_aws.EC2SDConfig) *ec2.EC2Arguments {
+func toDiscoveryEC2(sdConfig *prom_aws.EC2SDConfig) *ec2.Arguments {
 	if sdConfig == nil {
 		return nil
 	}
 
-	return &ec2.EC2Arguments{
+	return &ec2.Arguments{
 		Endpoint:         sdConfig.Endpoint,
 		Region:           sdConfig.Region,
 		AccessKey:        sdConfig.AccessKey,

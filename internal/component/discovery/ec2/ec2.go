@@ -22,10 +22,10 @@ func init() {
 	component.Register(component.Registration{
 		Name:      "discovery.ec2",
 		Stability: featuregate.StabilityGenerallyAvailable,
-		Args:      EC2Arguments{},
+		Args:      Arguments{},
 		Exports:   discovery.Exports{},
 		Build: func(opts component.Options, args component.Arguments) (component.Component, error) {
-			return discovery.NewFromConvertibleConfig(opts, args.(EC2Arguments))
+			return discovery.NewFromConvertibleConfig(opts, args.(Arguments))
 		},
 	})
 }
@@ -36,8 +36,8 @@ type EC2Filter struct {
 	Values []string `alloy:"values,attr"`
 }
 
-// EC2Arguments is the configuration for EC2 based service discovery.
-type EC2Arguments struct {
+// Arguments is the configuration for EC2 based service discovery.
+type Arguments struct {
 	Endpoint        string            `alloy:"endpoint,attr,optional"`
 	Region          string            `alloy:"region,attr,optional"`
 	AccessKey       string            `alloy:"access_key,attr,optional"`
@@ -51,7 +51,7 @@ type EC2Arguments struct {
 	HTTPClientConfig config.HTTPClientConfig `alloy:",squash"`
 }
 
-func (args EC2Arguments) Convert() discovery.DiscovererConfig {
+func (args Arguments) Convert() discovery.DiscovererConfig {
 	cfg := &promaws.EC2SDConfig{
 		Endpoint:         args.Endpoint,
 		Region:           args.Region,
@@ -72,19 +72,19 @@ func (args EC2Arguments) Convert() discovery.DiscovererConfig {
 	return cfg
 }
 
-var DefaultEC2SDConfig = EC2Arguments{
+var DefaultEC2SDConfig = Arguments{
 	Port:             80,
 	RefreshInterval:  60 * time.Second,
 	HTTPClientConfig: config.DefaultHTTPClientConfig,
 }
 
 // SetToDefault implements syntax.Defaulter.
-func (args *EC2Arguments) SetToDefault() {
+func (args *Arguments) SetToDefault() {
 	*args = DefaultEC2SDConfig
 }
 
 // Validate implements syntax.Validator.
-func (args *EC2Arguments) Validate() error {
+func (args *Arguments) Validate() error {
 	if args.Region == "" {
 		cfgCtx := context.TODO()
 		cfg, err := awsConfig.LoadDefaultConfig(cfgCtx)

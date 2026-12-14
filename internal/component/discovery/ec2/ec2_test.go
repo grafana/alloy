@@ -30,7 +30,7 @@ func TestConvert(t *testing.T) {
 	}
 
 	// example configuration
-	alloyArgs := EC2Arguments{
+	alloyArgs := Arguments{
 		Region:           "us-east-1",
 		HTTPClientConfig: httpClientConfig,
 	}

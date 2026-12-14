@@ -1,4 +1,4 @@
-// Package memorylimiter provides an otelcol.processor.memory_limiter component.
+// Package memory_limiter provides an otelcol.processor.memory_limiter component.
 package memory_limiter
 
 import (
