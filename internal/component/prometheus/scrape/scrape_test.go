@@ -741,53 +741,40 @@ func testScrapingAllMetricTypes(t *testing.T, enableTypeAndUnitLabels bool) {
 
 	go scrapeComponent.Run(ctx)
 
-	// Wait for scraping to occur and commit data
+	// Validate samples until a complete scrape has been collected. The appender keeps only the latest
+	// sample of each series, so a single read can see a scrape that is still being appended, or the
+	// stale markers (NaN) that a failed scrape writes. A later successful scrape replaces both.
 	require.EventuallyWithT(t, func(collectT *assert.CollectT) {
-		// Check if appender has collected samples, metadata, and histograms
 		actualSamples := appender.CollectedSamples()
-		actualMetadata := appender.CollectedMetadata()
-		actualHistograms := appender.CollectedHistograms()
+		for _, expected := range expectedSamples {
+			found := false
+			for _, sample := range actualSamples {
+				if sample.Labels.Get("__name__") == expected.name {
+					require.Equal(collectT, expected.value, sample.Value, "Value should match for sample %s", expected.name)
 
-		// Verify we have captured samples
-		require.Greater(collectT, len(actualSamples), 0, "Should have captured some samples")
+					metadata := schema.NewMetadataFromLabels(sample.Labels)
+					if enableTypeAndUnitLabels {
+						require.NotEqual(collectT, model.MetricTypeUnknown, metadata.Type)
+						// Unit is not current exposed to configure in client_golang https://github.com/prometheus/client_golang/pull/1392
+						// require.NotEmpty(t, metadata.Unit)
+					} else {
+						require.Equal(collectT, model.MetricTypeUnknown, metadata.Type)
+						require.Empty(collectT, metadata.Unit)
+					}
 
-		// Verify we have captured metadata
-		require.Greater(collectT, len(actualMetadata), 0, "Should have captured some metadata")
+					found = true
+					break
+				}
+			}
+			require.True(collectT, found, "Should have found expected sample: %s", expected.name)
+		}
+	}, 10*time.Second, 100*time.Millisecond, "Should have captured all expected samples")
 
-		// Verify we have captured native histograms (since we enabled native histogram scraping)
-		require.Greater(collectT, len(actualHistograms), 0, "Should have captured some native histograms")
-	}, 10*time.Second, 100*time.Millisecond, "Should have captured samples, metadata, and histograms")
-
-	// Get the collected samples and metadata
 	actualSamples := appender.CollectedSamples()
 	actualMetadata := appender.CollectedMetadata()
 	actualHistograms := appender.CollectedHistograms()
 
-	// First loop: Validate samples
-	for _, expected := range expectedSamples {
-		found := false
-		for _, sample := range actualSamples {
-			if sample.Labels.Get("__name__") == expected.name {
-				require.Equal(t, expected.value, sample.Value, "Value should match for sample %s", expected.name)
-
-				metadata := schema.NewMetadataFromLabels(sample.Labels)
-				if enableTypeAndUnitLabels {
-					require.NotEqual(t, model.MetricTypeUnknown, metadata.Type)
-					// Unit is not current exposed to configure in client_golang https://github.com/prometheus/client_golang/pull/1392
-					// require.NotEmpty(t, metadata.Unit)
-				} else {
-					require.Equal(t, model.MetricTypeUnknown, metadata.Type)
-					require.Empty(t, metadata.Unit)
-				}
-
-				found = true
-				break
-			}
-		}
-		require.True(t, found, "Should have found expected sample: %s", expected.name)
-	}
-
-	// Second loop: Validate metadata
+	// Validate metadata
 	for _, expected := range expectedMetadata {
 		found := false
 		for labelString, meta := range actualMetadata {
@@ -802,7 +789,7 @@ func testScrapingAllMetricTypes(t *testing.T, enableTypeAndUnitLabels bool) {
 		require.True(t, found, "Should have found expected metadata: %s", expected.name)
 	}
 
-	// Third loop: Validate histograms
+	// Validate histograms
 	for _, expected := range expectedHistograms {
 		found := false
 		for _, histogram := range actualHistograms {
