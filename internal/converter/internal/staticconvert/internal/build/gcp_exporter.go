@@ -21,5 +21,6 @@ func toGcpExporter(config *gcp_exporter.Config) *gcp.Arguments {
 		IngestDelay:           config.IngestDelay,
 		DropDelegatedProjects: config.DropDelegatedProjects,
 		ClientTimeout:         config.ClientTimeout,
+		UniverseDomain:        config.UniverseDomain,
 	}
 }

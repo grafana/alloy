@@ -36,10 +36,12 @@ type Arguments struct {
 	IngestDelay           bool          `alloy:"ingest_delay,attr,optional"`
 	DropDelegatedProjects bool          `alloy:"drop_delegated_projects,attr,optional"`
 	ClientTimeout         time.Duration `alloy:"gcp_client_timeout,attr,optional"`
+	UniverseDomain        string        `alloy:"universe_domain,attr,optional"`
 }
 
 var DefaultArguments = Arguments{
 	ClientTimeout:         15 * time.Second,
+	UniverseDomain:        "googleapis.com",
 	RequestInterval:       5 * time.Minute,
 	RequestOffset:         0,
 	IngestDelay:           false,
@@ -69,5 +71,6 @@ func (a *Arguments) Convert() *gcp_exporter.Config {
 		IngestDelay:           a.IngestDelay,
 		DropDelegatedProjects: a.DropDelegatedProjects,
 		ClientTimeout:         a.ClientTimeout,
+		UniverseDomain:        a.UniverseDomain,
 	}
 }

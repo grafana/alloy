@@ -40,10 +40,12 @@ type Config struct {
 	IngestDelay           bool          `yaml:"ingest_delay"`
 	DropDelegatedProjects bool          `yaml:"drop_delegated_projects"`
 	ClientTimeout         time.Duration `yaml:"gcp_client_timeout"`
+	UniverseDomain        string        `yaml:"universe_domain"`
 }
 
 var DefaultConfig = Config{
 	ClientTimeout:         15 * time.Second,
+	UniverseDomain:        "googleapis.com",
 	RequestInterval:       5 * time.Minute,
 	RequestOffset:         0,
 	IngestDelay:           false,
@@ -78,7 +80,7 @@ func (c *Config) NewIntegration(l *slog.Logger) (integrations.Integration, error
 		return nil, err
 	}
 
-	svc, err := createMonitoringService(context.Background(), c.ClientTimeout)
+	svc, err := createMonitoringService(context.Background(), c.ClientTimeout, c.UniverseDomain)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +198,7 @@ func (c *Config) Validate() error {
 	return configErrors.Err()
 }
 
-func createMonitoringService(ctx context.Context, httpTimeout time.Duration) (*monitoring.Service, error) {
+func createMonitoringService(ctx context.Context, httpTimeout time.Duration, universeDomain string) (*monitoring.Service, error) {
 	googleClient, err := google.DefaultClient(ctx, monitoring.MonitoringReadScope)
 	if err != nil {
 		return nil, fmt.Errorf("error creating Google client: %v", err)
@@ -213,6 +215,7 @@ func createMonitoringService(ctx context.Context, httpTimeout time.Duration) (*m
 
 	monitoringService, err := monitoring.NewService(ctx,
 		option.WithHTTPClient(googleClient),
+		option.WithUniverseDomain(universeDomain),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("error creating Google Stackdriver Monitoring service: %v", err)

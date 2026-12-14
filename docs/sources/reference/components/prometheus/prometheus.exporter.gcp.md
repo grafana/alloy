@@ -79,6 +79,7 @@ You can use the following arguments with `prometheus.exporter.gcp`:
 | `ingest_delay`            | `bool`         | When enabled, adjusts the query time range backwards to account for the GCP ingestion delay.              | `false` | no       |
 | `request_interval`        | `duration`     | The time range used when querying for metrics.                                                            | `"5m"`  | no       |
 | `request_offset`          | `duration`     | Offsets the time range used when querying for metrics by a set amount.                                    | `"0s"`  | no       |
+| `universe_domain`         | `string`       | The Google Cloud universe domain to use for API calls.                                                    | `"googleapis.com"` | no |
 
 {{< admonition type="note" >}}
 If you supply a list of strings for the `extra_filters` argument, you must enclose any string values within a filter string in escaped double quotes.
@@ -95,6 +96,8 @@ You can read more about the metric API filter options in the [GCP documentation]
 
 For `gcp_client_timeout`, be mindful when you override the default.
 A single scrape can initiate numerous calls to GCP.
+
+For `universe_domain`, only change the default if you use a Google Cloud universe other than the public one, such as a sovereign cloud.
 
 For `request_interval`, most of the time the default works perfectly fine.
 Most documented metrics include a comments of the form `Sampled every X seconds. After sampling, data is not visible for up to Y seconds.`
@@ -174,6 +177,7 @@ prometheus.exporter.gcp "pubsub_full_config" {
   ingest_delay            = false
   drop_delegated_projects = false
   gcp_client_timeout      = "15s"
+  universe_domain         = "googleapis.com"
 }
 ```
 
