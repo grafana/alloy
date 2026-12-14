@@ -1250,7 +1250,7 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		defer lokiClient.Stop()
 
 		tableRegistry := NewTableRegistry()
-		tableRegistry.SetTables([]*tableInfo{&tableInfo{schema: "shop", tableName: "customers"}})
+		tableRegistry.SetTables([]*tableInfo{{schema: "shop", tableName: "customers"}})
 		c, err := NewQueryDetails(QueryDetailsArguments{
 			DB:              db,
 			CollectInterval: time.Minute,
@@ -1288,7 +1288,7 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		require.Len(t, lokiClient.Received(), 2)
 
 		// Poll 3: "reporting" metadata arrives, but "information_schema" does not. The query re-emits because one of its missing schemas appeared.
-		tableRegistry.SetTables([]*tableInfo{&tableInfo{schema: "shop", tableName: "customers"}, &tableInfo{schema: "reporting", tableName: "orders"}})
+		tableRegistry.SetTables([]*tableInfo{{schema: "shop", tableName: "customers"}, {schema: "reporting", tableName: "orders"}})
 		readyAt := startTime.Add(2 * time.Minute)
 		c.now = func() time.Time { return readyAt }
 		poll()
