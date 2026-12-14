@@ -2,7 +2,7 @@
 canonical: https://grafana.com/docs/alloy/latest/reference/components/otelcol/otelcol.receiver.fluentforward/
 description: Learn about otelcol.receiver.fluentforward
 labels:
-  stage: experimental
+  stage: public-preview
   products:
     - oss
 title: otelcol.receiver.fluentforward
@@ -10,7 +10,7 @@ title: otelcol.receiver.fluentforward
 
 # `otelcol.receiver.fluentforward`
 
-{{< docs/shared lookup="stability/experimental.md" source="alloy" version="<ALLOY_VERSION>" >}}
+{{< docs/shared lookup="stability/public_preview.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 `otelcol.receiver.fluentforward` accepts log messages over a TCP connection via the [Fluent Forward Protocol](https://github.com/fluent/fluentd/wiki/Forward-Protocol-Specification-v1) and forwards them as logs to other `otelcol.*` components.
 

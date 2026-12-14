@@ -250,7 +250,7 @@ serviceAccount:
   # -- The name of the existing service account to use when
   # serviceAccount.create is false.
   name: null
-  # Whether the Alloy pod should automatically mount the service account token.
+  # -- Whether the Alloy pod should automatically mount the service account token.
   automountServiceAccountToken: true
 
 # Options for the extra controller used for config reloading.
@@ -258,7 +258,7 @@ configReloader:
   # -- Enables automatically reloading when the Alloy config changes.
   enabled: true
   image:
-    # -- Config reloader image registry (defaults to docker.io)
+    # -- Config reloader image registry.
     registry: "quay.io"
     # -- Repository to get config reloader image from.
     repository: prometheus-operator/prometheus-config-reloader
@@ -324,8 +324,8 @@ controller:
   # -- Configures the DNS config for the pod. https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config
   dnsConfig: {}
 
-  # -- Termination grace period in seconds for the Grafana Alloy pods.
-  # The default value used by Kubernetes if unspecifed is 30 seconds.
+  # -- (int) Termination grace period in seconds for the Grafana Alloy pods.
+  # The default value used by Kubernetes if unspecified is 30 seconds.
   terminationGracePeriodSeconds: null
 
   # -- The maximum number of revisions that will be maintained in the Controllers's revision history. The history consists of all revisions not represented by a currently applied reversion.
@@ -356,10 +356,10 @@ controller:
   podDisruptionBudget:
     # -- Whether to create a PodDisruptionBudget for the controller.
     enabled: false
-    # -- Minimum number of pods that must be available during a disruption.
+    # -- (int/string) Minimum number of pods that must be available during a disruption.
     # Note: Only one of minAvailable or maxUnavailable should be set.
     minAvailable: null
-    # -- Maximum number of pods that can be unavailable during a disruption.
+    # -- (int/string) Maximum number of pods that can be unavailable during a disruption.
     # Note: Only one of minAvailable or maxUnavailable should be set.
     maxUnavailable: null
 
@@ -370,35 +370,35 @@ controller:
     # -- Creates a HorizontalPodAutoscaler for controller type deployment.
     # Deprecated: Please use controller.autoscaling.horizontal instead
     enabled: false
-    # -- The lower limit for the number of replicas to which the autoscaler can scale down.
+    # -- The lower limit for the number of replicas to which the autoscaler can scale down. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
     minReplicas: 1
-    # -- The upper limit for the number of replicas to which the autoscaler can scale up.
+    # -- The upper limit for the number of replicas to which the autoscaler can scale up. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
     maxReplicas: 5
-    # -- Average CPU utilization across all relevant pods, a percentage of the requested value of the resource for the pods. Setting `targetCPUUtilizationPercentage` to 0 will disable CPU scaling.
+    # -- Average CPU utilization across all relevant pods, a percentage of the requested value of the resource for the pods. Setting `targetCPUUtilizationPercentage` to 0 will disable CPU scaling. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
     targetCPUUtilizationPercentage: 0
-    # -- Average Memory utilization across all relevant pods, a percentage of the requested value of the resource for the pods. Setting `targetMemoryUtilizationPercentage` to 0 will disable Memory scaling.
+    # -- Average Memory utilization across all relevant pods, a percentage of the requested value of the resource for the pods. Setting `targetMemoryUtilizationPercentage` to 0 will disable Memory scaling. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
     targetMemoryUtilizationPercentage: 80
 
     scaleDown:
-      # -- List of policies to determine the scale-down behavior.
+      # -- List of policies to determine the scale-down behavior. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       policies: []
         # - type: Pods
         #   value: 4
         #   periodSeconds: 60
-      # -- Determines which of the provided scaling-down policies to apply if multiple are specified.
+      # -- Determines which of the provided scaling-down policies to apply if multiple are specified. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       selectPolicy: Max
-      # -- The duration that the autoscaling mechanism should look back on to make decisions about scaling down.
+      # -- The duration that the autoscaling mechanism should look back on to make decisions about scaling down. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       stabilizationWindowSeconds: 300
 
     scaleUp:
-      # -- List of policies to determine the scale-up behavior.
+      # -- List of policies to determine the scale-up behavior. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       policies: []
         # - type: Pods
         #   value: 4
         #   periodSeconds: 60
-      # -- Determines which of the provided scaling-up policies to apply if multiple are specified.
+      # -- Determines which of the provided scaling-up policies to apply if multiple are specified. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       selectPolicy: Max
-      # -- The duration that the autoscaling mechanism should look back on to make decisions about scaling up.
+      # -- The duration that the autoscaling mechanism should look back on to make decisions about scaling up. Deprecated: Please use the matching field under controller.autoscaling.horizontal instead.
       stabilizationWindowSeconds: 0
 
     # -- Configures the Horizontal Pod Autoscaler for the controller.
@@ -500,18 +500,20 @@ controller:
   # -- volumeClaimTemplates to add when controller.type is 'statefulset'.
   volumeClaimTemplates: []
 
-  ## -- Additional init containers to run.
-  ## ref: https://kubernetes.io/docs/concepts/workloads/pods/init-containers/
-  ##
+  # -- Additional init containers to run.
+  # ref: https://kubernetes.io/docs/concepts/workloads/pods/init-containers/
   initContainers: []
 
   # -- Additional containers to run alongside the Alloy container and initContainers.
   extraContainers: []
 
 networkPolicy:
+  # -- Whether to create a NetworkPolicy for the Alloy pods.
   enabled: false
+  # -- NetworkPolicy flavor. Only `kubernetes` renders a NetworkPolicy.
   flavor: kubernetes
 
+  # -- Policy types the NetworkPolicy applies to.
   policyTypes:
     - Ingress
     - Egress
@@ -519,8 +521,10 @@ networkPolicy:
   # Default allow all traffic because Alloy is so configurable
   # It is recommended to change this before deploying to production
   # To disable each policyType, set value to `null`
+  # -- Ingress rules of the NetworkPolicy. The default allows all traffic.
   ingress:
     - {}
+  # -- Egress rules of the NetworkPolicy. The default allows all traffic.
   egress:
     - {}
 
@@ -539,10 +543,12 @@ service:
   externalTrafficPolicy: Cluster
   # -- Value for traffic distribution. 'PreferSameNode' or 'PreferSameZone' (k8s >= 1.34)
   trafficDistribution: ""
+  # -- Annotations to add to the Service.
   annotations: {}
     # cloud.google.com/load-balancer-type: Internal
 
 serviceMonitor:
+  # -- Whether to create a ServiceMonitor for Alloy.
   enabled: false
   # -- Additional labels for the service monitor.
   additionalLabels: {}
@@ -570,24 +576,28 @@ serviceMonitor:
 ingress:
   # -- Enables ingress for Alloy (Faro port)
   enabled: false
-  # For Kubernetes >= 1.18 you should specify the ingress-controller via the field ingressClassName
+  # -- Ingress class to use, for example `nginx`. Only used for Kubernetes >= 1.18.
   # See https://kubernetes.io/blog/2020/04/02/improvements-to-the-ingress-api-in-kubernetes-1.18/#specifying-the-class-of-an-ingress
-  # ingressClassName: nginx
-  # Values can be templated
+  ingressClassName: ""
+  # -- Annotations to add to the Ingress.
   annotations:
     {}
     # kubernetes.io/ingress.class: nginx
     # kubernetes.io/tls-acme: "true"
+  # -- Extra labels to add to the Ingress.
   labels: {}
+  # -- Path to route to the Alloy Service.
   path: /
+  # -- Port on the Alloy Service that the Ingress routes to.
   faroPort: 12347
 
-  # pathType is only for k8s >= 1.1=
+  # -- Path type for the Ingress paths. Only used for Kubernetes >= 1.18.
   pathType: Prefix
 
+  # -- Hostnames the Ingress serves.
   hosts:
     - chart-example.local
-  ## Extra paths to prepend to every host configuration. This is useful when working with annotation based services.
+  # -- Extra paths to prepend to every host configuration. This is useful when working with annotation based services.
   extraPaths: []
   # - path: /*
   #   backend:
@@ -602,6 +612,7 @@ ingress:
   #       port:
   #         name: use-annotation
 
+  # -- TLS configuration for the Ingress.
   tls: []
   #  - secretName: chart-example-tls
   #    hosts:

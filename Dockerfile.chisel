@@ -30,7 +30,7 @@ ADD --checksum=sha256:125337a9d038763bef3e7ccd2e53bc08accafa2b1b108809a5560ed037
 
 FROM chisel-${TARGETARCH} AS chisel
 
-FROM --platform=$BUILDPLATFORM grafana/alloy-build-image:v0.1.39@sha256:f1169d4f72898768a3481ccb2413c6bf41929acb909a8c9f9e780ca2e5c1bf02 AS ui-build
+FROM --platform=$BUILDPLATFORM grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501 AS ui-build
 ARG BUILDPLATFORM
 COPY ./internal/web/ui /ui
 WORKDIR /ui
@@ -38,7 +38,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --no-audit --no-fund                         \
     && npm run build
 
-FROM --platform=$BUILDPLATFORM grafana/alloy-build-image:v0.1.39@sha256:f1169d4f72898768a3481ccb2413c6bf41929acb909a8c9f9e780ca2e5c1bf02 AS build
+FROM --platform=$BUILDPLATFORM grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501 AS build
 
 ARG BUILDPLATFORM
 ARG TARGETPLATFORM

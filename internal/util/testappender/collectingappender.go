@@ -127,8 +127,9 @@ func (c *collectingAppender) Rollback() error {
 	return nil
 }
 
-func (c *collectingAppender) AppendExemplar(ref storage.SeriesRef, l labels.Labels, e exemplar.Exemplar) (storage.SeriesRef, error) {
-	panic("not implemented yet")
+// AppendExemplar ignores the exemplar. Exemplars aren't collected.
+func (c *collectingAppender) AppendExemplar(ref storage.SeriesRef, _ labels.Labels, _ exemplar.Exemplar) (storage.SeriesRef, error) {
+	return ref, nil
 }
 
 func (c *collectingAppender) AppendHistogram(ref storage.SeriesRef, l labels.Labels, t int64, h *histogram.Histogram, fh *histogram.FloatHistogram) (storage.SeriesRef, error) {
