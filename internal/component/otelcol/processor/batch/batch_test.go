@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/processor/batchprocessor"
 
+	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/otelcol"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/fakeconsumer"
 	"github.com/grafana/alloy/internal/component/otelcol/processor/batch"
@@ -100,12 +101,23 @@ func Test_Update(t *testing.T) {
 	require.NoError(t, ctrl.WaitRunning(time.Second), "component never started")
 	require.NoError(t, ctrl.WaitExports(time.Second), "component never exported anything")
 
+	startedComponent, err := ctrl.GetComponent()
+	require.NoError(t, err)
+	health := startedComponent.(component.HealthComponent)
+	require.Eventually(t, func() bool {
+		return health.CurrentHealth().Health == component.HealthTypeHealthy
+	}, time.Second, 10*time.Millisecond, "component never became healthy")
+	startedAt := health.CurrentHealth().UpdateTime
+
 	// Update the args
 	args.Timeout = 20 * time.Millisecond
 	require.NoError(t, ctrl.Update(args))
 
-	// Verify running
-	require.NoError(t, ctrl.WaitRunning(time.Second), "component never started")
+	// Update returns before the old processor is replaced. Wait for the new one to start, because
+	// traces sent while the old one shuts down can be dropped without an error.
+	require.Eventually(t, func() bool {
+		return health.CurrentHealth().UpdateTime.After(startedAt)
+	}, time.Second, 10*time.Millisecond, "updated processor never started")
 
 	// Send traces in the background to our processor.
 	go func() {
