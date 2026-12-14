@@ -5,7 +5,7 @@ module github.com/grafana/alloy/otel_engine
 go 1.27.5
 
 require (
-	github.com/grafana/alloy v1.22.0
+	github.com/grafana/alloy v1.22.1
 	github.com/open-telemetry/opamp-go v0.25.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/cmd/opampsupervisor v0.0.0-00010101000000-000000000000
 	github.com/open-telemetry/opentelemetry-collector-contrib/connector/countconnector v0.166.0
