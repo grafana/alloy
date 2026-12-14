@@ -47,5 +47,5 @@ jobs:
         sha256: cfac593469d028d7ae5fe36e37bd7c59118b5238e92d8a876209578464f24a84
         install_args: go
 
-    - run: DOCKER_OPTS="" make dist/alloy-linux-amd64
-    - run: DOCKER_OPTS="" make test-packages
+    - run: make dist/alloy-linux-amd64
+    - run: make test-packages
