@@ -24,13 +24,13 @@ func TestPrometheusExporterMssql(t *testing.T) {
 		Dependencies: []harness.Dependency{ns, mssql, mimir, alloy},
 	})
 
-	mimir.QueryMetrics(t, "mssql", []string{
+	mimir.AssertMetricNames(t, "mssql", []string{
 		"mssql_local_time_seconds",
 		"mssql_connections",
 		"mssql_batch_requests_total",
 		"mssql_page_life_expectancy_seconds",
 	})
-	mimir.QueryMetadata(t, map[string]deps.ExpectedMetadata{
+	mimir.AssertMetadata(t, map[string]deps.MetricMetadata{
 		"mssql_local_time_seconds":           {Type: "gauge", Help: "Local time in seconds since epoch (Unix time)."},
 		"mssql_connections":                  {Type: "gauge", Help: "Number of active connections."},
 		"mssql_batch_requests_total":         {Type: "counter", Help: "Number of command batches received."},

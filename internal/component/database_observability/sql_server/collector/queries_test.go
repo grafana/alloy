@@ -28,7 +28,7 @@ func TestQueryMarkers(t *testing.T) {
 		"server permissions":                      selectMyServerPermissionsQuery,
 		"query store rows":                        selectQueryStoreHasRowsQuery,
 		"databases":                               fmt.Sprintf(selectDatabasesTemplate, "('master', 'model')"),
-		"tables":                                  fmt.Sprintf(selectTablesTemplate, "('sys', 'information_schema')"),
+		"tables":                                  fmt.Sprintf(selectTablesTemplate, "('sys', 'INFORMATION_SCHEMA')"),
 		"columns":                                 fmt.Sprintf(selectColumnsTemplate, "('table', 'quote''s table')"),
 		"indexes":                                 fmt.Sprintf(selectIndexesTemplate, "('table', 'quote''s table')"),
 		"foreign keys":                            fmt.Sprintf(selectForeignKeysTemplate, "('table', 'quote''s table')"),

@@ -99,7 +99,7 @@ spec:
     spec:
       containers:
         - name: mimir
-          image: grafana/mimir:2.17.9
+          image: grafana/mimir:2.17.9@sha256:73a05141c43fe2e7c4231359ab48122f538a0abe51f454df1b56678c4948cbf0
           args:
             - "-config.file=/etc/mimir/mimir.yaml"
             - "-target=all,alertmanager"

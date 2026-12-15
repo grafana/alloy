@@ -188,7 +188,7 @@ func TestRate_ZeroBypassesAll(t *testing.T) {
 
 		secret := testhelper.FakeSecrets["grafana-api-key"].Value
 		line := "log with secret " + secret + " end"
-		env.Send(t, ctrl.Exports().(Exports).Receiver, loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: line}))
+		require.NoError(t, env.Send(t.Context(), ctrl.Exports().(Exports).Receiver, loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: line})))
 
 		received := recv.Next(t, 1)
 		require.Equal(t, line, received[0].Line, "entry should be forwarded unchanged when rate=0")
@@ -213,7 +213,7 @@ func TestRate_OneForwardsProcessedEntry(t *testing.T) {
 
 		secret := testhelper.FakeSecrets["grafana-api-key"].Value
 		lineWithSecret := "log with secret " + secret + " end"
-		env.Send(t, ctrl.Exports().(Exports).Receiver, loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: lineWithSecret}))
+		require.NoError(t, env.Send(t.Context(), ctrl.Exports().(Exports).Receiver, loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: lineWithSecret})))
 
 		received := recv.Next(t, 1)
 		require.NotEmpty(t, received[0].Line, "processed entry must not be empty when forwarded")
@@ -242,7 +242,7 @@ func TestRate_Half(t *testing.T) {
 		for range n {
 			entries = append(entries, loki.NewEntry(model.LabelSet{}, push.Entry{Timestamp: time.Now(), Line: lineWithSecret}))
 		}
-		env.Send(t, ctrl.Exports().(Exports).Receiver, entries...)
+		require.NoError(t, env.Send(t.Context(), ctrl.Exports().(Exports).Receiver, entries...))
 		recv.Next(t, n)
 
 		c, err := ctrl.GetComponent()
