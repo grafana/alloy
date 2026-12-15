@@ -1,6 +1,7 @@
 package metric
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -22,6 +23,10 @@ func (c *CommonConfig) SetToDefault() {
 }
 
 func (c *CommonConfig) Validate() error {
+	if c.Name == "" {
+		return errors.New("name must not be empty")
+	}
+
 	if c.MaxIdle < 1*time.Second {
 		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
 	}

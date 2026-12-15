@@ -74,6 +74,14 @@ func TestUnmarshalHistogramConfig(t *testing.T) {
 			`,
 		},
 		{
+			name: "empty name",
+			cfg: `
+				name    = ""
+				buckets = [0.1, 0.5, 1]
+			`,
+			expectErr: true,
+		},
+		{
 			name: "missing name",
 			cfg: `
 				buckets = [0.1, 0.5, 1]

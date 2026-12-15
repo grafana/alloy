@@ -89,6 +89,14 @@ func TestUnmarshalGaugeConfig(t *testing.T) {
 			`,
 		},
 		{
+			name: "empty name",
+			cfg: `
+				name   = ""
+				action = "inc"
+			`,
+			expectErr: true,
+		},
+		{
 			name: "missing name",
 			cfg: `
 				action = "inc"
