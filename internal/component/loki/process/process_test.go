@@ -942,7 +942,10 @@ func TestComponentV2(t *testing.T) {
 
 		t.Run("failed New exports a receiver that returns ErrConsumerStopped", func(t *testing.T) {
 			ctrl := env.RunFailing(t, "loki.process", Arguments{
-				Stages: []stages.StageConfig{{LabelDropConfig: &stages.LabelDropConfig{}}},
+				Stages: []stages.StageConfig{{GeoIPConfig: &stages.GeoIPConfig{
+					DB:     "/does/not/exist.mmdb",
+					DBType: "city",
+				}}},
 			})
 
 			err := env.Send(
@@ -1122,8 +1125,11 @@ func TestComponent_UpdateInvalidConfig(t *testing.T) {
 			ForwardTo: []loki.LogsReceiver{out},
 			Stages: []stages.StageConfig{
 				{
-					// label_drop requires at least one value.
-					LabelDropConfig: &stages.LabelDropConfig{},
+					// The geoip database does not exist.
+					GeoIPConfig: &stages.GeoIPConfig{
+						DB:     "/does/not/exist.mmdb",
+						DBType: "city",
+					},
 				},
 			},
 		})

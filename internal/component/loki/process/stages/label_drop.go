@@ -5,27 +5,32 @@ import (
 	"errors"
 
 	"github.com/prometheus/common/model"
-)
 
-// errEmptyLabelDropStageConfig error returned if the config is empty.
-var errEmptyLabelDropStageConfig = errors.New("labeldrop stage config cannot be empty")
+	"github.com/grafana/alloy/syntax"
+)
 
 // LabelDropConfig contains the slice of labels to be dropped.
 type LabelDropConfig struct {
 	Values []string `alloy:"values,attr"`
 }
 
-var _ entryProcessor = (*labelDropStage)(nil)
+var _ syntax.Validator = (*LabelDropConfig)(nil)
 
-func newLabelDropStage(config LabelDropConfig, opts stageOpts) (*labelDropStage, error) {
-	if len(config.Values) < 1 {
-		return nil, errEmptyLabelDropStageConfig
+func (l *LabelDropConfig) Validate() error {
+	if len(l.Values) < 1 {
+		return errors.New("values must contain at least one label name")
 	}
 
+	return nil
+}
+
+var _ entryProcessor = (*labelDropStage)(nil)
+
+func newLabelDropStage(config LabelDropConfig, opts stageOpts) *labelDropStage {
 	return &labelDropStage{
 		next:   opts.next,
 		config: config,
-	}, nil
+	}
 }
 
 type labelDropStage struct {
