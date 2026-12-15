@@ -53,9 +53,6 @@ type QueryDetails struct {
 	tableRegistry      *TableRegistry
 
 	lastEmissionByQuery database_observability.EmissionStateByKey[queryMetricsKey]
-	// unvalidated tracks the schemas that were unavailable when a query's
-	// parsed tables were emitted, so the query can retry when any of them appears.
-	unvalidated map[queryMetricsKey]map[string]struct{}
 
 	// now allows overriding time.Now() in tests.
 	now func() time.Time
@@ -82,7 +79,6 @@ func NewQueryDetails(args QueryDetailsArguments) (*QueryDetails, error) {
 			sqllexer.WithKeepIdentifierQuotation(true),
 		),
 		lastEmissionByQuery: database_observability.EmissionStateByKey[queryMetricsKey]{},
-		unvalidated:         map[queryMetricsKey]map[string]struct{}{},
 		now:                 time.Now,
 		logger:              args.Logger.With("collector", QueryDetailsCollector),
 		running:             &atomic.Bool{},
@@ -196,22 +192,13 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 			seen[key] = struct{}{}
 
 			if last, ok := c.lastEmissionByQuery[key]; ok && now.Sub(last.LastEmittedAt) < database_observability.EmitInterval {
-				missingSchemas, pending := c.unvalidated[key]
-				if !last.PendingValidation || !pending || !c.anySchemaAvailable(database, missingSchemas) {
+				if !c.anySchemaAvailable(database, last.MissingSchemas) {
 					continue
 				}
 			}
 
 			missingSchemas := c.emit(database, queryHash, queryText)
-			c.lastEmissionByQuery[key] = database_observability.EmissionState{
-				LastEmittedAt:     now,
-				PendingValidation: len(missingSchemas) > 0,
-			}
-			if len(missingSchemas) > 0 {
-				c.unvalidated[key] = missingSchemas
-			} else {
-				delete(c.unvalidated, key)
-			}
+			c.lastEmissionByQuery[key] = database_observability.EmissionState{LastEmittedAt: now, MissingSchemas: missingSchemas}
 		}
 
 		if err := rs.Err(); err != nil {
@@ -512,11 +499,6 @@ func isSQLServerTypeStart(char byte) bool {
 // pruneThrottle drops entries whose last emission was at least EmitInterval ago.
 func (c *QueryDetails) pruneThrottle(now time.Time) {
 	c.lastEmissionByQuery.PruneExpired(now)
-	for key := range c.unvalidated {
-		if _, ok := c.lastEmissionByQuery[key]; !ok {
-			delete(c.unvalidated, key)
-		}
-	}
 }
 
 // buildQueryTextStatement returns the Query Store query text statement plus

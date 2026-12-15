@@ -63,10 +63,7 @@ type QueryDetails struct {
 	tableRegistry   *TableRegistry
 
 	lastEmissionByQuery database_observability.EmissionStateByKey[queryDetailsKey]
-	// unvalidated tracks schemas that were unavailable when a query's parsed
-	// tables were emitted, so the query can be retried once those schemas appear.
-	unvalidated map[queryDetailsKey]map[string]struct{}
-	now         func() time.Time
+	now                 func() time.Time
 
 	logger  *slog.Logger
 	running *atomic.Bool
@@ -87,7 +84,6 @@ func NewQueryDetails(args QueryDetailsArguments) (*QueryDetails, error) {
 		normalizer:          sqllexer.NewNormalizer(sqllexer.WithCollectTables(true)),
 		tableRegistry:       args.TableRegistry,
 		lastEmissionByQuery: database_observability.EmissionStateByKey[queryDetailsKey]{},
-		unvalidated:         map[queryDetailsKey]map[string]struct{}{},
 		now:                 time.Now,
 		logger:              args.Logger.With("collector", QueryDetailsCollector),
 		running:             &atomic.Bool{},
@@ -162,22 +158,13 @@ func (c *QueryDetails) tablesFromEventsStatements(ctx context.Context) error {
 
 		key := queryDetailsKey{schema: schema, digest: digest}
 		if last, ok := c.lastEmissionByQuery[key]; ok && now.Sub(last.LastEmittedAt) < database_observability.EmitInterval {
-			missingSchemas, pending := c.unvalidated[key]
-			if !last.PendingValidation || !pending || !c.tableRegistryContainsAny(missingSchemas) {
+			if !c.tableRegistryContainsAny(last.MissingSchemas) {
 				continue
 			}
 		}
 
 		missingSchemas := c.emit(schema, digest, digestText, sampleText.String)
-		c.lastEmissionByQuery[key] = database_observability.EmissionState{
-			LastEmittedAt:     now,
-			PendingValidation: len(missingSchemas) > 0,
-		}
-		if len(missingSchemas) > 0 {
-			c.unvalidated[key] = missingSchemas
-		} else {
-			delete(c.unvalidated, key)
-		}
+		c.lastEmissionByQuery[key] = database_observability.EmissionState{LastEmittedAt: now, MissingSchemas: missingSchemas}
 	}
 
 	if err := rs.Err(); err != nil {
@@ -258,11 +245,6 @@ func (c *QueryDetails) tableRegistryContainsAny(schemas map[string]struct{}) boo
 // pruneThrottle drops entries whose last emission was at least EmitInterval ago
 func (c *QueryDetails) pruneThrottle(now time.Time) {
 	c.lastEmissionByQuery.PruneExpired(now)
-	for key := range c.unvalidated {
-		if _, ok := c.lastEmissionByQuery[key]; !ok {
-			delete(c.unvalidated, key)
-		}
-	}
 }
 
 func (c *QueryDetails) tryParseTableNames(sqlText, fallbackSqlText string) ([]string, error) {

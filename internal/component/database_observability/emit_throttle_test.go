@@ -7,15 +7,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLastQueryDetailsEmissionByQuery_PruneExpired(t *testing.T) {
+func TestEmissionStateByKey_PruneExpired(t *testing.T) {
 	now := time.Now()
-	lastEmissionByQuery := EmissionStateByKey[string]{
-		"expired": {LastEmittedAt: now.Add(-EmitInterval), PendingValidation: true},
-		"recent":  {LastEmittedAt: now.Add(-EmitInterval / 2), PendingValidation: true},
+	states := EmissionStateByKey[string]{
+		"expired": {LastEmittedAt: now.Add(-EmitInterval)},
+		"recent":  {LastEmittedAt: now.Add(-EmitInterval / 2)},
 	}
 
-	lastEmissionByQuery.PruneExpired(now)
+	states.PruneExpired(now)
 
-	require.NotContains(t, lastEmissionByQuery, "expired")
-	require.Contains(t, lastEmissionByQuery, "recent")
+	require.NotContains(t, states, "expired")
+	require.Contains(t, states, "recent")
 }

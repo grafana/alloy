@@ -496,7 +496,7 @@ func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
 		return len(lokiClient.Received()) == 2
 	}, 5*time.Second, 20*time.Millisecond)
 	require.Equal(t, base, c.lastEmissionByQuery[key].LastEmittedAt)
-	require.True(t, c.lastEmissionByQuery[key].PendingValidation)
+	require.NotEmpty(t, c.lastEmissionByQuery[key].MissingSchemas)
 
 	entries := lokiClient.Received()
 	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[0].Labels)
@@ -508,7 +508,7 @@ func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
 	c.now = func() time.Time { return base.Add(time.Minute) }
 	poll()
 	require.Equal(t, base, c.lastEmissionByQuery[key].LastEmittedAt)
-	require.True(t, c.lastEmissionByQuery[key].PendingValidation)
+	require.NotEmpty(t, c.lastEmissionByQuery[key].MissingSchemas)
 
 	// Poll 3: within EmitInterval, schema collection populates the database;
 	// bypasses EmitInterval once to re-emit with validated="true".
@@ -522,7 +522,7 @@ func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
 		return len(lokiClient.Received()) == 4
 	}, 5*time.Second, 20*time.Millisecond)
 	require.Equal(t, readyAt, c.lastEmissionByQuery[key].LastEmittedAt)
-	require.False(t, c.lastEmissionByQuery[key].PendingValidation)
+	require.Empty(t, c.lastEmissionByQuery[key].MissingSchemas)
 
 	entries = lokiClient.Received()
 	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[2].Labels)
@@ -685,12 +685,12 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		// Poll 1: query is present but no database metadata is available, so both throttle maps contain it.
 		poll(0, true)
 		require.Contains(t, c.lastEmissionByQuery, key)
-		require.Contains(t, c.unvalidated, key)
+		require.NotEmpty(t, c.lastEmissionByQuery[key].MissingSchemas)
 
 		// Poll 2: query absent, EmitInterval expired: both entries are pruned.
 		poll(database_observability.EmitInterval+time.Second, false)
 		require.NotContains(t, c.lastEmissionByQuery, key)
-		require.NotContains(t, c.unvalidated, key)
+		require.Empty(t, c.lastEmissionByQuery[key].MissingSchemas)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -731,14 +731,14 @@ func TestQueryDetails_Throttling(t *testing.T) {
 		// Poll 1: schema dbo is validated, while schemas reporting and sys are missing
 		poll()
 		require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
-		require.Equal(t, map[string]struct{}{"reporting": {}, "sys": {}}, c.unvalidated[key])
+		require.Equal(t, map[string]struct{}{"reporting": {}, "sys": {}}, c.lastEmissionByQuery[key].MissingSchemas)
 		require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":false},{\"table\":\"sys.objects\",\"validated\":false}]"`, lokiClient.Received()[1].Line)
 
 		// Poll 2: throttled while both schemas are still missing
 		c.now = func() time.Time { return startTime.Add(time.Minute) }
 		poll()
 		require.Equal(t, startTime, c.lastEmissionByQuery[key].LastEmittedAt)
-		require.Equal(t, map[string]struct{}{"reporting": {}, "sys": {}}, c.unvalidated[key])
+		require.Equal(t, map[string]struct{}{"reporting": {}, "sys": {}}, c.lastEmissionByQuery[key].MissingSchemas)
 		require.Len(t, lokiClient.Received(), 2)
 
 		// Poll 3: reporting metadata arrives while sys never does. The query re-emits because one of its missing schemas appeared
@@ -750,7 +750,7 @@ func TestQueryDetails_Throttling(t *testing.T) {
 			return len(lokiClient.Received()) == 4
 		}, 5*time.Second, 20*time.Millisecond)
 		require.Equal(t, readyAt, c.lastEmissionByQuery[key].LastEmittedAt)
-		require.Equal(t, map[string]struct{}{"sys": {}}, c.unvalidated[key])
+		require.Equal(t, map[string]struct{}{"sys": {}}, c.lastEmissionByQuery[key].MissingSchemas)
 		require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" tables="[{\"table\":\"dbo.customers\",\"validated\":true},{\"table\":\"reporting.orders\",\"validated\":true},{\"table\":\"sys.objects\",\"validated\":false}]"`, lokiClient.Received()[3].Line)
 
 		// Poll 4: nothing changed since the retry, so the throttle holds.

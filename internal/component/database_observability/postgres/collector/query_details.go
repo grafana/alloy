@@ -78,10 +78,7 @@ type QueryDetails struct {
 	enableErrorLogsProcessing bool
 	normalizer                *sqllexer.Normalizer
 	lastEmissionByQuery       database_observability.EmissionStateByKey[queryDetailsKey]
-	// unvalidated tracks schemas that were unavailable when a query's parsed
-	// tables were emitted, so the query can be retried once any of them appears.
-	unvalidated map[queryDetailsKey]map[schema]struct{}
-	now         func() time.Time
+	now                       func() time.Time
 
 	logger  *slog.Logger
 	running *atomic.Bool
@@ -104,7 +101,6 @@ func NewQueryDetails(args QueryDetailsArguments) (*QueryDetails, error) {
 		enableErrorLogsProcessing: args.EnableErrorLogsProcessing,
 		normalizer:                sqllexer.NewNormalizer(sqllexer.WithCollectTables(true), sqllexer.WithCollectComments(true), sqllexer.WithKeepIdentifierQuotation(true)),
 		lastEmissionByQuery:       database_observability.EmissionStateByKey[queryDetailsKey]{},
-		unvalidated:               map[queryDetailsKey]map[schema]struct{}{},
 		now:                       time.Now,
 		logger:                    args.Logger.With("collector", QueryDetailsCollector),
 		running:                   &atomic.Bool{},
@@ -194,22 +190,13 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 		}
 		key := queryDetailsKey{database: databaseName, queryID: queryID, fingerprint: fp}
 		if last, ok := c.lastEmissionByQuery[key]; ok && now.Sub(last.LastEmittedAt) < database_observability.EmitInterval {
-			missingSchemas, pending := c.unvalidated[key]
-			if !last.PendingValidation || !pending || !c.anySchemaAvailable(databaseName, missingSchemas) {
+			if !c.anySchemaAvailable(databaseName, last.MissingSchemas) {
 				continue
 			}
 		}
 
 		missingSchemas := c.emit(databaseName, queryID, queryText, fp)
-		c.lastEmissionByQuery[key] = database_observability.EmissionState{
-			LastEmittedAt:     now,
-			PendingValidation: len(missingSchemas) > 0,
-		}
-		if len(missingSchemas) > 0 {
-			c.unvalidated[key] = missingSchemas
-		} else {
-			delete(c.unvalidated, key)
-		}
+		c.lastEmissionByQuery[key] = database_observability.EmissionState{LastEmittedAt: now, MissingSchemas: missingSchemas}
 	}
 
 	if err := rs.Err(); err != nil {
@@ -224,7 +211,7 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 // emit logs the query association and any table names parsed from the query.
 // It returns schemas that were unavailable during validation, so the query can
 // be re-emitted once schema collection populates tableRegistry.
-func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string) map[schema]struct{} {
+func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string) map[string]struct{} {
 	queryText, err := removeComments(c.normalizer, queryText)
 	if err != nil {
 		c.logger.Error("failed to remove comments", "err", err)
@@ -253,7 +240,7 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 		return nil
 	}
 
-	var missingSchemas map[schema]struct{}
+	var missingSchemas map[string]struct{}
 	parsedTables := make([]database_observability.ParsedTable, 0, len(tables))
 	for _, table := range tables {
 		validated := false
@@ -262,9 +249,9 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 			schemaName, _ := parseSchemaQualifiedIfAny(table)
 			if !c.tableRegistry.HasSchema(databaseName, schemaName) {
 				if missingSchemas == nil {
-					missingSchemas = make(map[schema]struct{})
+					missingSchemas = make(map[string]struct{})
 				}
-				missingSchemas[schemaName] = struct{}{}
+				missingSchemas[string(schemaName)] = struct{}{}
 			}
 			resolvedTable, validated = c.tableRegistry.IsValid(databaseName, table)
 		}
@@ -285,12 +272,12 @@ func (c *QueryDetails) emit(databaseName database, queryID, queryText, fp string
 }
 
 // anySchemaAvailable reports whether at least one previously missing schema is now in the registry.
-func (c *QueryDetails) anySchemaAvailable(database database, missingSchemas map[schema]struct{}) bool {
+func (c *QueryDetails) anySchemaAvailable(database database, missingSchemas map[string]struct{}) bool {
 	if c.tableRegistry == nil {
 		return false
 	}
-	for schema := range missingSchemas {
-		if c.tableRegistry.HasSchema(database, schema) {
+	for name := range missingSchemas {
+		if c.tableRegistry.HasSchema(database, schema(name)) {
 			return true
 		}
 	}
@@ -300,11 +287,6 @@ func (c *QueryDetails) anySchemaAvailable(database database, missingSchemas map[
 // pruneThrottle drops entries whose last emission was at least EmitInterval ago
 func (c *QueryDetails) pruneThrottle(now time.Time) {
 	c.lastEmissionByQuery.PruneExpired(now)
-	for key := range c.unvalidated {
-		if _, ok := c.lastEmissionByQuery[key]; !ok {
-			delete(c.unvalidated, key)
-		}
-	}
 }
 
 func tokenizeTableNames(normalizer *sqllexer.Normalizer, sqlText string) ([]string, error) {
