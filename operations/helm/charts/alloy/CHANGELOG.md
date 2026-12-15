@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.17.1](https://github.com/grafana/alloy/compare/helm-chart/1.17.0...helm-chart/1.17.1) (2026-12-15)
+
+
+### Bug Fixes 🐛
+
+* **helm:** Update to Grafana Alloy v1.23.1
+
 ## [1.17.0](https://github.com/grafana/alloy/compare/helm-chart/1.16.0...helm-chart/1.17.0) (2026-12-14)
 
 
