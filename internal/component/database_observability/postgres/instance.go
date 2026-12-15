@@ -13,9 +13,9 @@ import (
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/component/database_observability"
-	"github.com/grafana/alloy/internal/component/database_observability/postgres/collector"
 	"github.com/grafana/alloy/internal/component/discovery"
 	http_service "github.com/grafana/alloy/internal/service/http"
+	"github.com/grafana/alloy/internal/util/postgresdsn"
 	"github.com/grafana/alloy/syntax/alloytypes"
 )
 
@@ -150,7 +150,7 @@ func getBaseTarget(opts component.Options, instanceKey, name string) (discovery.
 // instanceKey returns network(hostname:port)/dbname of the Postgres server.
 // This is the same key as used by the postgres static integration.
 func instanceKey(dsn string) (string, error) {
-	s, err := collector.ParseURL(dsn)
+	s, err := postgresdsn.Parse(dsn)
 	if err != nil {
 		return "", fmt.Errorf("cannot parse DSN: %w", err)
 	}

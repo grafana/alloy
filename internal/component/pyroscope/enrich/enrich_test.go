@@ -39,9 +39,8 @@ func TestEnricher(t *testing.T) {
 						"foo":     "bar",
 					}),
 				},
-				TargetMatchLabel:   "service",
-				ProfilesMatchLabel: "service_name",
-				LabelsToCopy:       []string{"env", "owner"},
+				TargetToProfileMatch: map[string]string{"service": "service_name"},
+				LabelsToCopy:         []string{"env", "owner"},
 			},
 			inputLabels: labels.FromStrings(
 				"service_name", "test-service",
@@ -62,9 +61,8 @@ func TestEnricher(t *testing.T) {
 						"env":     "prod",
 					}),
 				},
-				TargetMatchLabel:   "service",
-				ProfilesMatchLabel: "service_name",
-				LabelsToCopy:       []string{"env"},
+				TargetToProfileMatch: map[string]string{"service": "service_name"},
+				LabelsToCopy:         []string{"env"},
 			},
 			inputLabels: labels.FromStrings(
 				"service_name", "test-service",
@@ -86,8 +84,7 @@ func TestEnricher(t *testing.T) {
 						"region":  "us-west",
 					}),
 				},
-				TargetMatchLabel: "service",
-				// ProfilesMatchLabel intentionally omitted as 'service' label exists in both.
+				TargetToProfileMatch: map[string]string{"service": "service"},
 			},
 			inputLabels: labels.FromStrings(
 				"service", "test-service",
@@ -100,7 +97,7 @@ func TestEnricher(t *testing.T) {
 			),
 		},
 		{
-			name: "match using target_match_label when profiles_match_label is not specified",
+			name: "same label name on target and profile",
 			args: Arguments{
 				Targets: []discovery.Target{
 					discovery.NewTargetFromMap(map[string]string{
@@ -109,9 +106,8 @@ func TestEnricher(t *testing.T) {
 						"owner":   "team-c",
 					}),
 				},
-				TargetMatchLabel: "service",
-				// ProfilesMatchLabel intentionally omitted as 'service' label exists in both.
-				LabelsToCopy: []string{"env", "owner"},
+				TargetToProfileMatch: map[string]string{"service": "service"},
+				LabelsToCopy:         []string{"env", "owner"},
 			},
 			inputLabels: labels.FromStrings(
 				"service", "test-service", // matches target_match_label
@@ -123,6 +119,30 @@ func TestEnricher(t *testing.T) {
 				"env", "prod",
 				"owner", "team-c",
 			),
+		},
+		{
+			name: "all pairs in target_to_profile_match must match the same target",
+			args: Arguments{
+				Targets: []discovery.Target{
+					discovery.NewTargetFromMap(map[string]string{"ip": "10.0.0.1", "tenant": "a", "env": "prod"}),
+					discovery.NewTargetFromMap(map[string]string{"ip": "10.0.0.1", "tenant": "b", "env": "dev"}),
+				},
+				TargetToProfileMatch: map[string]string{"ip": "source_ip", "tenant": "tenant_id"},
+				LabelsToCopy:         []string{"env"},
+			},
+			inputLabels:    labels.FromStrings("source_ip", "10.0.0.1", "tenant_id", "b"),
+			expectedLabels: labels.FromStrings("source_ip", "10.0.0.1", "tenant_id", "b", "env", "dev"),
+		},
+		{
+			name: "profile missing one matching label is not enriched",
+			args: Arguments{
+				Targets: []discovery.Target{
+					discovery.NewTargetFromMap(map[string]string{"ip": "10.0.0.1", "tenant": "a", "env": "prod"}),
+				},
+				TargetToProfileMatch: map[string]string{"ip": "source_ip", "tenant": "tenant_id"},
+			},
+			inputLabels:    labels.FromStrings("source_ip", "10.0.0.1"),
+			expectedLabels: labels.FromStrings("source_ip", "10.0.0.1"),
 		},
 	}
 
@@ -182,11 +202,10 @@ func TestUpdate(t *testing.T) {
 	}
 
 	err = comp.Update(Arguments{
-		Targets:            newTargets,
-		TargetMatchLabel:   "service",
-		ProfilesMatchLabel: "service_name",
-		LabelsToCopy:       []string{"env"},
-		ForwardTo:          []pyroscope.Appendable{testAppendable},
+		Targets:              newTargets,
+		TargetToProfileMatch: map[string]string{"service": "service_name"},
+		LabelsToCopy:         []string{"env"},
+		ForwardTo:            []pyroscope.Appendable{testAppendable},
 	})
 	require.NoError(t, err)
 }

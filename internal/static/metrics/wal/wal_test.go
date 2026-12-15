@@ -2,6 +2,7 @@ package wal
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/metadata"
+	"github.com/prometheus/prometheus/model/value"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/tsdb"
 	"github.com/prometheus/prometheus/tsdb/chunks"
@@ -799,6 +801,93 @@ func TestDBAllowOOOSamples(t *testing.T) {
 		// We want to set the timestamp to before using this offset.
 		// This should no longer trigger an out of order.
 		metric.WriteOOO(t, app, 10_000)
+	}
+}
+
+func TestStorage_DiscardOutOfOrder(t *testing.T) {
+	discard := &storage.AppendOptions{DiscardOutOfOrder: true}
+
+	tests := []struct {
+		name     string
+		opts     *storage.AppendOptions
+		ts       int64
+		rejected bool
+	}{
+		{name: "older sample is rejected", opts: discard, ts: 50, rejected: true},
+		{name: "sample at the last timestamp is rejected", opts: discard, ts: 100, rejected: true},
+		{name: "newer sample is accepted", opts: discard, ts: 150},
+		{name: "older sample is accepted without the option", opts: &storage.AppendOptions{}, ts: 50},
+		{name: "older sample is accepted with nil options", opts: nil, ts: 50},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := NewStorage(logging.NewSlogNop(), nil, t.TempDir())
+			require.NoError(t, err)
+			defer func() {
+				require.NoError(t, s.Close())
+			}()
+
+			floatLset := labels.FromStrings("__name__", "test_total")
+			histLset := labels.FromStrings("__name__", "test_hist")
+			fhLset := labels.FromStrings("__name__", "test_float_hist")
+
+			app := s.Appender(t.Context())
+			floatRef, err := app.Append(0, floatLset, 100, 1)
+			require.NoError(t, err)
+			histRef, err := app.AppendHistogram(0, histLset, 100, tsdbutil.GenerateTestHistogram(1), nil)
+			require.NoError(t, err)
+			fhRef, err := app.AppendHistogram(0, fhLset, 100, nil, tsdbutil.GenerateTestFloatHistogram(1))
+			require.NoError(t, err)
+			require.NoError(t, app.Commit())
+
+			// The scrape loop sets the option around staleness markers. The
+			// option is deliberately left set at Commit, as the V1-to-V2 adapter
+			// does, so that the reset in Commit is what clears it.
+			app = s.Appender(t.Context())
+			app.SetOptions(tc.opts)
+			_, floatErr := app.Append(floatRef, floatLset, tc.ts, math.Float64frombits(value.StaleNaN))
+			_, histErr := app.AppendHistogram(histRef, histLset, tc.ts, &histogram.Histogram{Sum: math.Float64frombits(value.StaleNaN)}, nil)
+			_, fhErr := app.AppendHistogram(fhRef, fhLset, tc.ts, nil, &histogram.FloatHistogram{Sum: math.Float64frombits(value.StaleNaN)})
+			require.NoError(t, app.Commit())
+
+			if tc.rejected {
+				require.ErrorIs(t, floatErr, storage.ErrOutOfOrderSample)
+				require.ErrorIs(t, histErr, storage.ErrOutOfOrderSample)
+				require.ErrorIs(t, fhErr, storage.ErrOutOfOrderSample)
+			} else {
+				require.NoError(t, floatErr)
+				require.NoError(t, histErr)
+				require.NoError(t, fhErr)
+			}
+
+			// The option must not carry over to the next appender from the pool.
+			// sync.Pool may hand back a different appender, so check the flag on
+			// the appender itself after Commit and after Rollback, and then check
+			// the behaviour on whatever appender comes next.
+			require.False(t, app.(*appender).discardOutOfOrder, "option still set after Commit")
+			app = s.Appender(t.Context())
+			app.SetOptions(&storage.AppendOptions{DiscardOutOfOrder: true})
+			require.True(t, app.(*appender).discardOutOfOrder)
+			require.NoError(t, app.Rollback())
+			require.False(t, app.(*appender).discardOutOfOrder, "option still set after Rollback")
+			app = s.Appender(t.Context())
+			_, err = app.Append(floatRef, floatLset, 10, 2)
+			require.NoError(t, err)
+			require.NoError(t, app.Commit())
+
+			collector := walDataCollector{}
+			replayer := walReplayer{w: &collector}
+			require.NoError(t, replayer.Replay(s.wal.Dir()))
+
+			wantFloats, wantHists, wantFloatHists := 3, 2, 2
+			if tc.rejected {
+				wantFloats, wantHists, wantFloatHists = 2, 1, 1
+			}
+			require.Len(t, collector.samples, wantFloats)
+			require.Len(t, collector.histograms, wantHists)
+			require.Len(t, collector.floatHistograms, wantFloatHists)
+		})
 	}
 }
 

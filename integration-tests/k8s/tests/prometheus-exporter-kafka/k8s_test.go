@@ -62,5 +62,5 @@ func TestPrometheusExporterKafka(t *testing.T) {
 		Dependencies: []harness.Dependency{ns, kafka, kafkaGen, mimir, alloy},
 	})
 
-	mimir.QueryMetrics(t, testName, kafkaMetrics)
+	mimir.AssertMetricNames(t, testName, kafkaMetrics)
 }

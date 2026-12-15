@@ -158,16 +158,6 @@ const (
 	sdJournalInvalidate = int(C.SD_JOURNAL_INVALIDATE)
 )
 
-// Well-known systemd journal field names.
-const (
-	// FieldMessage is the human-readable log line.
-	FieldMessage = "MESSAGE"
-	// FieldPriority is the syslog priority level (0-7).
-	FieldPriority = "PRIORITY"
-	// FieldSystemdUnit is the systemd unit that emitted the entry.
-	FieldSystemdUnit = "_SYSTEMD_UNIT"
-)
-
 // lib holds the dlopen handle and the resolved sd-journal symbols. Once loaded
 // these are immutable. It is purely a symbol table.
 type lib struct {
@@ -366,13 +356,6 @@ func New(opts Options) (*Journal, error) {
 
 	return j, nil
 }
-
-type Field struct {
-	Name  string
-	Value string
-}
-
-var ErrNoData = errors.New("no data")
 
 // Next returns a slice with fields from the next entry in the journal and the cursor associated with that entry.
 // The returned slice is borrowed and invalidated after the next call to Next.

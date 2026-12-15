@@ -24,7 +24,7 @@ This approach reduces operational complexity while giving you the flexibility to
 - [Install][Install] {{< param "PRODUCT_NAME" >}} on your platform
 - Learn core [concepts][Concepts] including components, expressions, and pipelines
 - Follow [tutorials][tutorials] for hands-on experience
-- Explore [alloy-scenarios][scenarios] for real-world configuration examples
+- Explore the [scenarios][scenarios] for real-world configuration examples
 - Try the [Alloy for Beginners][beginners] workshop for interactive, scenario-based learning
 - Explore the [component reference][reference] to see available components
 
@@ -51,7 +51,7 @@ This approach reduces operational complexity while giving you the flexibility to
 [Access and permissions]: ../access_permissions/
 [migrate]: ../set-up/migrate/
 [beginners]: https://github.com/grafana/Grafana-Alloy-for-Beginners
-[scenarios]: https://github.com/grafana/alloy-scenarios
+[scenarios]: ../scenarios/
 
 ## Frequently asked questions
 

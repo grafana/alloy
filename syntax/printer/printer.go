@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/grafana/alloy/syntax/ast"
@@ -168,8 +169,9 @@ func (p *printer) SetComments(comments []ast.CommentGroup) {
 func (p *printer) Write(args ...any) {
 	for _, arg := range args {
 		var (
-			data  string
-			isLit bool
+			data          string
+			isLit         bool
+			isLiteralExpr bool
 		)
 
 		switch arg := arg.(type) {
@@ -203,6 +205,7 @@ func (p *printer) Write(args ...any) {
 
 		case *ast.LiteralExpr:
 			data = arg.Value
+			isLiteralExpr = true
 			p.lastTok = arg.Kind
 
 		case token.Pos:
@@ -249,7 +252,11 @@ func (p *printer) Write(args ...any) {
 		next := p.pos
 
 		p.flush(next, p.lastTok)
-		p.writeString(next, data, isLit)
+		if isLiteralExpr {
+			p.writeLiteral(next, data)
+		} else {
+			p.writeString(next, data, isLit)
+		}
 	}
 }
 
@@ -399,6 +406,46 @@ func (p *printer) writeCommentSuffix(next token.Position, tok token.Token, lastC
 		}
 		p.writeByte(ch, newlineLimit(newlines))
 	}
+}
+
+// writeLiteral writes the text of a literal value, such as a string or
+// number, into the printer's output. Each line is wrapped in
+// tabwriter.Escape so that the tabwriter and the trimmer can't change the
+// bytes of the value (tabs, \v, \f or trailing spaces in a string), while
+// the newlines of a multi-line raw string still end the line for alignment,
+// as they did before.
+func (p *printer) writeLiteral(pos token.Position, s string) {
+	if p.out.Column == 1 {
+		p.writeIndent()
+	}
+	if pos.Valid() {
+		p.pos = pos
+	}
+
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if i > 0 {
+			p.output = append(p.output, '\n')
+		}
+		p.output = append(p.output, tabwriter.Escape)
+		p.output = append(p.output, line...)
+		p.output = append(p.output, tabwriter.Escape)
+	}
+
+	// Only '\n' ends a line here: a '\f' inside the value is escaped and so
+	// is written as-is.
+	p.pos.Offset += len(s)
+	if n := len(lines) - 1; n > 0 {
+		last := len(lines[n]) + 1
+		p.pos.Line += n
+		p.out.Line += n
+		p.pos.Column = last
+		p.out.Column = last
+	} else {
+		p.pos.Column += len(s)
+		p.out.Column += len(s)
+	}
+	p.last = p.pos
 }
 
 // writeString writes the literal string s into the printer's output.

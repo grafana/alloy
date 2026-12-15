@@ -5,7 +5,7 @@ aliases:
   - ../monitor/monitor-structured-logs/ # /docs/alloy/latest/monitor/monitor-structured-logs/
   - ../monitor/monitor-syslog-messages/ # /docs/alloy/latest/monitor/monitor-syslog-messages/
 canonical: https://grafana.com/docs/alloy/latest/scenarios/logs/
-description: Runnable scenarios that collect, parse, route, and redact logs with Grafana Alloy
+description: Collect, parse, route, and redact logs with Grafana Alloy
 menuTitle: Logs
 review_date: 2026-11-17
 title: Logs scenarios

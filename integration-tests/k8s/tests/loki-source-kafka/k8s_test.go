@@ -60,5 +60,5 @@ func TestLokiSourceKafka(t *testing.T) {
 	// Nothing outside the produced records reaches Loki.
 	expected = append(expected, deps.ExpectedLogResult{EntryCount: messagesPerTopic * len(topics)})
 
-	loki.QueryLogs(t, testName, expected...)
+	loki.AssertLogCounts(t, testName, expected...)
 }

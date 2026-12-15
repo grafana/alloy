@@ -20,24 +20,15 @@ func ValidateRate(rate float64) error {
 }
 
 // Sampler decides probabilistically whether an item should be included in the sample (ShouldSample returns true).
-// Rate is the probability of inclusion; 0 = never, 1 = always, 0.5 = ~50%.
 type Sampler struct {
-	rate     float64
 	boundary uint64
 }
 
-// NewSampler returns a Sampler for the given rate. Rate must be in [0.0, 1.0];
-// call ValidateRate first or the sampler behavior for out-of-range rate is undefined.
+// NewSampler returns a Sampler for the given rate. Rate is the probability of inclusion;
+// 0 = never, 1 = always, 0.5 = ~50%. Rate must be in [0.0, 1.0]; call ValidateRate first
+// or the sampler behavior for out-of-range rate is undefined.
 func NewSampler(rate float64) *Sampler {
 	s := &Sampler{}
-	s.Update(rate)
-	return s
-}
-
-// Update updates the sampler for a new rate (e.g. on component config change).
-// Rate must be in [0.0, 1.0]; call ValidateRate first or behavior is undefined.
-func (s *Sampler) Update(rate float64) {
-	s.rate = rate
 	switch {
 	case rate <= 0:
 		s.boundary = 0
@@ -46,9 +37,10 @@ func (s *Sampler) Update(rate float64) {
 	default:
 		s.boundary = uint64(float64(maxRandomNumber) * rate)
 	}
+	return s
 }
 
-// ShouldSample returns true with probability equal to the rate used to create or update the sampler.
+// ShouldSample returns true with probability equal to the rate used to create the sampler.
 // Rate 0 → always false; rate 1 → always true; otherwise uses the same probabilistic algorithm as Jaeger's ProbabilisticSampler.
 func (s *Sampler) ShouldSample() bool {
 	return s.boundary >= s.randomID()
