@@ -540,7 +540,7 @@ func toAlloyMetricsProcessStage(name string, pMetric promtailstages.MetricConfig
 			fMetric.Counter.MaxIdle = *maxIdle
 		}
 		fMetric.Counter.Value = defaultEmpty(cfg.Value)
-		fMetric.Counter.Action = cfg.Action
+		fMetric.Counter.Action = metric.CounterAction(cfg.Action)
 		fMetric.Counter.MatchAll = defaultFalse(cfg.MatchAll)
 		fMetric.Counter.CountEntryBytes = defaultFalse(cfg.CountBytes)
 	case promtailstages.MetricTypeGauge:

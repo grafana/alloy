@@ -1,8 +1,7 @@
 package metric
 
-// NOTE: This code is copied from Promtail (07cbef92268aecc0f20d1791a6df390c2df5c072) with changes kept to the minimum.
-
 import (
+	"encoding"
 	"fmt"
 	"time"
 
@@ -11,10 +10,34 @@ import (
 	"go.uber.org/atomic"
 )
 
+// CounterAction is the operation a counter applies for each matching entry.
+type CounterAction string
+
 const (
-	CounterInc = "inc"
-	CounterAdd = "add"
+	CounterInc CounterAction = "inc"
+	CounterAdd CounterAction = "add"
 )
+
+var (
+	_ encoding.TextMarshaler   = CounterAction("")
+	_ encoding.TextUnmarshaler = (*CounterAction)(nil)
+)
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (a *CounterAction) UnmarshalText(text []byte) error {
+	switch action := CounterAction(text); action {
+	case CounterInc, CounterAdd:
+		*a = action
+		return nil
+	default:
+		return fmt.Errorf("the 'action' counter field must be either 'inc' or 'add', got %q", text)
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (a CounterAction) MarshalText() ([]byte, error) {
+	return []byte(a), nil
+}
 
 // CounterConfig defines a counter metric whose value only goes up.
 type CounterConfig struct {
@@ -27,19 +50,16 @@ type CounterConfig struct {
 	Value       string        `alloy:"value,attr,optional"`
 
 	// Counter-specific fields
-	Action          string `alloy:"action,attr"`
-	MatchAll        bool   `alloy:"match_all,attr,optional"`
-	CountEntryBytes bool   `alloy:"count_entry_bytes,attr,optional"`
-}
-
-// DefaultCounterConfig sets the default for a Counter.
-var DefaultCounterConfig = CounterConfig{
-	MaxIdle: 5 * time.Minute,
+	Action          CounterAction `alloy:"action,attr"`
+	MatchAll        bool          `alloy:"match_all,attr,optional"`
+	CountEntryBytes bool          `alloy:"count_entry_bytes,attr,optional"`
 }
 
 // SetToDefault implements syntax.Defaulter.
 func (c *CounterConfig) SetToDefault() {
-	*c = DefaultCounterConfig
+	*c = CounterConfig{
+		MaxIdle: 5 * time.Minute,
+	}
 }
 
 // Validate implements syntax.Validator.
@@ -48,16 +68,14 @@ func (c *CounterConfig) Validate() error {
 		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
 	}
 
-	if c.Action != CounterInc && c.Action != CounterAdd {
-		return fmt.Errorf("the 'action' counter field must be either 'inc' or 'add'")
-	}
-
 	if c.MatchAll && c.Value != "" {
 		return fmt.Errorf("a 'counter' metric supports either 'match_all' or a 'value', but not both")
 	}
-	if c.CountEntryBytes && (!c.MatchAll || c.Action != "add") {
+
+	if c.CountEntryBytes && (!c.MatchAll || c.Action != CounterAdd) {
 		return fmt.Errorf("the 'count_entry_bytes' counter field must be specified along with match_all set to true or action set to 'add'")
 	}
+
 	return nil
 }
 
