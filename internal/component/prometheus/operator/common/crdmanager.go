@@ -269,40 +269,58 @@ func (c *crdManager) ClusteringUpdated() {
 
 // TODO: merge this code with the code in prometheus.scrape. This is a copy of that code, mostly because
 // we operate on slightly different data structures.
+//
+// filterTargets returns, for every job, the groups holding only the targets
+// this instance owns. Every job of the input is kept, even with no groups
+// left, because the scrape manager keeps scraping a job that is missing from
+// the map. The output shares labels with the input and must not be modified.
 func filterTargets(m map[string][]*targetgroup.Group, c cluster.Cluster) map[string][]*targetgroup.Group {
 	if !c.Ready() { // if cluster not ready, we don't take any traffic locally
 		return make(map[string][]*targetgroup.Group)
 	}
-	// the key in the map is the job name.
-	// the targetGroups have zero or more targets inside them.
-	// we should keep the same structure even when there are no targets in a group for this node to scrape,
-	// since an empty target group tells the scrape manager to stop scraping targets that match.
+	// Jobs whose monitors share a discovery config get the same group
+	// pointers, so each group is filtered once and its result shared by the
+	// jobs. Ownership depends only on the target's labels, so it is the same
+	// for every job. Groups with no owned targets are dropped: the scrape
+	// manager rebuilds a job's targets from all of its groups on each update.
+	filtered := make(map[*targetgroup.Group]*targetgroup.Group)
 	m2 := make(map[string][]*targetgroup.Group, len(m))
 	for k, groups := range m {
-		m2[k] = make([]*targetgroup.Group, len(groups))
-		for i, group := range groups {
-			g2 := &targetgroup.Group{
-				Labels:  group.Labels.Clone(),
-				Source:  group.Source,
-				Targets: make([]model.LabelSet, 0, len(group.Targets)),
+		owned := make([]*targetgroup.Group, 0, len(groups))
+		for _, group := range groups {
+			g2, seen := filtered[group]
+			if !seen {
+				g2 = filterGroup(group, c)
+				filtered[group] = g2
 			}
-			// Check the hash based on each target's labels
-			// We should not need to include the group's common labels, as long
-			// as each node does this consistently.
-			for _, t := range group.Targets {
-				peers, err := c.Lookup(shard.StringKey(nonMetaLabelString(t)), 1, shard.OpReadWrite)
-				if len(peers) == 0 || err != nil {
-					// If the cluster found no peers or returned an error, we fall
-					// back to owning the target ourselves.
-					g2.Targets = append(g2.Targets, t)
-				} else if peers[0].Self {
-					g2.Targets = append(g2.Targets, t)
-				}
+			if g2 != nil {
+				owned = append(owned, g2)
 			}
-			m2[k][i] = g2
 		}
+		m2[k] = owned
 	}
 	return m2
+}
+
+// filterGroup returns a group with the targets of g this instance owns, or
+// nil if it owns none.
+func filterGroup(g *targetgroup.Group, c cluster.Cluster) *targetgroup.Group {
+	var targets []model.LabelSet
+	// Check the hash based on each target's labels
+	// We should not need to include the group's common labels, as long
+	// as each node does this consistently.
+	for _, t := range g.Targets {
+		peers, err := c.Lookup(shard.StringKey(nonMetaLabelString(t)), 1, shard.OpReadWrite)
+		if len(peers) == 0 || err != nil || peers[0].Self {
+			// If the cluster found no peers or returned an error, we fall
+			// back to owning the target ourselves.
+			targets = append(targets, t)
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	return &targetgroup.Group{Labels: g.Labels, Source: g.Source, Targets: targets}
 }
 
 // nonMetaLabelString returns a string representation of the given label set, excluding meta labels.
