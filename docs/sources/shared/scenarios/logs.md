@@ -22,7 +22,7 @@ in grafana/alloy copies the change into the Alloy documentation.
 | [Log secret filtering][] | Redact sensitive credentials and secrets from logs with pattern rules before storage. |
 | [Log-to-metrics][] | Extract a request counter and latency histogram from application logs while forwarding the raw logs to Loki. |
 | [Logs from file][] | Tail log files with Alloy. |
-| [Logs over TCP][] | Receive and process TCP logs in JSON format. |
+| [Logs over TCP][] | Receive and process JSON logs over HTTP (using `loki.source.api`). |
 | [Popular logging frameworks][] | Parse logs from popular logging frameworks across 7 programming languages. |
 | [Promtail to Alloy migration][] | Run Promtail and its `alloy convert` equivalent side by side against one log file and verify identical results in Loki. |
 | [Structured log parsing][] | Parse structured logs into labels and structured metadata. |
