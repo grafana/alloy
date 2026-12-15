@@ -121,12 +121,8 @@ func (b *StreamBatcherV2) Flush(ctx context.Context) error {
 
 	defer func() {
 		b.batch.Reset()
-		// We need to clear and reset both entries and attempt, otherwise they keep the last flush's
-		// lines and metadata alive while idle.
-		clear(b.entries)
-		b.entries = b.entries[:0]
-		clear(b.attempt)
-		b.attempt = b.attempt[:0]
+		b.entries = clearSlice(b.entries)
+		b.attempt = clearSlice(b.attempt)
 	}()
 
 	return consumeWithRetry(ctx, b.logger, b.consumer, func() Batch {
@@ -231,13 +227,9 @@ func (b *BatcherV2) Flush(ctx context.Context) (int, error) {
 
 	defer func() {
 		b.batch.Reset()
-		// Clear so the last flush's labels, lines and metadata are not kept alive while idle.
-		clear(b.labels)
-		b.labels = b.labels[:0]
-		clear(b.entries)
-		b.entries = b.entries[:0]
-		clear(b.attempt)
-		b.attempt = b.attempt[:0]
+		b.labels = clearSlice(b.labels)
+		b.entries = clearSlice(b.entries)
+		b.attempt = clearSlice(b.attempt)
 	}()
 
 	err := consumeWithRetry(ctx, b.logger, b.consumer, func() Batch {
@@ -301,4 +293,10 @@ func cloneEntriesInto(dst, src []push.Entry) []push.Entry {
 		dst = append(dst, entry)
 	}
 	return dst
+}
+
+// clearSlice zeroes s and returns it truncated.
+func clearSlice[T any](s []T) []T {
+	clear(s)
+	return s[:0]
 }
