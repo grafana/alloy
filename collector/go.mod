@@ -812,7 +812,7 @@ require (
 	github.com/prometheus-community/postgres_exporter v0.19.0 // indirect
 	github.com/prometheus-community/prom-label-proxy v0.16.3-0.20261116110325-f02a5e1a1e4e // indirect
 	github.com/prometheus-community/stackdriver_exporter v0.18.0 // indirect
-	github.com/prometheus-community/windows_exporter v0.31.3 // indirect
+	github.com/prometheus-community/windows_exporter v0.32.1 // indirect
 	github.com/prometheus-community/yet-another-cloudwatch-exporter v0.64.0 // indirect
 	github.com/prometheus-operator/prometheus-operator v0.93.0 // indirect
 	github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring v0.93.0 // indirect
@@ -926,7 +926,7 @@ require (
 	github.com/xdg-go/stringprep v1.0.4 // indirect
 	github.com/xdg/scram v1.0.5 // indirect
 	github.com/xdg/stringprep v1.0.3 // indirect
-	github.com/xhit/go-str2duration/v2 v2.1.0 // indirect
+	github.com/xhit/go-str2duration/v2 v2.2.0 // indirect
 	github.com/xo/dburl v0.24.2 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect

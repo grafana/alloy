@@ -1,0 +1,65 @@
+# An empty exclude replaces the default exclude, and include limits the read to
+# one task. Every Windows host has this task. The include also lets the
+# collector skip the other folders, so the scrape stays fast.
+timeout: 3m
+# The count of other tasks must stay zero after the selected task shows up,
+# because the samples of one scrape arrive one by one.
+stable_for: 15s
+config: |
+  prometheus.exporter.windows "default" {
+    enabled_collectors = ["scheduled_task"]
+
+    scheduled_task {
+      include = "/Microsoft/Windows/Defrag/ScheduledDefrag"
+      exclude = ""
+    }
+  }
+
+  prometheus.scrape "default" {
+    targets    = prometheus.exporter.windows.default.targets
+    forward_to = [prometheus.remote_write.default.receiver]
+
+    scrape_interval = "30s"
+    scrape_timeout  = "25s"
+  }
+
+  prometheus.remote_write "default" {
+    endpoint {
+      url = pipelinetest.prometheus.url
+
+      // The test writes too few series to fill a batch, so without a short
+      // deadline every send waits out the 5s default.
+      queue_config {
+        batch_send_deadline = "500ms"
+      }
+    }
+  }
+
+assert:
+  prometheus:
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: windows_exporter_collector_success
+            collector: "scheduled_task"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: windows_scheduled_task_state
+            task: "/Microsoft/Windows/Defrag/ScheduledDefrag"
+    # Every Windows host has many tasks in folders below /Microsoft/Windows/
+    # that do not start with "De". Zero means include limits the read.
+    - type: count
+      count: 0
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: windows_scheduled_task_state
+          regex:
+            task: '/Microsoft/Windows/(?:[^D]|D[^e]).*'
