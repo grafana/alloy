@@ -1,150 +1,65 @@
 package scrape
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
-	"github.com/prometheus/prometheus/model/exemplar"
+	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/metadata"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/alloy/internal/component/prometheus"
 	"github.com/grafana/alloy/internal/component/prometheus/appenders"
+	"github.com/grafana/alloy/internal/component/prometheus/livedebuggingtest"
 	"github.com/grafana/alloy/internal/service/livedebugging"
 )
 
-func TestInterceptorDataHooksDebuggingRespectsActivity(t *testing.T) {
-	componentID := livedebugging.ComponentID("prometheus.scrape.test")
-	metricLabels := labels.FromStrings("__name__", "test_metric")
-	metricExemplar := exemplar.Exemplar{
-		Labels: labels.FromStrings("trace_id", "abc"),
-		Value:  12.5,
-		Ts:     123,
-	}
-
-	for _, hook := range []struct {
-		name     string
-		append   func(storage.Appender) (storage.SeriesRef, error)
-		wantData string
-	}{
-		{
-			name: "append",
-			append: func(appender storage.Appender) (storage.SeriesRef, error) {
-				return appender.Append(0, metricLabels, 123, 12.5)
-			},
-			wantData: `sample: ts=123, labels={__name__="test_metric"}, value=12.500000`,
-		},
-		{
-			name: "histogram",
-			append: func(appender storage.Appender) (storage.SeriesRef, error) {
-				return appender.AppendHistogram(0, metricLabels, 123, nil, nil)
-			},
-			wantData: `histogram_with_no_value: ts=123, labels={__name__="test_metric"}`,
-		},
-		{
-			name: "exemplar",
-			append: func(appender storage.Appender) (storage.SeriesRef, error) {
-				return appender.AppendExemplar(0, metricLabels, metricExemplar)
-			},
-			wantData: `exemplar: ts=123, labels={__name__="test_metric"}, exemplar_labels={trace_id="abc"}, value=12.500000`,
-		},
-	} {
-		t.Run(hook.name, func(t *testing.T) {
-			for _, active := range []bool{false, true} {
-				t.Run(map[bool]string{false: "inactive", true: "active"}[active], func(t *testing.T) {
-					publisher := &debugDataPublisherSpy{active: active}
-					interceptor := NewInterceptor(componentID, publisher, appenders.Noop{})
-					appender := interceptor.Appender(t.Context())
-
-					_, err := hook.append(appender)
-					require.NoError(t, err)
-					require.Equal(t, 1, publisher.isActiveCalls)
-					require.Equal(t, componentID, publisher.isActiveComponentID)
-
-					if active {
-						require.Equal(t, 1, publisher.publishCalls)
-						require.Equal(t, componentID, publisher.publishedData.ComponentID)
-						require.Equal(t, livedebugging.PrometheusMetric, publisher.publishedData.Type)
-						require.Equal(t, uint64(1), publisher.publishedData.Count)
-						require.Equal(t, hook.wantData, publisher.publishedData.DataFunc())
-						return
-					}
-
-					require.Zero(t, publisher.publishCalls)
-					var allocErr error
-					allocs := testing.AllocsPerRun(100, func() {
-						_, allocErr = hook.append(appender)
-					})
-					require.NoError(t, allocErr)
-					require.Zero(t, allocs)
-				})
-			}
-		})
-	}
+func TestInterceptorDebuggingRespectsActivity(t *testing.T) {
+	const componentID = "prometheus.scrape.test"
+	livedebuggingtest.RunInterceptorTests(t, componentID, func(publisher livedebugging.DebugDataPublisher) *prometheus.Interceptor {
+		return NewInterceptor(componentID, publisher, true, appenders.Noop{})
+	})
 }
 
-func TestInterceptorMetadataDebuggingRespectsActivity(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		active           bool
-		wantPublishCalls int
-	}{
-		{name: "inactive", active: false, wantPublishCalls: 0},
-		{name: "active", active: true, wantPublishCalls: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			componentID := livedebugging.ComponentID("prometheus.scrape.test")
-			publisher := &debugDataPublisherSpy{active: tc.active}
-			interceptor := NewInterceptor(
-				componentID,
-				publisher,
-				appenders.Noop{},
-			)
-			appender := interceptor.Appender(t.Context())
-			metricLabels := labels.FromStrings("__name__", "test_metric")
-			metricMetadata := metadata.Metadata{Type: "gauge", Unit: "items", Help: "test metric"}
+// TestInterceptorHonorMetadata checks that the interceptor only forwards the
+// metadata of a V2 append if honor_metadata is enabled. The V2 scrape loop
+// attaches metadata to its report samples, such as `up`, even when it is
+// disabled. There is no V1 case: the V1 scrape loop only appended metadata
+// when honor_metadata was enabled, so the V1 hooks have nothing to drop.
+func TestInterceptorHonorMetadata(t *testing.T) {
+	meta := metadata.Metadata{Type: model.MetricTypeGauge, Help: "help"}
+	for _, honorMetadata := range []bool{false, true} {
+		t.Run(fmt.Sprintf("honor_metadata=%t", honorMetadata), func(t *testing.T) {
+			next := &metadataRecorder{}
+			interceptor := NewInterceptor("prometheus.scrape.test", livedebugging.NewLiveDebugging(), honorMetadata, metadataAppendable{next})
 
-			_, err := appender.UpdateMetadata(0, metricLabels, metricMetadata)
+			_, err := interceptor.AppenderV2(t.Context()).Append(0, labels.FromStrings("__name__", "up"), 0, 10, 1, nil, nil, storage.AppendV2Options{Metadata: meta})
 			require.NoError(t, err)
-			require.Equal(t, 1, publisher.isActiveCalls)
-			require.Equal(t, componentID, publisher.isActiveComponentID)
-			require.Equal(t, tc.wantPublishCalls, publisher.publishCalls)
 
-			if tc.active {
-				require.Equal(t, componentID, publisher.publishedData.ComponentID)
-				require.Equal(t, livedebugging.PrometheusMetric, publisher.publishedData.Type)
-				require.Equal(t, uint64(1), publisher.publishedData.Count)
-				wantData := `metadata: labels={__name__="test_metric"}, type="gauge", unit="items", help="test metric"`
-				require.Equal(t, wantData, publisher.publishedData.DataFunc())
-				return
+			if honorMetadata {
+				require.Equal(t, meta, next.got)
+			} else {
+				require.True(t, next.got.IsEmpty(), "the metadata was forwarded")
 			}
-
-			var allocErr error
-			allocs := testing.AllocsPerRun(100, func() {
-				_, allocErr = appender.UpdateMetadata(0, metricLabels, metricMetadata)
-			})
-			require.NoError(t, allocErr)
-			require.Zero(t, allocs)
 		})
 	}
 }
 
-type debugDataPublisherSpy struct {
-	active        bool
-	isActiveCalls int
-	publishCalls  int
-
-	isActiveComponentID livedebugging.ComponentID
-	publishedData       livedebugging.Data
+// metadataRecorder records the metadata of the last append it gets.
+type metadataRecorder struct {
+	appenders.NoopV2
+	got metadata.Metadata
 }
 
-func (p *debugDataPublisherSpy) IsActive(componentID livedebugging.ComponentID) bool {
-	p.isActiveCalls++
-	p.isActiveComponentID = componentID
-	return p.active
+func (r *metadataRecorder) Append(_ storage.SeriesRef, _ labels.Labels, _, _ int64, _ float64, _ *histogram.Histogram, _ *histogram.FloatHistogram, opts storage.AppendV2Options) (storage.SeriesRef, error) {
+	r.got = opts.Metadata
+	return 0, nil
 }
 
-func (p *debugDataPublisherSpy) PublishIfActive(data livedebugging.Data) {
-	p.publishCalls++
-	p.publishedData = data
-}
+type metadataAppendable struct{ app storage.AppenderV2 }
+
+func (a metadataAppendable) AppenderV2(context.Context) storage.AppenderV2 { return a.app }
