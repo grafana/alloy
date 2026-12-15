@@ -68,7 +68,7 @@ type Counters struct {
 }
 
 // NewCounters creates a new counter vec.
-func NewCounters(name string, config *CounterConfig) (*Counters, error) {
+func NewCounters(name string, config *CounterConfig) *Counters {
 	return &Counters{
 		metricVec: newMetricVec(func(labels map[string]string) prometheus.Metric {
 			return &expiringCounter{
@@ -80,7 +80,7 @@ func NewCounters(name string, config *CounterConfig) (*Counters, error) {
 			}
 		}, int64(config.MaxIdle.Seconds())),
 		Cfg: config,
-	}, nil
+	}
 }
 
 // With returns the counter associated with a stream labelset.

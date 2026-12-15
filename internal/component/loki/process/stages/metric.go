@@ -34,9 +34,9 @@ type MetricsConfig struct {
 }
 
 type cfgCollector struct {
+	source    string
 	cfg       MetricConfig
 	collector prometheus.Collector
-	source    string
 }
 
 var (
@@ -45,58 +45,51 @@ var (
 )
 
 // newMetricStage creates a new set of metrics to process for each log entry
-func newMetricStage(config MetricsConfig, opts stageOpts) (*metricStage, error) {
+func newMetricStage(config MetricsConfig, opts stageOpts) *metricStage {
 	registry := opts.registerer
-	metrics := map[string]cfgCollector{}
+	metrics := make(map[string]cfgCollector, len(config.Metrics))
 	for _, cfg := range config.Metrics {
 		var (
-			err       error
+			name      string
+			source    string
 			collector prometheus.Collector
 		)
 
 		switch {
 		case cfg.Counter != nil:
-			collector, err = metric.NewCounters(
+			name = cfg.Counter.Name
+			source = cfg.Counter.Source
+			collector = metric.NewCounters(
 				cmp.Or(cfg.Counter.Prefix, defaultMetricsPrefix)+cfg.Counter.Name,
 				cfg.Counter,
 			)
-			if err != nil {
-				return nil, err
-			}
-			// It is safe to .MustRegister here because the metric created above is unchecked.
-			registry.MustRegister(collector)
-			metrics[cfg.Counter.Name] = cfgCollector{cfg: cfg, collector: collector, source: sourceOrName(cfg.Counter.Source, cfg.Counter.Name)}
+
 		case cfg.Gauge != nil:
-			collector, err = metric.NewGauges(
+			name = cfg.Gauge.Name
+			source = cfg.Gauge.Source
+			collector = metric.NewGauges(
 				cmp.Or(cfg.Gauge.Prefix, defaultMetricsPrefix)+cfg.Gauge.Name,
 				cfg.Gauge,
 			)
-			if err != nil {
-				return nil, err
-			}
-			// It is safe to .MustRegister here because the metric created above is unchecked.
-			registry.MustRegister(collector)
-			metrics[cfg.Gauge.Name] = cfgCollector{cfg: cfg, collector: collector, source: sourceOrName(cfg.Gauge.Source, cfg.Gauge.Name)}
 		case cfg.Histogram != nil:
-			collector, err = metric.NewHistograms(
+			name = cfg.Histogram.Name
+			source = cfg.Histogram.Source
+			collector = metric.NewHistograms(
 				cmp.Or(cfg.Histogram.Prefix, defaultMetricsPrefix)+cfg.Histogram.Name,
 				cfg.Histogram,
 			)
-			if err != nil {
-				return nil, err
-			}
-			// It is safe to .MustRegister here because the metric created above is unchecked.
-			registry.MustRegister(collector)
-			metrics[cfg.Histogram.Name] = cfgCollector{cfg: cfg, collector: collector, source: sourceOrName(cfg.Histogram.Source, cfg.Histogram.Name)}
-		default:
-			return nil, fmt.Errorf("undefined stage type in '%v', exiting", cfg)
 		}
+
+		// It is safe to .MustRegister here because the metric created above is unchecked.
+		registry.MustRegister(collector)
+		metrics[name] = cfgCollector{source: cmp.Or(source, name), cfg: cfg, collector: collector}
 	}
+
 	return &metricStage{
 		next:    opts.next,
 		logger:  opts.slogger.With("stage", "metrics"),
 		metrics: metrics,
-	}, nil
+	}
 }
 
 // metricStage creates and updates prometheus metrics based on extracted pipeline data
@@ -312,11 +305,4 @@ func getFloatFromString(str string) (float64, error) {
 		return dur.Seconds(), nil
 	}
 	return dur, nil
-}
-
-func sourceOrName(source, name string) string {
-	if source == "" {
-		return name
-	}
-	return source
 }

@@ -18,8 +18,7 @@ func TestGaugeExpiration(t *testing.T) {
 		MaxIdle:     1 * time.Second,
 	}
 
-	gag, err := NewGauges("test1", cfg)
-	assert.Nil(t, err)
+	gag := NewGauges("test1", cfg)
 
 	// Create a label and increment the gauge
 	lbl1 := model.LabelSet{}

@@ -17,8 +17,7 @@ func TestHistogramExpiration(t *testing.T) {
 		MaxIdle:     1 * time.Second,
 	}
 
-	hist, err := NewHistograms("test1", cfg)
-	assert.Nil(t, err)
+	hist := NewHistograms("test1", cfg)
 
 	// Create a label and increment the histogram
 	lbl1 := model.LabelSet{}

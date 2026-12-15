@@ -51,7 +51,7 @@ type Histograms struct {
 }
 
 // NewHistograms creates a new histogram vec.
-func NewHistograms(name string, config *HistogramConfig) (*Histograms, error) {
+func NewHistograms(name string, config *HistogramConfig) *Histograms {
 	return &Histograms{
 		metricVec: newMetricVec(func(labels map[string]string) prometheus.Metric {
 			return &expiringHistogram{
@@ -64,7 +64,7 @@ func NewHistograms(name string, config *HistogramConfig) (*Histograms, error) {
 			}
 		}, int64(config.MaxIdle.Seconds())),
 		Cfg: config,
-	}, nil
+	}
 }
 
 // With returns the histogram associated with a stream labelset.

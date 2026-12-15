@@ -66,7 +66,7 @@ type Gauges struct {
 }
 
 // NewGauges creates a new gauge vec.
-func NewGauges(name string, config *GaugeConfig) (*Gauges, error) {
+func NewGauges(name string, config *GaugeConfig) *Gauges {
 	return &Gauges{
 		metricVec: newMetricVec(func(labels map[string]string) prometheus.Metric {
 			return &expiringGauge{
@@ -78,7 +78,7 @@ func NewGauges(name string, config *GaugeConfig) (*Gauges, error) {
 			}
 		}, int64(config.MaxIdle.Seconds())),
 		Cfg: config,
-	}, nil
+	}
 }
 
 // With returns the gauge associated with a stream labelset.

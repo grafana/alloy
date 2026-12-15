@@ -115,8 +115,7 @@ func TestCounterExpiration(t *testing.T) {
 			MaxIdle:     1 * time.Second,
 		}
 
-		cnt, err := NewCounters("test1", cfg)
-		assert.Nil(t, err)
+		cnt := NewCounters("test1", cfg)
 
 		// Create a label and increment the counter
 		lbl1 := model.LabelSet{}
