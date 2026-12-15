@@ -1167,4 +1167,6 @@ replace github.com/hashicorp/go-metrics => github.com/hashicorp/go-metrics v0.6.
 
 replace github.com/hashicorp/vault/api/auth/aws => github.com/DataDog/vault/api/auth/aws v0.0.0-20250716193101-44fb30472101
 
+replace github.com/prometheus/prometheus => github.com/prometheus/prometheus v0.316.1-0.20261215145333-88e6b8bb7357
+
 exclude github.com/knadh/koanf v1.5.0

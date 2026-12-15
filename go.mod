@@ -1199,3 +1199,6 @@ replace github.com/hashicorp/go-metrics => github.com/hashicorp/go-metrics v0.6.
 
 // Fork hashicorp/vault to replace obsolete aws-sdk-go with aws-sdk-go-v2 (see: https://github.com/grafana/alloy/issues/2936). Fork branch: https://github.com/DataDog/vault/tree/master. Remove when https://github.com/hashicorp/vault/issues/29884 is resolved. (auto-synced from collector/builder-config.yaml)
 replace github.com/hashicorp/vault/api/auth/aws => github.com/DataDog/vault/api/auth/aws v0.0.0-20250716193101-44fb30472101
+
+// POC - tracks the krajo/rw2-omit-unchanged-help branch of prometheus/prometheus (metadata_config.omit_unchanged_help). Remove once merged upstream. (auto-synced from collector/builder-config.yaml)
+replace github.com/prometheus/prometheus => github.com/prometheus/prometheus v0.316.1-0.20261215145333-88e6b8bb7357
