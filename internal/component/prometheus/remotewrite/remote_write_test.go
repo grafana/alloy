@@ -394,7 +394,6 @@ func TestMetadataResend_V2(t *testing.T) {
 					}, 10*time.Second, 100*time.Millisecond)
 				})
 			}
-
 		})
 	}
 }
