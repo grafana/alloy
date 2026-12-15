@@ -152,6 +152,8 @@ func TestWithRelabelRules(t *testing.T) {
 	msg := `<165>1 2023-01-05T09:13:17.001Z host1 app - id1 [exampleSDID@32473 iut="3" eventSource="Application" eventID="1011"][examplePriority@32473 class="high"] An application event log entry...`
 	con, err := net.Dial(syslogtarget.ProtocolTCP, tcpListenerAddr)
 	require.NoError(t, err)
+	_, sourcePort, err := net.SplitHostPort(con.LocalAddr().String())
+	require.NoError(t, err)
 	err = writeMessageToStream(con, msg, fmtNewline)
 	require.NoError(t, err)
 	err = con.Close()
@@ -161,6 +163,8 @@ func TestWithRelabelRules(t *testing.T) {
 	wantLabelSet := model.LabelSet{
 		"protocol":                     model.LabelValue(syslogtarget.ProtocolTCP),
 		"syslog_connection_ip_address": "127.0.0.1",
+		"syslog_connection_port":       model.LabelValue(sourcePort),
+		"syslog_connection_protocol":   "tcp",
 		"syslog_message_app_name":      "app",
 		"syslog_message_facility":      "local4",
 		"syslog_message_hostname":      "host1",
