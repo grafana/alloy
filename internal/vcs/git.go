@@ -130,6 +130,7 @@ func (repo *GitRepo) Update(ctx context.Context) error {
 	fetchErr := repo.repo.FetchContext(ctx, &git.FetchOptions{
 		RemoteName: "origin",
 		Force:      true,
+		Prune:      true,
 		Auth:       repo.auth,
 	})
 	if fetchErr != nil && !errors.Is(fetchErr, git.NoErrAlreadyUpToDate) {

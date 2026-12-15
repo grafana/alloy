@@ -105,6 +105,29 @@ func Test_RepositoryChanged(t *testing.T) {
 	secondRepo.validate(tracker, secondMsg)
 }
 
+// Branches of the previous repository must not remain after the repository
+// changes, or a revision could resolve to a branch the new repository lacks.
+func Test_RepositoryChangedPrunesStaleBranches(t *testing.T) {
+	branchName := "main"
+
+	firstRepo, firstRepoDirectory := initRepository(t, branchName)
+	firstRepo.createBranch("stale")
+	_, secondRepoDirectory := initRepository(t, branchName)
+
+	storagePath := t.TempDir()
+	_, err := vcs.NewGitRepo(t.Context(), storagePath, vcs.GitRepoOptions{
+		Repository: firstRepoDirectory,
+		Revision:   "stale",
+	})
+	require.NoError(t, err)
+
+	_, err = vcs.NewGitRepo(t.Context(), storagePath, vcs.GitRepoOptions{
+		Repository: secondRepoDirectory,
+		Revision:   "stale",
+	})
+	require.ErrorAs(t, err, &vcs.InvalidRevisionError{})
+}
+
 type testRepository struct {
 	t           *testing.T
 	repo        *git.Repository
