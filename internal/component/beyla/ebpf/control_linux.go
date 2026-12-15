@@ -28,7 +28,7 @@ const (
 	configControlChildFD = subprocess.FirstExtraFD
 
 	// configRefreshTimeout bounds the wait for Beyla, which answers once its process matcher
-	// has applied the new discovery criteria, or rejected them.
+	// has applied the new discovery criteria and trace samplers, or rejected them.
 	configRefreshTimeout = 30 * time.Second
 )
 

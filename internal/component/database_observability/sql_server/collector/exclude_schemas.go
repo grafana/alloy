@@ -7,8 +7,10 @@ var excludedSchemas = AlwaysExcludedSchemas()
 var exclusionClause = database_observability.BuildExclusionClause(excludedSchemas)
 
 // AlwaysExcludedSchemas returns schemas that collectors must never query.
+// Names are spelled exactly as SQL Server defines them in every database, so
+// the exclusion matches under any collation, including binary ones.
 func AlwaysExcludedSchemas() []string {
-	return []string{"sys", "information_schema"}
+	return []string{"sys", "INFORMATION_SCHEMA"}
 }
 
 func buildExcludedSchemasClause(schemas []string) string {

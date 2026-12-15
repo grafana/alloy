@@ -1,0 +1,19 @@
+a = "tab	here"
+b = `raw	tab`
+
+block {
+	short            = `x	y`
+	much_longer_name = 1
+}
+
+c = `line one   
+line two	
+three`
+
+d  = "verticaltab"
+e  = `formfeed` // comment
+ff = 1
+
+multi             = `x
+yyyyyyyyyyyyyyyy` // comment
+m = 1 // comment

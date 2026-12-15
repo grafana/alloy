@@ -74,6 +74,7 @@ func (a Arguments) Convert(rt Runtime) map[string]any {
 	set(cfg, "name_resolver", a.NameResolver.Convert())
 	set(cfg, "peer_metadata", a.PeerMetadata.Convert())
 	set(cfg, "nodejs", a.Nodejs.Convert())
+	set(cfg, "rust", a.Rust.Convert())
 	set(cfg, "routes", a.Routes.Convert())
 	set(cfg, "stats", a.Stats.Convert())
 
@@ -150,6 +151,12 @@ func (m Metrics) Convert(rt Runtime) map[string]any {
 		"port": rt.Port,
 	}
 
+	if m.DisableBuildInfo {
+		prometheus["disable_build_info"] = true
+	}
+	if m.ServiceCacheSize != 0 {
+		prometheus["service_cache_size"] = m.ServiceCacheSize
+	}
 	if v := m.Features; len(v) > 0 {
 		prometheus["features"] = v
 	}
@@ -229,6 +236,7 @@ func (m Metrics) Convert(rt Runtime) map[string]any {
 func (im InternalMetrics) Convert(rt Runtime) map[string]any {
 	m := make(map[string]any)
 
+	set(m, "avoided_services", im.AvoidedServices.Convert())
 	if v := im.BpfMetricScrapeInterval; v != 0 {
 		m["bpf_metric_scrape_interval"] = v.String()
 	}
@@ -257,10 +265,19 @@ func (im InternalMetrics) Convert(rt Runtime) map[string]any {
 func (a Attributes) Convert() map[string]any {
 	attributes := make(map[string]any)
 
+	if len(a.ExtraGroupAttributes) > 0 {
+		attributes["extra_group_attributes"] = a.ExtraGroupAttributes
+	}
+	set(attributes, "sensitive_query_params", a.SensitiveQueryParams.Convert())
+
 	// Kubernetes attributes
 	if a.Kubernetes.Enable != "" {
 		kubernetes := map[string]any{
 			"enable": a.Kubernetes.Enable,
+		}
+		set(kubernetes, "meta_source_labels", a.Kubernetes.MetaSourceLabels.Convert())
+		if v := a.Kubernetes.ReconnectInitialInterval; v != 0 {
+			kubernetes["reconnect_initial_interval"] = v.String()
 		}
 		if a.Kubernetes.ClusterName != "" {
 			kubernetes["cluster_name"] = a.Kubernetes.ClusterName
@@ -352,7 +369,7 @@ func (a Attributes) Convert() map[string]any {
 
 // Convert builds the filter configuration.
 func (f Filters) Convert() map[string]any {
-	if len(f.Application) == 0 && len(f.Network) == 0 {
+	if len(f.Application) == 0 && len(f.Network) == 0 && len(f.Stats) == 0 {
 		return nil
 	}
 
@@ -365,6 +382,8 @@ func (f Filters) Convert() map[string]any {
 	if len(f.Network) > 0 {
 		set(filters, "network", f.Network.Convert())
 	}
+
+	set(filters, "stats", f.Stats.Convert())
 
 	return filters
 }

@@ -21,8 +21,7 @@ import (
 // Convert() methods): the output must stay byte-identical. Regenerate with
 // UPDATE_GOLDEN=1 only when an intended translation change is made.
 func TestEmittedYAMLGolden(t *testing.T) {
-	var args Arguments
-	fillValue(reflect.ValueOf(&args).Elem(), 0)
+	args := populatedArguments()
 	args.Output = &otelcol.ConsumerArguments{
 		Metrics: []otelcol.Consumer{nil},
 		Logs:    []otelcol.Consumer{nil},
@@ -46,6 +45,20 @@ func TestEmittedYAMLGolden(t *testing.T) {
 
 var configPkg = reflect.TypeOf(Arguments{}).PkgPath()
 var durationType = reflect.TypeOf(time.Duration(0))
+
+// populatedArguments exercises every supported translation while keeping service
+// identity predicates in the discovery rules where Beyla supports them.
+func populatedArguments() Arguments {
+	var args Arguments
+	fillValue(reflect.ValueOf(&args).Elem(), 0)
+	args.Discovery.Survey[0].Service.ServiceName = nil
+	args.Discovery.Survey[0].Service.ServiceNamespace = nil
+	for _, services := range []Services{args.Injector.Instrument, args.Injector.ExcludeInstrument} {
+		services[0].ServiceName = nil
+		services[0].ServiceNamespace = nil
+	}
+	return args
+}
 
 // fillValue sets every field to a non-zero value so Build exercises every
 // translation path. Fields whose type lives outside this package (e.g. Output's

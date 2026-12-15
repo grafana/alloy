@@ -75,12 +75,12 @@ func (a *AlloyOtel) Install(ctx *harness.TestContext) error {
 		return fmt.Errorf("%s must be set (the test runner sets this)", harness.AlloyImageEnv)
 	}
 
+	a.installed = true
 	if err := util.Step("create alloy-otel configmap", func() error {
 		return a.createConfigMap()
 	}); err != nil {
 		return err
 	}
-	a.installed = true
 
 	command := alloyOtelCommand
 	if a.opts.OtelcolEntrypoint {

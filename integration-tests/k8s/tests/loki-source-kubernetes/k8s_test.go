@@ -48,7 +48,7 @@ func TestLokiSourceKubernetes(t *testing.T) {
 		Dependencies: []harness.Dependency{namespace, targetA, targetB, targetC, genA, genB, genC, loki, alloy},
 	})
 
-	loki.QueryLogs(t, "loki-source-kubernetes",
+	loki.AssertLogCounts(t, "loki-source-kubernetes",
 		deps.ExpectedLogResult{
 			EntryCount:         10,
 			Labels:             map[string]string{"namespace": targetA.Name()},

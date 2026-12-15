@@ -171,6 +171,12 @@ func (r *reader) position() int64 {
 	return r.pos
 }
 
+// consumed returns the number of bytes read from the file, including a pending
+// partial line. It matches the file offset once next has returned io.EOF.
+func (r *reader) consumed() int64 {
+	return r.pos + int64(len(r.pending))
+}
+
 // reset prepares the reader for a new file handle, assuming the same encoding.
 func (r *reader) reset(f io.ReadSeeker, offset int64) error {
 	rr, err := newReaderAt(f, r.compression, 0)
@@ -226,7 +232,9 @@ func newReaderAt(f io.ReadSeeker, compression string, offset int64) (io.Reader, 
 	// because the offset we store is for uncompressed data. Instead we can discard until the correct
 	// offset.
 	if compression != "" && offset != 0 {
-		if _, err := io.CopyN(io.Discard, reader, offset); err != nil {
+		// An offset at or past the end of the decompressed data means the file was already read,
+		// so there is nothing left to read.
+		if _, err := io.CopyN(io.Discard, reader, offset); err != nil && !errors.Is(err, io.EOF) {
 			return nil, err
 		}
 	}

@@ -1,8 +1,10 @@
 package kafkatarget
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"testing"
 	"time"
@@ -329,4 +331,77 @@ func Test_withAuthentication(t *testing.T) {
 	assert.Equal(t, expectedTLSConf.Certificates, saslCfg.Net.TLS.Config.Certificates)
 	assert.NotNil(t, saslCfg.Net.TLS.Config.RootCAs)
 	assert.NoError(t, saslCfg.Validate())
+}
+
+func Test_newSaramaConfig_RackID(t *testing.T) {
+	tests := map[string]struct {
+		version  string
+		rackID   string
+		wantWarn bool
+	}{
+		"before 2.3.0 warns":          {version: "2.2.1", rackID: "eu-west-1a", wantWarn: true},
+		"2.3.0 warns":                 {version: "2.3.0", rackID: "eu-west-1a", wantWarn: true},
+		"2.4.0 does not warn":         {version: "2.4.0", rackID: "eu-west-1a"},
+		"after 2.4.0 does not warn":   {version: "3.6.0", rackID: "eu-west-1a"},
+		"unset rack_id does not warn": {version: "2.2.1"},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+
+			saramaCfg, err := newSaramaConfig(logger, Config{
+				KafkaConfig: TargetConfig{
+					Brokers: []string{"localhost:9092"},
+					Topics:  []string{"topic1"},
+					Version: tt.version,
+					RackID:  tt.rackID,
+				},
+			})
+			require.NoError(t, err)
+			require.Equal(t, tt.rackID, saramaCfg.RackID)
+
+			if tt.wantWarn {
+				require.Contains(t, logs.String(), "level=WARN")
+				require.Contains(t, logs.String(), "rack_id requires Kafka version 2.4.0 or later")
+			} else {
+				require.Empty(t, logs.String())
+			}
+		})
+	}
+}
+
+func Test_newSaramaConfig_Assignor(t *testing.T) {
+	tests := map[string]struct {
+		assignor string
+		expected string
+		wantErr  bool
+	}{
+		"empty defaults to range": {assignor: "", expected: sarama.RangeBalanceStrategyName},
+		"range":                   {assignor: "range", expected: sarama.RangeBalanceStrategyName},
+		"roundrobin":              {assignor: "roundrobin", expected: sarama.RoundRobinBalanceStrategyName},
+		"sticky":                  {assignor: "sticky", expected: sarama.StickyBalanceStrategyName},
+		"unknown":                 {assignor: "nonexistent", wantErr: true},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			saramaCfg, err := newSaramaConfig(logging.NewSlogNop(), Config{
+				KafkaConfig: TargetConfig{
+					Brokers:  []string{"localhost:9092"},
+					Topics:   []string{"topic1"},
+					Version:  "2.2.1",
+					Assignor: tt.assignor,
+				},
+			})
+
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, saramaCfg.Consumer.Group.Rebalance.Strategy.Name())
+		})
+	}
 }

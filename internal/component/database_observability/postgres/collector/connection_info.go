@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/util/postgresdsn"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/atomic"
 )
@@ -98,7 +99,7 @@ func (c *ConnectionInfo) Start(ctx context.Context) error {
 			dbInstanceIdentifier = c.CloudProvider.GCP.InstanceID
 		}
 	} else {
-		parts, err := ParseURL(c.DSN)
+		parts, err := postgresdsn.Parse(c.DSN)
 		if err != nil {
 			return err
 		}

@@ -32,8 +32,8 @@ func TestFileRecreatedAtPath(t *testing.T) {
 	require.NoError(t, err)
 	defer f.Close()
 
-	verifyResult(t, f, &Line{Text: "first-generation", Offset: 17}, nil)
-	verifyResult(t, f, nil, io.EOF)
+	verifyResult(t, f, &Line{Text: "first-generation"}, 17, nil)
+	verifyResult(t, f, nil, 17, io.EOF)
 
 	go func() {
 		time.Sleep(50 * time.Millisecond)
@@ -47,8 +47,8 @@ func TestFileRecreatedAtPath(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	require.NoError(t, f.Wait(ctx))
-	verifyResult(t, f, &Line{Text: "second-generation", Offset: 18}, nil)
-	verifyResult(t, f, nil, io.EOF)
+	verifyResult(t, f, &Line{Text: "second-generation"}, 18, nil)
+	verifyResult(t, f, nil, 18, io.EOF)
 }
 
 // pathHeld reports whether any file descriptor in this process still refers

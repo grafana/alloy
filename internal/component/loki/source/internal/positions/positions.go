@@ -26,6 +26,8 @@ func CursorKey(key string) string {
 
 // Positions stores read positions keyed by path and labels.
 type Positions interface {
+	// Has reports whether a position is stored.
+	Has(path, labels string) bool
 	// GetString returns the stored position, or "" if there is none.
 	GetString(path, labels string) string
 	// Get returns the stored position as an integer, or 0 if there is none.
@@ -101,6 +103,13 @@ func (p *File) PutString(path, labels string, pos string) {
 
 func (p *File) Put(path, labels string, pos int64) {
 	p.PutString(path, labels, strconv.FormatInt(pos, 10))
+}
+
+func (p *File) Has(path, labels string) bool {
+	p.mtx.Lock()
+	defer p.mtx.Unlock()
+	_, ok := p.positions[Entry{path, labels}]
+	return ok
 }
 
 func (p *File) GetString(path, labels string) string {
