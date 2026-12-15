@@ -306,6 +306,43 @@ func TestTailerV2(t *testing.T) {
 		require.Equal(t, "", pos.GetString(positions.CursorKey("test"), ""))
 	})
 
+	t.Run("flushes when batch is full", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		consumer := lokitest.NewCollectingConsumer()
+		defer consumer.Stop()
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "first"})
+		j.Write(map[string]string{"MESSAGE": "second"})
+		j.Write(map[string]string{"MESSAGE": "third"})
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 2),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+		defer tailer.Stop()
+
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			batches := consumer.Batches()
+			require.Len(c, batches, 2)
+			require.Equal(c, 2, batches[0].EntryLen())
+			require.Equal(c, "first", batches[0].Streams()[0].Entries[0].Line)
+			require.Equal(c, "second", batches[0].Streams()[0].Entries[1].Line)
+			require.Equal(c, 1, batches[1].EntryLen())
+			require.Equal(c, "third", batches[1].Streams()[0].Entries[0].Line)
+			require.Equal(c, "3", pos.GetString(positions.CursorKey("test"), ""))
+		}, 3*time.Second, 10*time.Millisecond)
+	})
+
 	t.Run("flushes on read error", func(t *testing.T) {
 		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
 			Path: filepath.Join(t.TempDir(), "positions.yml"),
