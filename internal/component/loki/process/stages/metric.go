@@ -29,6 +29,17 @@ type MetricConfig struct {
 	Histogram *metric.HistogramConfig `alloy:"histogram,block,optional"`
 }
 
+func (m MetricConfig) common() metric.CommonConfig {
+	switch {
+	case m.Counter != nil:
+		return m.Counter.Common
+	case m.Gauge != nil:
+		return m.Gauge.Common
+	default:
+		return m.Histogram.Common
+	}
+}
+
 // MetricsConfig is a set of configured metrics.
 type MetricsConfig struct {
 	Metrics []MetricConfig `alloy:"metric,enum,optional"`
@@ -40,17 +51,7 @@ var _ syntax.Validator = (*MetricsConfig)(nil)
 func (c *MetricsConfig) Validate() error {
 	names := make(map[string]struct{}, len(c.Metrics))
 	for _, m := range c.Metrics {
-		var common metric.CommonConfig
-		switch {
-		case m.Counter != nil:
-			common = m.Counter.Common
-		case m.Gauge != nil:
-			common = m.Gauge.Common
-		case m.Histogram != nil:
-			common = m.Histogram.Common
-		}
-
-		name := metricName(common)
+		name := metricName(m.common())
 		if _, ok := names[name]; ok {
 			return fmt.Errorf("duplicate metric %q", name)
 		}
@@ -76,25 +77,22 @@ func newMetricStage(config MetricsConfig, opts stageOpts) *metricStage {
 	metrics := make(map[string]cfgCollector, len(config.Metrics))
 	for _, cfg := range config.Metrics {
 		var (
-			common    metric.CommonConfig
+			common    = cfg.common()
 			collector prometheus.Collector
 		)
 
 		switch {
 		case cfg.Counter != nil:
-			common = cfg.Counter.Common
 			collector = metric.NewCounters(
 				metricName(common),
 				cfg.Counter,
 			)
 		case cfg.Gauge != nil:
-			common = cfg.Gauge.Common
 			collector = metric.NewGauges(
 				metricName(common),
 				cfg.Gauge,
 			)
 		case cfg.Histogram != nil:
-			common = cfg.Histogram.Common
 			collector = metric.NewHistograms(
 				metricName(common),
 				cfg.Histogram,

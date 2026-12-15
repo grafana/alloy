@@ -55,6 +55,34 @@ type StageConfig struct {
 	WindowsEventConfig           *WindowsEventConfig           `alloy:"windowsevent,block,optional"`
 }
 
+// ValidateStages checks rules that span multiple stages, including stages
+// nested in stage.match.
+func ValidateStages(cfgs []StageConfig) error {
+	return validateMetricNames(cfgs, make(map[string]struct{}))
+}
+
+// validateMetricNames rejects metrics with the same full name in different
+// stage.metrics blocks, as they share one registerer and would fail gathering.
+func validateMetricNames(cfgs []StageConfig, seen map[string]struct{}) error {
+	for _, cfg := range cfgs {
+		switch {
+		case cfg.MetricsConfig != nil:
+			for _, m := range cfg.MetricsConfig.Metrics {
+				name := metricName(m.common())
+				if _, ok := seen[name]; ok {
+					return fmt.Errorf("duplicate metric %q", name)
+				}
+				seen[name] = struct{}{}
+			}
+		case cfg.MatchConfig != nil:
+			if err := validateMetricNames(cfg.MatchConfig.Stages, seen); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // nextFn forwards a batch of entries to whatever comes next in a pipeline.
 type nextFn func(ctx context.Context, entries []Entry) error
 
