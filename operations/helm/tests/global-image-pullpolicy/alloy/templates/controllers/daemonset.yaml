@@ -28,7 +28,7 @@ spec:
       serviceAccountName: alloy
       containers:
         - name: alloy
-          image: docker.io/grafana/alloy:v1.23.0
+          image: docker.io/grafana/alloy:v1.23.1
           imagePullPolicy: Always
           args:
             - run

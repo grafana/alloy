@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.23.1](https://github.com/grafana/alloy/compare/v1.23.0...v1.23.1) (2026-12-15)
+
+
+### Bug Fixes 🐛
+
+* **cluster:** Update ckit to send leave message before shutdown [backport] ([#7987](https://github.com/grafana/alloy/issues/7987)) ([312620c](https://github.com/grafana/alloy/commit/312620c04f1e83a67d2eb825ee9bbc779150fb65))
+* **loki.source.file:** Continue from the stored position after a restart with tail_from_end [backport] ([#7996](https://github.com/grafana/alloy/issues/7996)) ([bc98982](https://github.com/grafana/alloy/commit/bc98982634eaa18531f7fede155cfa5804c69bcb))
+* **prometheus.exporter.snmp:** Stop walk params from leaking into other scrapes of the same module [backport] ([#7986](https://github.com/grafana/alloy/issues/7986)) ([03a883c](https://github.com/grafana/alloy/commit/03a883cb74899f3570c8b47a271374844d9fa817))
+* **security:** Update golang.org/x/net to v0.64.0 [backport] ([#7988](https://github.com/grafana/alloy/issues/7988)) ([37ca2e8](https://github.com/grafana/alloy/commit/37ca2e8fc34736b8a434fa2ed53125dd79e27d12))
+
 ## [1.23.0](https://github.com/grafana/alloy/compare/v1.22.0...v1.23.0) (2026-12-14)
 
 
