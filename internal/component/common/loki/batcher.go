@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/grafana/dskit/backoff"
@@ -83,15 +82,8 @@ var _ StreamBatcher = (*StreamBatcherV2)(nil)
 // Consumer on Flush. Flush retries while the consumer has stopped, until the
 // consumer accepts the batch or the context is canceled.
 type StreamBatcherV2 struct {
-	consumer  Consumer
-	labels    model.LabelSet
-	flushSize int
-	logger    *slog.Logger
-
-	created int64
-	batch   Batch
-	entries []push.Entry
-	attempt []push.Entry
+	labels  model.LabelSet
+	batcher *BatcherV2
 }
 
 // NewStreamBatcherV2 creates a StreamBatcherV2 that collects entries
@@ -99,39 +91,18 @@ type StreamBatcherV2 struct {
 // once flushSize entries are added.
 func NewStreamBatcherV2(logger *slog.Logger, consumer Consumer, labels model.LabelSet, flushSize int) *StreamBatcherV2 {
 	return &StreamBatcherV2{
-		consumer:  consumer,
-		labels:    labels,
-		flushSize: flushSize,
-		logger:    logger.With("labels", labels),
+		labels:  labels,
+		batcher: NewBatcherV2(logger.With("labels", labels), consumer, flushSize),
 	}
 }
 
 func (b *StreamBatcherV2) Add(entry push.Entry) bool {
-	if len(b.entries) == 0 {
-		b.created = time.Now().UnixMicro()
-	}
-	b.entries = append(b.entries, entry)
-	return len(b.entries) >= b.flushSize
+	return b.batcher.Add(b.labels, entry)
 }
 
 func (b *StreamBatcherV2) Flush(ctx context.Context) error {
-	if len(b.entries) == 0 {
-		return nil
-	}
-
-	defer func() {
-		b.batch.Reset()
-		b.entries = clearSlice(b.entries)
-		b.attempt = clearSlice(b.attempt)
-	}()
-
-	return consumeWithRetry(ctx, b.logger, b.consumer, func() Batch {
-		// Rebuild the batch from a copy of the entries on every attempt, since downstream may have modified it.
-		b.batch.Reset()
-		b.attempt = cloneEntriesInto(b.attempt, b.entries)
-		b.batch.Add(NewStreamWithCreatedUnixMicro(b.labels, b.created, b.attempt...))
-		return b.batch
-	})
+	_, err := b.batcher.Flush(ctx)
+	return err
 }
 
 // Batcher collects entries of any number of streams from one producer and
@@ -194,10 +165,10 @@ type BatcherV2 struct {
 	logger    *slog.Logger
 
 	created int64
-	batch   Batch
-	labels  []model.LabelSet
-	entries []push.Entry
-	attempt []push.Entry
+	// pending holds the added entries and is never passed downstream, so it can
+	// be sent again when the consumer has stopped.
+	pending Batch
+	attempt Batch
 }
 
 // NewBatcherV2 creates a BatcherV2 that passes entries to consumer as one Batch
@@ -211,35 +182,28 @@ func NewBatcherV2(logger *slog.Logger, consumer Consumer, flushSize int) *Batche
 }
 
 func (b *BatcherV2) Add(labels model.LabelSet, entry push.Entry) bool {
-	if len(b.entries) == 0 {
+	if b.pending.EntryLen() == 0 {
 		b.created = time.Now().UnixMicro()
 	}
-	b.labels = append(b.labels, labels)
-	b.entries = append(b.entries, entry)
-	return len(b.entries) >= b.flushSize
+	b.pending.AddEntry(labels, b.created, entry)
+	return b.pending.EntryLen() >= b.flushSize
 }
 
 func (b *BatcherV2) Flush(ctx context.Context) (int, error) {
-	n := len(b.entries)
+	n := b.pending.EntryLen()
 	if n == 0 {
 		return 0, nil
 	}
 
 	defer func() {
-		b.batch.Reset()
-		b.labels = clearSlice(b.labels)
-		b.entries = clearSlice(b.entries)
-		b.attempt = clearSlice(b.attempt)
+		b.pending.Reset()
+		b.attempt.Reset()
 	}()
 
 	err := consumeWithRetry(ctx, b.logger, b.consumer, func() Batch {
-		// Rebuild the batch from a copy of the entries on every attempt, since downstream may have modified it.
-		b.batch.Reset()
-		b.attempt = cloneEntriesInto(b.attempt, b.entries)
-		for i, entry := range b.attempt {
-			b.batch.AddEntry(b.labels[i], b.created, entry)
-		}
-		return b.batch
+		// Rebuild the batch on every attempt, since downstream may have modified it.
+		b.pending.CloneInto(&b.attempt)
+		return b.attempt
 	})
 	if err != nil {
 		return 0, err
@@ -280,23 +244,4 @@ func consumeWithRetry(ctx context.Context, logger *slog.Logger, consumer Consume
 			return retry.Err()
 		}
 	}
-}
-
-// cloneEntriesInto replaces the content of dst with a copy of src and returns it.
-func cloneEntriesInto(dst, src []push.Entry) []push.Entry {
-	dst = dst[:0]
-	for _, entry := range src {
-		// Components can modify the structured metadata directly in place. Without its own copy
-		// that would also change src, which we may have to send again. Cloning a nil slice
-		// does not allocate, so entries without structured metadata cost nothing extra.
-		entry.StructuredMetadata = slices.Clone(entry.StructuredMetadata)
-		dst = append(dst, entry)
-	}
-	return dst
-}
-
-// clearSlice zeroes s and returns it truncated.
-func clearSlice[T any](s []T) []T {
-	clear(s)
-	return s[:0]
 }

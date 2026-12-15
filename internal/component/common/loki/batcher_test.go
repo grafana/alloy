@@ -524,6 +524,51 @@ func TestBatcherV2(t *testing.T) {
 		}, streams[1].Entries)
 	})
 
+	t.Run("dropped stream downstream does not mix entries of the next flush", func(t *testing.T) {
+		labelsC := model.LabelSet{"service_name": "c"}
+
+		var (
+			calls   int
+			batches []Batch
+		)
+		consumer := consumerFunc{consume: func(_ context.Context, batch Batch) error {
+			calls++
+			if calls == 1 {
+				// Drop a stream, like loki.relabel can do.
+				batch.FilterMapStreams(func(stream Stream) (Stream, bool) {
+					return stream, !stream.Labels.Equal(labelsB)
+				})
+				return nil
+			}
+			batches = append(batches, batch.Clone())
+			return nil
+		}}
+		b := NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 10)
+
+		b.Add(labelsA, push.Entry{Timestamp: ts, Line: "line 1"})
+		b.Add(labelsB, push.Entry{Timestamp: ts, Line: "line 2"})
+		b.Add(labelsC, push.Entry{Timestamp: ts, Line: "line 3"})
+		_, err := b.Flush(t.Context())
+		require.NoError(t, err)
+
+		b.Add(labelsA, push.Entry{Timestamp: ts, Line: "line 4"})
+		b.Add(labelsB, push.Entry{Timestamp: ts, Line: "line 5"})
+		_, err = b.Flush(t.Context())
+		require.NoError(t, err)
+
+		require.Len(t, batches, 1)
+		streams := batches[0].Streams()
+		require.Len(t, streams, 2)
+		require.Equal(t, labelsA, streams[0].Labels)
+		require.Equal(t, []push.Entry{
+			{Timestamp: ts, Line: "line 4"},
+		}, streams[0].Entries)
+		require.Equal(t, labelsB, streams[1].Labels)
+		require.Equal(t, []push.Entry{
+			{Timestamp: ts, Line: "line 5"},
+		}, streams[1].Entries)
+	})
+
 	t.Run("flush stops retrying when the context is canceled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
