@@ -14,8 +14,10 @@ import (
 func TestHistogramExpiration(t *testing.T) {
 	t.Parallel()
 	cfg := &HistogramConfig{
-		Description: "HELP ME!!!!!",
-		MaxIdle:     1 * time.Second,
+		Common: CommonConfig{
+			Description: "HELP ME!!!!!",
+			MaxIdle:     1 * time.Second,
+		},
 	}
 
 	hist := NewHistograms("test1", cfg)

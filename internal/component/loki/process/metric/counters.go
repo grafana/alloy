@@ -41,13 +41,7 @@ func (a CounterAction) MarshalText() ([]byte, error) {
 
 // CounterConfig defines a counter metric whose value only goes up.
 type CounterConfig struct {
-	// Shared fields
-	Name        string        `alloy:"name,attr"`
-	Description string        `alloy:"description,attr,optional"`
-	Source      string        `alloy:"source,attr,optional"`
-	Prefix      string        `alloy:"prefix,attr,optional"`
-	MaxIdle     time.Duration `alloy:"max_idle_duration,attr,optional"`
-	Value       string        `alloy:"value,attr,optional"`
+	Common CommonConfig `alloy:",squash"`
 
 	// Counter-specific fields
 	Action          CounterAction `alloy:"action,attr"`
@@ -57,18 +51,17 @@ type CounterConfig struct {
 
 // SetToDefault implements syntax.Defaulter.
 func (c *CounterConfig) SetToDefault() {
-	*c = CounterConfig{
-		MaxIdle: 5 * time.Minute,
-	}
+	*c = CounterConfig{}
+	c.Common.SetToDefault()
 }
 
 // Validate implements syntax.Validator.
 func (c *CounterConfig) Validate() error {
-	if c.MaxIdle < 1*time.Second {
-		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
+	if err := c.Common.Validate(); err != nil {
+		return err
 	}
 
-	if c.MatchAll && c.Value != "" {
+	if c.MatchAll && c.Common.Value != "" {
 		return fmt.Errorf("a 'counter' metric supports either 'match_all' or a 'value', but not both")
 	}
 
@@ -91,12 +84,12 @@ func NewCounters(name string, config *CounterConfig) *Counters {
 		metricVec: newMetricVec(func(labels map[string]string) prometheus.Metric {
 			return &expiringCounter{
 				Counter: prometheus.NewCounter(prometheus.CounterOpts{
-					Help:        config.Description,
+					Help:        config.Common.Description,
 					Name:        name,
 					ConstLabels: labels,
 				}),
 			}
-		}, int64(config.MaxIdle.Seconds())),
+		}, int64(config.Common.MaxIdle.Seconds())),
 		Cfg: config,
 	}
 }

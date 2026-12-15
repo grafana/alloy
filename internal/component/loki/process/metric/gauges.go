@@ -44,13 +44,7 @@ func (a GaugeAction) MarshalText() ([]byte, error) {
 
 // GaugeConfig defines a gauge metric whose value can go up or down.
 type GaugeConfig struct {
-	// Shared fields
-	Name        string        `alloy:"name,attr"`
-	Description string        `alloy:"description,attr,optional"`
-	Source      string        `alloy:"source,attr,optional"`
-	Prefix      string        `alloy:"prefix,attr,optional"`
-	MaxIdle     time.Duration `alloy:"max_idle_duration,attr,optional"`
-	Value       string        `alloy:"value,attr,optional"`
+	Common CommonConfig `alloy:",squash"`
 
 	// Gauge-specific fields
 	Action GaugeAction `alloy:"action,attr"`
@@ -58,15 +52,14 @@ type GaugeConfig struct {
 
 // SetToDefault implements syntax.Defaulter.
 func (g *GaugeConfig) SetToDefault() {
-	*g = GaugeConfig{
-		MaxIdle: 5 * time.Minute,
-	}
+	*g = GaugeConfig{}
+	g.Common.SetToDefault()
 }
 
 // Validate implements syntax.Validator.
 func (g *GaugeConfig) Validate() error {
-	if g.MaxIdle < 1*time.Second {
-		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
+	if err := g.Common.Validate(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -83,12 +76,12 @@ func NewGauges(name string, config *GaugeConfig) *Gauges {
 		metricVec: newMetricVec(func(labels map[string]string) prometheus.Metric {
 			return &expiringGauge{
 				Gauge: prometheus.NewGauge(prometheus.GaugeOpts{
-					Help:        config.Description,
+					Help:        config.Common.Description,
 					Name:        name,
 					ConstLabels: labels,
 				}),
 			}
-		}, int64(config.MaxIdle.Seconds())),
+		}, int64(config.Common.MaxIdle.Seconds())),
 		Cfg: config,
 	}
 }

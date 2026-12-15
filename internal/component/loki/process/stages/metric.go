@@ -50,39 +50,34 @@ func newMetricStage(config MetricsConfig, opts stageOpts) *metricStage {
 	metrics := make(map[string]cfgCollector, len(config.Metrics))
 	for _, cfg := range config.Metrics {
 		var (
-			name      string
-			source    string
+			common    metric.CommonConfig
 			collector prometheus.Collector
 		)
 
 		switch {
 		case cfg.Counter != nil:
-			name = cfg.Counter.Name
-			source = cfg.Counter.Source
+			common = cfg.Counter.Common
 			collector = metric.NewCounters(
-				cmp.Or(cfg.Counter.Prefix, defaultMetricsPrefix)+cfg.Counter.Name,
+				cmp.Or(common.Prefix, defaultMetricsPrefix)+common.Name,
 				cfg.Counter,
 			)
-
 		case cfg.Gauge != nil:
-			name = cfg.Gauge.Name
-			source = cfg.Gauge.Source
+			common = cfg.Gauge.Common
 			collector = metric.NewGauges(
-				cmp.Or(cfg.Gauge.Prefix, defaultMetricsPrefix)+cfg.Gauge.Name,
+				cmp.Or(common.Prefix, defaultMetricsPrefix)+common.Name,
 				cfg.Gauge,
 			)
 		case cfg.Histogram != nil:
-			name = cfg.Histogram.Name
-			source = cfg.Histogram.Source
+			common = cfg.Histogram.Common
 			collector = metric.NewHistograms(
-				cmp.Or(cfg.Histogram.Prefix, defaultMetricsPrefix)+cfg.Histogram.Name,
+				cmp.Or(common.Prefix, defaultMetricsPrefix)+common.Name,
 				cfg.Histogram,
 			)
 		}
 
 		// It is safe to .MustRegister here because the metric created above is unchecked.
 		registry.MustRegister(collector)
-		metrics[name] = cfgCollector{source: cmp.Or(source, name), cfg: cfg, collector: collector}
+		metrics[common.Name] = cfgCollector{source: cmp.Or(common.Source, common.Name), cfg: cfg, collector: collector}
 	}
 
 	return &metricStage{
@@ -153,7 +148,7 @@ func (m *metricStage) stop(_ context.Context) {
 // recordCounter will update a counter metric
 func (m *metricStage) recordCounter(name string, counter *metric.Counters, labels model.LabelSet, v any) {
 	// If value matching is defined, make sure value matches.
-	if counter.Cfg.Value != "" {
+	if counter.Cfg.Common.Value != "" {
 		stringVal, err := getString(v)
 		if err != nil {
 			if debugEnabled(m.logger) {
@@ -161,7 +156,7 @@ func (m *metricStage) recordCounter(name string, counter *metric.Counters, label
 			}
 			return
 		}
-		if counter.Cfg.Value != stringVal {
+		if counter.Cfg.Common.Value != stringVal {
 			return
 		}
 	}
@@ -184,7 +179,7 @@ func (m *metricStage) recordCounter(name string, counter *metric.Counters, label
 // recordGauge will update a gauge metric
 func (m *metricStage) recordGauge(name string, gauge *metric.Gauges, labels model.LabelSet, v any) {
 	// If value matching is defined, make sure value matches.
-	if gauge.Cfg.Value != "" {
+	if gauge.Cfg.Common.Value != "" {
 		stringVal, err := getString(v)
 		if err != nil {
 			if debugEnabled(m.logger) {
@@ -192,7 +187,7 @@ func (m *metricStage) recordGauge(name string, gauge *metric.Gauges, labels mode
 			}
 			return
 		}
-		if gauge.Cfg.Value != stringVal {
+		if gauge.Cfg.Common.Value != stringVal {
 			return
 		}
 	}
@@ -235,7 +230,7 @@ func (m *metricStage) recordGauge(name string, gauge *metric.Gauges, labels mode
 // recordHistogram will update a Histogram metric
 func (m *metricStage) recordHistogram(name string, histogram *metric.Histograms, labels model.LabelSet, v any) {
 	// If value matching is defined, make sure value matches.
-	if histogram.Cfg.Value != "" {
+	if histogram.Cfg.Common.Value != "" {
 		stringVal, err := getString(v)
 		if err != nil {
 			if debugEnabled(m.logger) {
@@ -243,7 +238,7 @@ func (m *metricStage) recordHistogram(name string, histogram *metric.Histograms,
 			}
 			return
 		}
-		if histogram.Cfg.Value != stringVal {
+		if histogram.Cfg.Common.Value != stringVal {
 			return
 		}
 	}

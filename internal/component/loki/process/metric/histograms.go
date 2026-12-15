@@ -11,13 +11,7 @@ import (
 
 // HistogramConfig defines a histogram metric whose values are bucketed.
 type HistogramConfig struct {
-	// Shared fields
-	Name        string        `alloy:"name,attr"`
-	Description string        `alloy:"description,attr,optional"`
-	Source      string        `alloy:"source,attr,optional"`
-	Prefix      string        `alloy:"prefix,attr,optional"`
-	MaxIdle     time.Duration `alloy:"max_idle_duration,attr,optional"`
-	Value       string        `alloy:"value,attr,optional"`
+	Common CommonConfig `alloy:",squash"`
 
 	// Histogram-specific fields
 	Buckets []float64 `alloy:"buckets,attr"`
@@ -25,15 +19,14 @@ type HistogramConfig struct {
 
 // SetToDefault implements syntax.Defaulter.
 func (h *HistogramConfig) SetToDefault() {
-	*h = HistogramConfig{
-		MaxIdle: 5 * time.Minute,
-	}
+	*h = HistogramConfig{}
+	h.Common.SetToDefault()
 }
 
 // Validate implements syntax.Validator.
 func (h *HistogramConfig) Validate() error {
-	if h.MaxIdle < 1*time.Second {
-		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
+	if err := h.Common.Validate(); err != nil {
+		return err
 	}
 
 	// Buckets must be strictly increasing, otherwise prometheus.NewHistogram
@@ -58,13 +51,13 @@ func NewHistograms(name string, config *HistogramConfig) *Histograms {
 		metricVec: newMetricVec(func(labels map[string]string) prometheus.Metric {
 			return &expiringHistogram{
 				Histogram: prometheus.NewHistogram(prometheus.HistogramOpts{
-					Help:        config.Description,
+					Help:        config.Common.Description,
 					Name:        name,
 					ConstLabels: labels,
 					Buckets:     config.Buckets,
 				}),
 			}
-		}, int64(config.MaxIdle.Seconds())),
+		}, int64(config.Common.MaxIdle.Seconds())),
 		Cfg: config,
 	}
 }

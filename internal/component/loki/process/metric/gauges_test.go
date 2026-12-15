@@ -14,9 +14,11 @@ import (
 func TestGaugeExpiration(t *testing.T) {
 	t.Parallel()
 	cfg := &GaugeConfig{
-		Description: "HELP ME!!!!!",
-		Action:      "inc",
-		MaxIdle:     1 * time.Second,
+		Common: CommonConfig{
+			Description: "HELP ME!!!!!",
+			MaxIdle:     1 * time.Second,
+		},
+		Action: "inc",
 	}
 
 	gag := NewGauges("test1", cfg)

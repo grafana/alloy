@@ -17,9 +17,11 @@ func TestCounterExpiration(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := &CounterConfig{
-			Action:      "inc",
-			Description: "HELP ME!!!!!",
-			MaxIdle:     1 * time.Second,
+			Common: CommonConfig{
+				Description: "HELP ME!!!!!",
+				MaxIdle:     1 * time.Second,
+			},
+			Action: "inc",
 		}
 
 		cnt := NewCounters("test1", cfg)
