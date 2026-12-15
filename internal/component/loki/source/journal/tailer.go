@@ -1,5 +1,3 @@
-//go:build linux && cgo && promtail_journal_enabled
-
 package journal
 
 import (
@@ -25,34 +23,14 @@ import (
 type tailerOptions struct {
 	logger  *slog.Logger
 	metrics *metrics
-	fanout  *loki.Fanout
+	batcher loki.Batcher
 
-	path string
-	id   string
-	pos  positions.Positions
+	id  string
+	pos positions.Positions
 
-	matches string
-	maxAge  time.Duration
-	rcs     []*relabel.Config
-	labels  map[string]string
-	asJSON  bool
-}
-
-func newTailer(opts tailerOptions) (*tailer, error) {
-	key := positions.CursorKey(opts.id)
-	cursor := opts.pos.GetString(key, "")
-
-	journal, err := sdjournal.New(sdjournal.Options{
-		Path:    opts.path,
-		Cursor:  cursor,
-		MaxAge:  opts.maxAge,
-		Matches: strings.Fields(opts.matches),
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return newTailerWithJournal(opts, journal), nil
+	rcs    []*relabel.Config
+	labels map[string]string
+	asJSON bool
 }
 
 func newTailerWithJournal(opts tailerOptions, journal journal) *tailer {
@@ -67,7 +45,7 @@ func newTailerWithJournal(opts tailerOptions, journal journal) *tailer {
 
 	return &tailer{
 		journal: journal,
-		fanout:  opts.fanout,
+		batcher: opts.batcher,
 		logger:  opts.logger,
 		metrics: opts.metrics,
 
@@ -95,7 +73,7 @@ type tailer struct {
 	journal journal
 	logger  *slog.Logger
 	metrics *metrics
-	fanout  *loki.Fanout
+	batcher loki.Batcher
 
 	rcs    []*relabel.Config
 	labels labels.Labels
@@ -113,15 +91,19 @@ type tailer struct {
 
 func (t *tailer) Start() {
 	t.wg.Go(func() {
+		// readCursor is the cursor of the last entry read. It is only stored in
+		// positions after a flush.
+		var readCursor string
+
 		for {
-			select {
-			case <-t.ctx.Done():
+			if t.ctx.Err() != nil {
 				return
-			default:
 			}
 
 			fields, cursor, err := t.journal.Next()
 			if errors.Is(err, sdjournal.ErrNoData) {
+				// Nothing more to read right now so we flush what we have.
+				t.flush(readCursor)
 				if err := t.journal.Wait(t.ctx); err != nil && !errors.Is(err, context.Canceled) {
 					t.logger.Error("failed waiting for journal entry", "err", err)
 					return
@@ -131,6 +113,7 @@ func (t *tailer) Start() {
 
 			if err != nil {
 				t.logger.Error("failed to read journal entry", "err", err)
+				t.flush(readCursor)
 				select {
 				case <-t.ctx.Done():
 					return
@@ -139,6 +122,9 @@ func (t *tailer) Start() {
 				}
 			}
 
+			// Set before the entry is processed so skipped entries
+			// also advance the cursor stored on the next flush.
+			readCursor = cursor
 			t.br.Reset(t.labels)
 
 			var line string
@@ -152,7 +138,6 @@ func (t *tailer) Start() {
 				bb, err := json.Marshal(m)
 				if err != nil {
 					t.logger.Error("could not marshal journal fields as JSON", "err", err)
-					t.pos.PutString(t.key, "", cursor)
 					continue
 				}
 				line = string(bb)
@@ -167,14 +152,12 @@ func (t *tailer) Start() {
 			if line == "" {
 				t.logger.Debug("received journal entry without MESSAGE field, skipping")
 				t.metrics.journalErrors.WithLabelValues(noMessageError).Inc()
-				t.pos.PutString(t.key, "", cursor)
 				continue
 			}
 
 			if !relabel.ProcessBuilder(t.br, t.rcs...) {
 				t.logger.Debug("journal entry dropped by relabel rules")
 				t.metrics.journalErrors.WithLabelValues(emptyLabelsError).Inc()
-				t.pos.PutString(t.key, "", cursor)
 				continue
 			}
 
@@ -189,7 +172,6 @@ func (t *tailer) Start() {
 			if len(lset) == 0 {
 				t.logger.Debug("received journal entry without labels")
 				t.metrics.journalErrors.WithLabelValues(emptyLabelsError).Inc()
-				t.pos.PutString(t.key, "", cursor)
 				continue
 			}
 
@@ -199,18 +181,36 @@ func (t *tailer) Start() {
 				ts = time.Now()
 			}
 
-			if err := t.fanout.Send(t.ctx, loki.NewEntry(lset, push.Entry{
+			full := t.batcher.Add(lset, push.Entry{
 				Timestamp: ts,
 				Line:      line,
-			})); err != nil {
-				t.logger.Debug("could not forward entry", "err", err)
-				continue
+			})
+			if full {
+				t.flush(readCursor)
 			}
-
-			t.metrics.journalLines.Inc()
-			t.pos.PutString(t.key, "", cursor)
 		}
 	})
+}
+
+// flush delivers the entries added to the batcher and stores readCursor, the
+// cursor of the last entry read. If the tailer is stopped the entries are not
+// delivered and readCursor is not stored, so they are read again on the next
+// start. Other delivery errors drop the entries.
+func (t *tailer) flush(readCursor string) {
+	n, err := t.batcher.Flush(t.ctx)
+	if err != nil {
+		if t.ctx.Err() != nil {
+			return
+		}
+		t.logger.Error("failed to send entries, dropping them", "err", err)
+	}
+
+	t.metrics.journalLines.Add(float64(n))
+
+	// readCursor is empty until the first entry is successfully read.
+	if readCursor != "" {
+		t.pos.PutString(t.key, "", readCursor)
+	}
 }
 
 func (t *tailer) Stop() {

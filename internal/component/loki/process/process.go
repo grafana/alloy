@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/livedebugging"
 	"github.com/grafana/alloy/internal/service/lokipipelinev2"
+	"github.com/grafana/alloy/syntax"
 )
 
 func init() {
@@ -36,6 +37,13 @@ func init() {
 type Arguments struct {
 	ForwardTo []loki.LogsReceiver  `alloy:"forward_to,attr"`
 	Stages    []stages.StageConfig `alloy:"stage,enum,optional"`
+}
+
+var _ syntax.Validator = (*Arguments)(nil)
+
+// Validate implements syntax.Validator.
+func (a *Arguments) Validate() error {
+	return stages.ValidateStages(a.Stages)
 }
 
 // Exports exposes the receiver that can be used to send log entries to

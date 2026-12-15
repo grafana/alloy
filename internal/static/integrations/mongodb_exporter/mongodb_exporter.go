@@ -34,6 +34,10 @@ var DefaultConfig = Config{
 	EnableShards:             false,
 	EnableFCV:                false,
 	EnablePBMMetrics:         false,
+	CollStatsLimit:           0,
+	GlobalConnPool:           false,
+	// Same default as the upstream exporter. The profile collector is disabled when this is 0.
+	ProfileTimeTS: 30,
 }
 
 // Config controls mongodb_exporter
@@ -58,6 +62,11 @@ type Config struct {
 	EnableShards             bool               `yaml:"enable_shards,omitempty"`
 	EnableFCV                bool               `yaml:"enable_fcv,omitempty"`
 	EnablePBMMetrics         bool               `yaml:"enable_pbm_metrics,omitempty"`
+	CollStatsNamespaces      []string           `yaml:"collstats_colls,omitempty"`
+	CollStatsLimit           int                `yaml:"collstats_limit,omitempty"`
+	IndexStatsCollections    []string           `yaml:"indexstats_colls,omitempty"`
+	GlobalConnPool           bool               `yaml:"global_conn_pool,omitempty"`
+	ProfileTimeTS            int                `yaml:"profile_time_ts,omitempty"`
 }
 
 // UnmarshalYAML implements yaml.Unmarshaler for Config
@@ -115,6 +124,11 @@ func New(logger *slog.Logger, c *Config) (integrations.Integration, error) {
 		EnableShards:             c.EnableShards,
 		EnableFCV:                c.EnableFCV,
 		EnablePBMMetrics:         c.EnablePBMMetrics,
+		CollStatsNamespaces:      c.CollStatsNamespaces,
+		CollStatsLimit:           c.CollStatsLimit,
+		IndexStatsCollections:    c.IndexStatsCollections,
+		GlobalConnPool:           c.GlobalConnPool,
+		ProfileTimeTS:            c.ProfileTimeTS,
 	})
 
 	return integrations.NewHandlerIntegration(c.Name(), exp.Handler()), nil

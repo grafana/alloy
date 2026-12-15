@@ -1,7 +1,5 @@
 package metric
 
-// NOTE: This code is copied from Promtail (07cbef92268aecc0f20d1791a6df390c2df5c072) with changes kept to the minimum.
-
 import (
 	"fmt"
 	"time"
@@ -11,20 +9,9 @@ import (
 	"go.uber.org/atomic"
 )
 
-// DefaultHistogramConfig sets the defaults for a Histogram.
-var DefaultHistogramConfig = HistogramConfig{
-	MaxIdle: 5 * time.Minute,
-}
-
 // HistogramConfig defines a histogram metric whose values are bucketed.
 type HistogramConfig struct {
-	// Shared fields
-	Name        string        `alloy:"name,attr"`
-	Description string        `alloy:"description,attr,optional"`
-	Source      string        `alloy:"source,attr,optional"`
-	Prefix      string        `alloy:"prefix,attr,optional"`
-	MaxIdle     time.Duration `alloy:"max_idle_duration,attr,optional"`
-	Value       string        `alloy:"value,attr,optional"`
+	Common CommonConfig `alloy:",squash"`
 
 	// Histogram-specific fields
 	Buckets []float64 `alloy:"buckets,attr"`
@@ -32,17 +19,22 @@ type HistogramConfig struct {
 
 // SetToDefault implements syntax.Defaulter.
 func (h *HistogramConfig) SetToDefault() {
-	*h = DefaultHistogramConfig
+	*h = HistogramConfig{}
+	h.Common.SetToDefault()
 }
 
 // Validate implements syntax.Validator.
 func (h *HistogramConfig) Validate() error {
-	if h.MaxIdle < 1*time.Second {
-		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
+	if err := h.Common.Validate(); err != nil {
+		return err
 	}
 
-	if h.Source == "" {
-		h.Source = h.Name
+	// Buckets must be strictly increasing, otherwise prometheus.NewHistogram
+	// panics when the first series is created.
+	for i := 1; i < len(h.Buckets); i++ {
+		if h.Buckets[i-1] >= h.Buckets[i] {
+			return fmt.Errorf("histogram buckets must be in strictly increasing order: %v >= %v", h.Buckets[i-1], h.Buckets[i])
+		}
 	}
 	return nil
 }
@@ -54,24 +46,30 @@ type Histograms struct {
 }
 
 // NewHistograms creates a new histogram vec.
-func NewHistograms(name string, config *HistogramConfig) (*Histograms, error) {
+func NewHistograms(name string, config *HistogramConfig) *Histograms {
 	return &Histograms{
 		metricVec: newMetricVec(func(labels map[string]string) prometheus.Metric {
 			return &expiringHistogram{
 				Histogram: prometheus.NewHistogram(prometheus.HistogramOpts{
-					Help:        config.Description,
+					Help:        config.Common.Description,
 					Name:        name,
 					ConstLabels: labels,
 					Buckets:     config.Buckets,
 				}),
 			}
-		}, int64(config.MaxIdle.Seconds())),
+		}, int64(config.Common.MaxIdle.Seconds())),
 		Cfg: config,
-	}, nil
+	}
 }
 
 // With returns the histogram associated with a stream labelset.
 func (h *Histograms) With(labels model.LabelSet) prometheus.Histogram {
+	// "le" is reserved for bucket bounds and prometheus.NewHistogram panics on it.
+	// Drop it before the lookup so entries differing only in "le" share a series.
+	if _, ok := labels[model.BucketLabel]; ok {
+		labels = labels.Clone()
+		delete(labels, model.BucketLabel)
+	}
 	return h.metricVec.With(labels).(prometheus.Histogram)
 }
 

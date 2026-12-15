@@ -1,6 +1,7 @@
 package deps
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 
@@ -32,7 +33,7 @@ func NewJavaApp(opts JavaAppOptions) *JavaApp {
 
 func (j *JavaApp) Name() string { return "java-app" }
 
-func (j *JavaApp) Install(_ *harness.TestContext) error {
+func (j *JavaApp) Install(ctx *harness.TestContext) error {
 	if j.opts.Namespace == "" {
 		return fmt.Errorf("java-app namespace is required")
 	}
@@ -45,9 +46,22 @@ func (j *JavaApp) Install(_ *harness.TestContext) error {
 	}); err != nil {
 		return err
 	}
-	return util.Step("wait for java-app pods ready", func() error {
+	if err := util.Step("wait for java-app pods ready", func() error {
 		return harness.WaitForReady(j.opts.Namespace, javaAppSelector)
+	}); err != nil {
+		return err
+	}
+
+	// SIGQUIT makes the JVM print a thread dump to its stdout, which shows whether the server
+	// is stuck. Unlike jcmd, it doesn't need the JVM's attach listener, which a stuck Java
+	// agent attach can block.
+	ctx.AddDiagnosticHook("java-app thread dump and logs", func(c context.Context) error {
+		return harness.RunDiagnosticCommands(c, [][]string{
+			{"kubectl", "--namespace", j.opts.Namespace, "exec", "deploy/java-app", "--", "sh", "-c", "kill -QUIT 1 && sleep 1"},
+			{"kubectl", "--namespace", j.opts.Namespace, "logs", "-l", javaAppSelector, "--prefix", "--all-containers=true", "--tail", "300"},
+		})
 	})
+	return nil
 }
 
 func (j *JavaApp) Cleanup() {

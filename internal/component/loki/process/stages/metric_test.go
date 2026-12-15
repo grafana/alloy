@@ -8,6 +8,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
+	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/alloy/syntax"
 )
 
 func TestMetricsStage(t *testing.T) {
@@ -380,6 +383,124 @@ loki_process_custom_total_keys{baz="fu",fu="baz"} 8.0
 				},
 				extracted: func(expected map[string]any, actual map[string]any) bool { return true },
 			})
+		})
+	}
+}
+
+func TestUnmarshalMetricsConfig(t *testing.T) {
+	type testCase struct {
+		name      string
+		cfg       string
+		expectErr bool
+	}
+
+	tests := []testCase{
+		{
+			name: "empty config",
+			cfg:  ``,
+		},
+		{
+			name: "one of each type",
+			cfg: `
+				metric.counter {
+					name   = "counter"
+					action = "inc"
+				}
+				metric.gauge {
+					name   = "gauge"
+					action = "set"
+				}
+				metric.histogram {
+					name    = "histogram"
+					buckets = [1, 2]
+				}
+			`,
+		},
+		{
+			name: "same name with different prefixes",
+			cfg: `
+				metric.counter {
+					name   = "foo"
+					prefix = "a_"
+					action = "inc"
+				}
+				metric.counter {
+					name   = "foo"
+					prefix = "b_"
+					action = "inc"
+				}
+			`,
+		},
+		{
+			name: "same name with default prefix",
+			cfg: `
+				metric.counter {
+					name   = "foo"
+					action = "inc"
+				}
+				metric.counter {
+					name   = "foo"
+					action = "inc"
+				}
+			`,
+			expectErr: true,
+		},
+		{
+			name: "same name across types",
+			cfg: `
+				metric.counter {
+					name   = "foo"
+					action = "inc"
+				}
+				metric.gauge {
+					name   = "foo"
+					action = "set"
+				}
+			`,
+			expectErr: true,
+		},
+		{
+			name: "explicit prefix matches default prefix",
+			cfg: `
+				metric.counter {
+					name   = "foo"
+					action = "inc"
+				}
+				metric.counter {
+					name   = "foo"
+					prefix = "loki_process_custom_"
+					action = "inc"
+				}
+			`,
+			expectErr: true,
+		},
+		{
+			name: "prefix and name combine to the same metric",
+			cfg: `
+				metric.counter {
+					name   = "b_c"
+					prefix = "a_"
+					action = "inc"
+				}
+				metric.counter {
+					name   = "c"
+					prefix = "a_b_"
+					action = "inc"
+				}
+			`,
+			expectErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cfg MetricsConfig
+			err := syntax.Unmarshal([]byte(tt.cfg), &cfg)
+			if tt.expectErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
 		})
 	}
 }

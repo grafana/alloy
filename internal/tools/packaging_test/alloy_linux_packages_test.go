@@ -79,7 +79,6 @@ func buildAlloyPackages(t *testing.T) {
 	cmd.Env = append(
 		os.Environ(),
 		"VERSION=v0.0.0",
-		"DOCKER_OPTS=",
 	)
 	cmd.Dir = root
 	cmd.Stdout = os.Stdout
