@@ -559,7 +559,7 @@ func toAlloyMetricsProcessStage(name string, pMetric promtailstages.MetricConfig
 			fMetric.Gauge.MaxIdle = *maxIdle
 		}
 		fMetric.Gauge.Value = defaultEmpty(cfg.Value)
-		fMetric.Gauge.Action = cfg.Action
+		fMetric.Gauge.Action = metric.GaugeAction(cfg.Action)
 	case promtailstages.MetricTypeHistogram:
 		cfg, err := promtailmetric.ParseHistogramConfig(pMetric.Config)
 		if err != nil {
