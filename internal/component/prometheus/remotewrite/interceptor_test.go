@@ -3,12 +3,14 @@ package remotewrite
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	promclient "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/model/value"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
@@ -17,8 +19,10 @@ import (
 	"github.com/grafana/alloy/internal/component/prometheus/appenders"
 	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
 	"github.com/grafana/alloy/internal/component/prometheus/livedebuggingtest"
+	"github.com/grafana/alloy/internal/runtime/logging"
 	"github.com/grafana/alloy/internal/service/labelstore"
 	"github.com/grafana/alloy/internal/service/livedebugging"
+	"github.com/grafana/alloy/internal/static/metrics/wal"
 )
 
 func TestInterceptorDebuggingRespectsActivity(t *testing.T) {
@@ -181,6 +185,40 @@ func TestInterceptorAppendHooks(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The scrape loop asks for a staleness marker to be dropped if the series
+// already has a newer sample. Check that the request gets through the
+// receiver's V2 appender to the WAL.
+func TestInterceptorV2RejectOutOfOrderReachesWAL(t *testing.T) {
+	walStorage, err := wal.NewStorage(logging.NewSlogNop(), nil, t.TempDir())
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, walStorage.Close())
+	}()
+
+	interceptor := NewInterceptor(
+		"prometheus.remote_write.test",
+		&atomic.Bool{},
+		livedebugging.NewLiveDebugging(),
+		labelstore.New(nil, promclient.NewRegistry()),
+		storage.NewFanout(logging.NewSlogNop(), walStorage),
+	)
+	metricLabels := labels.FromStrings("__name__", "test_metric")
+
+	app := interceptor.AppenderV2(t.Context())
+	_, err = app.Append(0, metricLabels, 0, 200, 1, nil, nil, storage.AOptions{})
+	require.NoError(t, err)
+	require.NoError(t, app.Commit())
+
+	app = interceptor.AppenderV2(t.Context())
+	_, err = app.Append(0, metricLabels, 0, 100, math.Float64frombits(value.StaleNaN), nil, nil, storage.AOptions{RejectOutOfOrder: true})
+	require.ErrorIs(t, err, storage.ErrOutOfOrderSample)
+
+	// Without the option, out-of-order samples are still accepted.
+	_, err = app.Append(0, metricLabels, 0, 100, 2, nil, nil, storage.AOptions{})
+	require.NoError(t, err)
+	require.NoError(t, app.Commit())
 }
 
 // errRejectedExemplar is returned by refRecordingAppender for every exemplar,
