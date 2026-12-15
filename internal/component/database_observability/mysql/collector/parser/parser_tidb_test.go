@@ -139,6 +139,21 @@ func TestParserTiDB_ExtractTableNames(t *testing.T) {
 			tables: []string{"some_table"},
 		},
 		{
+			name:   "insert with row alias upsert",
+			sql:    "INSERT INTO some_table (id, name) VALUES (1, 'foo') AS new ON DUPLICATE KEY UPDATE name = new.name",
+			tables: []string{"some_table"},
+		},
+		{
+			name:   "insert with row and column aliases upsert",
+			sql:    "INSERT INTO some_table (id, name) VALUES (1, 'foo') AS new (i, n) ON DUPLICATE KEY UPDATE name = n",
+			tables: []string{"some_table"},
+		},
+		{
+			name:   "insert with row alias upsert (digest text)",
+			sql:    "INSERT INTO `some_table` ( `id` , `name` ) VALUES (...) /* , ... */ AS NEW ON DUPLICATE KEY UPDATE `name` = `new` . `name` , `updated_at` = NOW ( )",
+			tables: []string{"some_table"},
+		},
+		{
 			name:   "trim function (sql mode ignore case)",
 			sql:    "SELECT TRIM (TRAILING '/' FROM url)",
 			tables: nil,

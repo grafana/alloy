@@ -202,7 +202,7 @@ func (g *geoIPStage) processEntry(e Entry) Entry {
 }
 
 // stop implements stopper.
-func (g *geoIPStage) stop() {
+func (g *geoIPStage) stop(_ context.Context) {
 	if err := g.mmdb.Close(); err != nil {
 		g.logger.Error("error while closing mmdb", "err", err)
 	}

@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prom-gen
+  namespace: ${NAMESPACE}
+spec:
+  replicas: ${PROM_GEN_REPLICAS}
+  selector:
+    matchLabels:
+      app: prom-gen
+  template:
+    metadata:
+      labels:
+        app: prom-gen
+    spec:
+      containers:
+        - name: prom-gen
+          image: prom-gen:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 9001
+              name: metrics
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prom-gen
+  namespace: ${NAMESPACE}
+  labels:
+    app: prom-gen
+spec:
+  selector:
+    app: prom-gen
+  ports:
+    - port: 9001
+      targetPort: 9001
+      name: metrics
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: prom-gen-a
+  namespace: ${NAMESPACE}
+  labels:
+    alloy-integration-test: "true"
+spec:
+  selector:
+    matchLabels:
+      app: prom-gen
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 5s
+      scrapeTimeout: 3s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: prom-gen-b
+  namespace: ${NAMESPACE}
+  labels:
+    alloy-integration-test: "true"
+spec:
+  selector:
+    matchLabels:
+      app: prom-gen
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 5s
+      scrapeTimeout: 3s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: prom-gen
+  namespace: ${NAMESPACE}
+  labels:
+    alloy-integration-test: "true"
+spec:
+  selector:
+    matchLabels:
+      app: prom-gen
+  endpoints:
+    - port: metrics
+      interval: 5s
+      scrapeTimeout: 3s
