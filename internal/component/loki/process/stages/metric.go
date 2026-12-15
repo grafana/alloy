@@ -191,9 +191,13 @@ func (m *metricStage) recordCounter(name string, counter *metric.Counters, label
 	case metric.CounterAdd:
 		f, err := getFloat(v)
 		if err != nil {
-			if debugEnabled(m.logger) {
-				m.logger.Debug("failed to convert extracted value to positive float", "metric", name, "err", err)
-			}
+			m.logger.Debug("failed to convert extracted value to positive float", "metric", name, "err", err)
+			return
+		}
+
+		// add panics on negative values.
+		if f < 0 {
+			m.logger.Debug("extracted value is negative, counters can only increase", "metric", name, "value", f)
 			return
 		}
 		counter.With(labels).Add(f)
