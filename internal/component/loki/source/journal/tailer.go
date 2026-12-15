@@ -3,86 +3,27 @@ package journal
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/grafana/dskit/backoff"
 	"github.com/grafana/loki/pkg/push"
 	jsoniter "github.com/json-iterator/go"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/relabel"
-	"golang.org/x/time/rate"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/loki/source/internal/positions"
 	"github.com/grafana/alloy/internal/component/loki/source/journal/internal/sdjournal"
 )
 
-type sendFunc func(ctx context.Context, entry loki.Entry) error
-
-func sendToV1(fanout *loki.Fanout) sendFunc {
-	return fanout.Send
-}
-
-var (
-	consumerBackoffConfig = backoff.Config{
-		MinBackoff: 1 * time.Millisecond,
-		MaxBackoff: 1 * time.Second,
-	}
-	// retryWarning limits the retry warning to once every 10 seconds so a stalled pipeline does not flood the logs.
-	retryWarning = rate.NewLimiter(rate.Every(10*time.Second), 1)
-)
-
-func sendToV2(logger *slog.Logger, c loki.Consumer) sendFunc {
-	// The batch is reused to reduce allocations, so each tailer needs its own sendToV2.
-	batch := loki.NewBatch()
-
-	return func(ctx context.Context, entry loki.Entry) error {
-		var retry *backoff.Backoff
-		for {
-			// Rebuild the batch on every attempt, since downstream may have modified it.
-			batch.Reset()
-			batch.AddEntry(entry.Labels, entry.Created(), entry.Entry)
-
-			// The error handling must follow the Consume contract, including the order of the checks.
-			err := c.Consume(ctx, batch)
-			if err == nil {
-				return nil
-			}
-
-			if ctx.Err() != nil {
-				return err
-			}
-
-			if !errors.Is(err, loki.ErrConsumerStopped) {
-				return fmt.Errorf("unexpected error from consumer, this is most likely a bug: %w", err)
-			}
-
-			if retry == nil {
-				retry = backoff.New(ctx, consumerBackoffConfig)
-			}
-
-			if retryWarning.Allow() {
-				logger.Warn("failed to send entry, retrying until it is accepted", "err", err, "retries", retry.NumRetries())
-			}
-
-			retry.Wait()
-			if !retry.Ongoing() {
-				return retry.Err()
-			}
-		}
-	}
-}
-
 type tailerOptions struct {
 	logger  *slog.Logger
 	metrics *metrics
-	send    sendFunc
+	batcher loki.Batcher
 
 	id  string
 	pos positions.Positions
@@ -104,7 +45,7 @@ func newTailerWithJournal(opts tailerOptions, journal journal) *tailer {
 
 	return &tailer{
 		journal: journal,
-		send:    opts.send,
+		batcher: opts.batcher,
 		logger:  opts.logger,
 		metrics: opts.metrics,
 
@@ -132,7 +73,7 @@ type tailer struct {
 	journal journal
 	logger  *slog.Logger
 	metrics *metrics
-	send    sendFunc
+	batcher loki.Batcher
 
 	rcs    []*relabel.Config
 	labels labels.Labels
@@ -150,6 +91,10 @@ type tailer struct {
 
 func (t *tailer) Start() {
 	t.wg.Go(func() {
+		// readCursor is the cursor of the last entry read. It is only stored in
+		// positions after a flush.
+		var readCursor string
+
 		for {
 			if t.ctx.Err() != nil {
 				return
@@ -157,6 +102,8 @@ func (t *tailer) Start() {
 
 			fields, cursor, err := t.journal.Next()
 			if errors.Is(err, sdjournal.ErrNoData) {
+				// Nothing more to read right now so we flush what we have.
+				t.flush(readCursor)
 				if err := t.journal.Wait(t.ctx); err != nil && !errors.Is(err, context.Canceled) {
 					t.logger.Error("failed waiting for journal entry", "err", err)
 					return
@@ -166,6 +113,7 @@ func (t *tailer) Start() {
 
 			if err != nil {
 				t.logger.Error("failed to read journal entry", "err", err)
+				t.flush(readCursor)
 				select {
 				case <-t.ctx.Done():
 					return
@@ -174,6 +122,9 @@ func (t *tailer) Start() {
 				}
 			}
 
+			// Set before the entry is processed so skipped entries
+			// also advance the cursor stored on the next flush.
+			readCursor = cursor
 			t.br.Reset(t.labels)
 
 			var line string
@@ -187,7 +138,6 @@ func (t *tailer) Start() {
 				bb, err := json.Marshal(m)
 				if err != nil {
 					t.logger.Error("could not marshal journal fields as JSON", "err", err)
-					t.pos.PutString(t.key, "", cursor)
 					continue
 				}
 				line = string(bb)
@@ -202,14 +152,12 @@ func (t *tailer) Start() {
 			if line == "" {
 				t.logger.Debug("received journal entry without MESSAGE field, skipping")
 				t.metrics.journalErrors.WithLabelValues(noMessageError).Inc()
-				t.pos.PutString(t.key, "", cursor)
 				continue
 			}
 
 			if !relabel.ProcessBuilder(t.br, t.rcs...) {
 				t.logger.Debug("journal entry dropped by relabel rules")
 				t.metrics.journalErrors.WithLabelValues(emptyLabelsError).Inc()
-				t.pos.PutString(t.key, "", cursor)
 				continue
 			}
 
@@ -224,7 +172,6 @@ func (t *tailer) Start() {
 			if len(lset) == 0 {
 				t.logger.Debug("received journal entry without labels")
 				t.metrics.journalErrors.WithLabelValues(emptyLabelsError).Inc()
-				t.pos.PutString(t.key, "", cursor)
 				continue
 			}
 
@@ -234,24 +181,36 @@ func (t *tailer) Start() {
 				ts = time.Now()
 			}
 
-			err = t.send(t.ctx, loki.NewEntry(lset, push.Entry{
+			full := t.batcher.Add(lset, push.Entry{
 				Timestamp: ts,
 				Line:      line,
-			}))
-			if err == nil {
-				t.metrics.journalLines.Inc()
-				t.pos.PutString(t.key, "", cursor)
-				continue
+			})
+			if full {
+				t.flush(readCursor)
 			}
-
-			if t.ctx.Err() != nil {
-				return
-			}
-
-			t.logger.Error("failed to send entry, dropping it", "err", err)
-			t.pos.PutString(t.key, "", cursor)
 		}
 	})
+}
+
+// flush delivers the entries added to the batcher and stores readCursor, the
+// cursor of the last entry read. If the tailer is stopped the entries are not
+// delivered and readCursor is not stored, so they are read again on the next
+// start. Other delivery errors drop the entries.
+func (t *tailer) flush(readCursor string) {
+	n, err := t.batcher.Flush(t.ctx)
+	if err != nil {
+		if t.ctx.Err() != nil {
+			return
+		}
+		t.logger.Error("failed to send entries, dropping them", "err", err)
+	}
+
+	t.metrics.journalLines.Add(float64(n))
+
+	// readCursor is empty until the first entry is successfully read.
+	if readCursor != "" {
+		t.pos.PutString(t.key, "", readCursor)
+	}
 }
 
 func (t *tailer) Stop() {
