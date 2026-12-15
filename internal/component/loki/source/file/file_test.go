@@ -840,6 +840,18 @@ func TestDeleteRecreateFile(t *testing.T) {
 	})
 }
 
+func runTests(t *testing.T, run func(t *testing.T, match FileMatch, env lokitest.Env)) {
+	t.Helper()
+
+	for _, m := range []FileMatch{{Enabled: false, SyncPeriod: 10 * time.Second}, {Enabled: true, SyncPeriod: 10 * time.Second}} {
+		t.Run(fmt.Sprintf("file match %t", m.Enabled), func(t *testing.T) {
+			lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
+				run(t, m, env)
+			})
+		})
+	}
+}
+
 func TestComponentV2(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
@@ -1003,18 +1015,6 @@ func TestComponentV2(t *testing.T) {
 	})
 }
 
-func runTests(t *testing.T, run func(t *testing.T, match FileMatch, env lokitest.Env)) {
-	t.Helper()
-
-	for _, m := range []FileMatch{{Enabled: false, SyncPeriod: 10 * time.Second}, {Enabled: true, SyncPeriod: 10 * time.Second}} {
-		t.Run(fmt.Sprintf("file match %t", m.Enabled), func(t *testing.T) {
-			lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
-				run(t, m, env)
-			})
-		})
-	}
-}
-
 func TestUnreadableFile(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
@@ -1086,59 +1086,256 @@ func TestUnreadableFile(t *testing.T) {
 				t.Skip(tt.skip)
 			}
 
-			for _, tailFromEnd := range []bool{false, true} {
-				name, want := "tail from start", tt.wantFromStart
+			runTailFromEndTests(t, func(t *testing.T, env lokitest.Env, tailFromEnd bool) {
+				want := tt.wantFromStart
 				if tailFromEnd {
-					name, want = "tail from end", tt.wantFromEnd
+					want = tt.wantFromEnd
 				}
 
-				t.Run(name, func(t *testing.T) {
-					lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
-						synctest.Test(t, func(t *testing.T) {
-							path := filepath.Join(t.TempDir(), "app.log")
-							f := tt.setup(t, path)
-							defer func() { f.Close() }()
+				path := filepath.Join(t.TempDir(), "app.log")
+				f := tt.setup(t, path)
+				defer func() { f.Close() }()
 
-							recv := env.NewReceiver(t)
-							env.Run(t, "loki.source.file", Arguments{
-								Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
-									"__path__": path,
-								})},
-								TailFromEnd: tailFromEnd,
-								ForwardTo:   []loki.LogsReceiver{recv},
-								FileWatch:   FileWatch{MinPollFrequency: 10 * time.Millisecond, MaxPollFrequency: 50 * time.Millisecond},
-								FileMatch:   FileMatch{Enabled: false, SyncPeriod: 10 * time.Second},
-							})
-
-							// Fake time only advances while every goroutine is blocked, so each sleep
-							// lets the tailer poll and act on the previous step.
-							time.Sleep(time.Second)
-
-							_, err := f.WriteString("before\n")
-							require.NoError(t, err)
-							time.Sleep(time.Second)
-
-							f = tt.fail(t, f, path)
-							_, err = f.WriteString("during\n")
-							require.NoError(t, err)
-							time.Sleep(time.Second)
-
-							f = tt.restore(t, f, path)
-							time.Sleep(time.Second)
-
-							_, err = f.WriteString("after\n")
-							require.NoError(t, err)
-							time.Sleep(time.Second)
-
-							var lines []string
-							for _, entry := range recv.Entries() {
-								lines = append(lines, entry.Line)
-							}
-							require.Equal(t, want, lines)
-						})
-					})
+				recv := env.NewReceiver(t)
+				env.Run(t, "loki.source.file", Arguments{
+					Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+						"__path__": path,
+					})},
+					TailFromEnd: tailFromEnd,
+					ForwardTo:   []loki.LogsReceiver{recv},
+					FileWatch:   FileWatch{MinPollFrequency: 10 * time.Millisecond, MaxPollFrequency: 50 * time.Millisecond},
+					FileMatch:   FileMatch{Enabled: false, SyncPeriod: 10 * time.Second},
 				})
+
+				// Fake time only advances while every goroutine is blocked, so each sleep
+				// lets the tailer poll and act on the previous step.
+				time.Sleep(time.Second)
+
+				_, err := f.WriteString("before\n")
+				require.NoError(t, err)
+				time.Sleep(time.Second)
+
+				f = tt.fail(t, f, path)
+				_, err = f.WriteString("during\n")
+				require.NoError(t, err)
+				time.Sleep(time.Second)
+
+				f = tt.restore(t, f, path)
+				time.Sleep(time.Second)
+
+				_, err = f.WriteString("after\n")
+				require.NoError(t, err)
+				time.Sleep(time.Second)
+
+				var lines []string
+				for _, entry := range recv.Entries() {
+					lines = append(lines, entry.Line)
+				}
+				require.Equal(t, want, lines)
+			})
+		})
+	}
+}
+
+func TestRestart(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	type testCase struct {
+		name string
+		// skip is the reason to skip the test.
+		skip string
+		// initial is the file content before the first run.
+		initial string
+		// wantFirst is the lines expected from the first run with tail_from_end disabled.
+		// With it enabled the first run reads nothing.
+		wantFirst []string
+		// whileStopped changes the file between the two runs and returns the file to write to.
+		whileStopped func(t *testing.T, f *os.File, path string) *os.File
+		// want is the lines expected from the second run.
+		want []string
+	}
+
+	tests := []testCase{
+		{
+			name:    "empty file appended",
+			initial: "",
+			whileStopped: func(t *testing.T, f *os.File, path string) *os.File {
+				_, err := f.WriteString("while stopped\n")
+				require.NoError(t, err)
+				return f
+			},
+			want: []string{"while stopped", "after"},
+		},
+		{
+			name:      "appended",
+			initial:   "old line\n",
+			wantFirst: []string{"old line"},
+			whileStopped: func(t *testing.T, f *os.File, path string) *os.File {
+				_, err := f.WriteString("while stopped\n")
+				require.NoError(t, err)
+				return f
+			},
+			want: []string{"while stopped", "after"},
+		},
+		{
+			name:      "partial line completed",
+			initial:   "old line\npar",
+			wantFirst: []string{"old line"},
+			whileStopped: func(t *testing.T, f *os.File, path string) *os.File {
+				_, err := f.WriteString("tial\n")
+				require.NoError(t, err)
+				return f
+			},
+			want: []string{"partial", "after"},
+		},
+		{
+			name:      "truncated to smaller",
+			initial:   "old line\n",
+			wantFirst: []string{"old line"},
+			whileStopped: func(t *testing.T, f *os.File, path string) *os.File {
+				require.NoError(t, f.Truncate(0))
+				_, err := f.WriteString("new\n")
+				require.NoError(t, err)
+				return f
+			},
+			want: []string{"new", "after"},
+		},
+		{
+			name:      "rotated to smaller",
+			initial:   "old line\n",
+			wantFirst: []string{"old line"},
+			whileStopped: func(t *testing.T, f *os.File, path string) *os.File {
+				require.NoError(t, f.Close())
+				require.NoError(t, os.Rename(path, path+".1"))
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				require.NoError(t, err)
+				_, err = f.WriteString("new\n")
+				require.NoError(t, err)
+				return f
+			},
+			want: []string{"new", "after"},
+		},
+		{
+			name:      "truncated to larger",
+			skip:      "truncation can't be detected on restart once the file is larger than the stored offset, see https://github.com/grafana/alloy/issues/5367",
+			initial:   "old line\n",
+			wantFirst: []string{"old line"},
+			whileStopped: func(t *testing.T, f *os.File, path string) *os.File {
+				require.NoError(t, f.Truncate(0))
+				_, err := f.WriteString("new line that is longer\n")
+				require.NoError(t, err)
+				return f
+			},
+			want: []string{"new line that is longer", "after"},
+		},
+		{
+			name:      "rotated to larger",
+			skip:      "a different file at the path can't be detected on restart, see https://github.com/grafana/alloy/issues/5367",
+			initial:   "old line\n",
+			wantFirst: []string{"old line"},
+			whileStopped: func(t *testing.T, f *os.File, path string) *os.File {
+				require.NoError(t, f.Close())
+				require.NoError(t, os.Rename(path, path+".1"))
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				require.NoError(t, err)
+				_, err = f.WriteString("new line that is longer\n")
+				require.NoError(t, err)
+				return f
+			},
+			want: []string{"new line that is longer", "after"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.skip != "" {
+				t.Skip(tt.skip)
 			}
+
+			runTailFromEndTests(t, func(t *testing.T, env lokitest.Env, tailFromEnd bool) {
+				wantFirst := tt.wantFirst
+				if tailFromEnd {
+					wantFirst = nil
+				}
+
+				path := filepath.Join(t.TempDir(), "app.log")
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				require.NoError(t, err)
+				defer func() { f.Close() }()
+
+				_, err = f.WriteString(tt.initial)
+				require.NoError(t, err)
+
+				// Share the data path so the second run reads the positions the first one saved.
+				dataPath := t.TempDir()
+				withDataPath := func(o component.Options) component.Options {
+					o.DataPath = dataPath
+					return o
+				}
+
+				args := func(recv loki.LogsReceiver) Arguments {
+					return Arguments{
+						Targets: []discovery.Target{discovery.NewTargetFromMap(map[string]string{
+							"__path__": path,
+						})},
+						TailFromEnd: tailFromEnd,
+						ForwardTo:   []loki.LogsReceiver{recv},
+						FileWatch:   FileWatch{MinPollFrequency: 10 * time.Millisecond, MaxPollFrequency: 50 * time.Millisecond},
+						FileMatch:   FileMatch{Enabled: false, SyncPeriod: 10 * time.Second},
+					}
+				}
+
+				first := env.NewReceiver(t)
+				_, stop := env.Run(t, "loki.source.file", args(first), withDataPath)
+
+				// Fake time only advances while every goroutine is blocked, so each sleep
+				// lets the tailer poll and act on the previous step.
+				time.Sleep(time.Second)
+				stop()
+
+				f = tt.whileStopped(t, f, path)
+
+				second := env.NewReceiver(t)
+				_, stop = env.Run(t, "loki.source.file", args(second), withDataPath)
+				defer stop()
+				time.Sleep(time.Second)
+
+				_, err = f.WriteString("after\n")
+				require.NoError(t, err)
+				time.Sleep(time.Second)
+
+				var firstLines []string
+				for _, entry := range first.Entries() {
+					firstLines = append(firstLines, entry.Line)
+				}
+				require.Equal(t, wantFirst, firstLines)
+
+				var secondLines []string
+				for _, entry := range second.Entries() {
+					secondLines = append(secondLines, entry.Line)
+				}
+				require.Equal(t, tt.want, secondLines)
+			})
+		})
+	}
+}
+
+// runTailFromEndTests runs fn in a synctest bubble once with tail_from_end disabled and once enabled.
+func runTailFromEndTests(t *testing.T, fn func(t *testing.T, env lokitest.Env, tailFromEnd bool)) {
+	t.Helper()
+
+	for _, tailFromEnd := range []bool{false, true} {
+		name := "tail from start"
+		if tailFromEnd {
+			name = "tail from end"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
+				synctest.Test(t, func(t *testing.T) {
+					fn(t, env, tailFromEnd)
+				})
+			})
 		})
 	}
 }
