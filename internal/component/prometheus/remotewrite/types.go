@@ -150,6 +150,10 @@ func (r *EndpointOptions) Validate() error {
 		return fmt.Errorf("invalid protobuf_message %q for endpoint %q: %w", r.ProtobufMessage, r.Name, err)
 	}
 
+	if r.MetadataOptions != nil && r.MetadataOptions.OmitUnchangedHelp && r.ProtobufMessage != PrometheusProtobufMessageV2 {
+		return fmt.Errorf("metadata_config.omit_unchanged_help requires protobuf_message %q for endpoint %q", PrometheusProtobufMessageV2, r.Name)
+	}
+
 	return nil
 }
 
@@ -197,6 +201,7 @@ type MetadataOptions struct {
 	Send              bool          `alloy:"send,attr,optional"`
 	SendInterval      time.Duration `alloy:"send_interval,attr,optional"`
 	MaxSamplesPerSend int           `alloy:"max_samples_per_send,attr,optional"`
+	OmitUnchangedHelp bool          `alloy:"omit_unchanged_help,attr,optional"`
 }
 
 // SetToDefault implements syntax.Defaulter.
@@ -215,6 +220,7 @@ func (o *MetadataOptions) toPrometheusType() config.MetadataConfig {
 		Send:              o.Send,
 		SendInterval:      model.Duration(o.SendInterval),
 		MaxSamplesPerSend: o.MaxSamplesPerSend,
+		OmitUnchangedHelp: o.OmitUnchangedHelp,
 	}
 }
 

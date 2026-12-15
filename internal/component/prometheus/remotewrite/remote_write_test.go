@@ -255,120 +255,146 @@ func TestSend(t *testing.T) {
 	}
 }
 
-// The metadata should be sent again on every remote write HTTP request, even if it hasn't changed.
+// With omit_unchanged_help enabled, an unchanged help text is only sent on the first remote write HTTP request.
+// Otherwise the metadata is sent again on every request.
 func TestMetadataResend_V2(t *testing.T) {
-	// We need to use a future timestamp since remote_write will ignore any
-	// sample which is earlier than the time when it started. Adding a minute
-	// ensures that our samples will never get ignored.
-	startTimestamp := time.Now().Add(time.Hour).UnixMilli()
+	for _, tt := range []struct {
+		name              string
+		omitUnchangedHelp bool
+	}{
+		{name: "omit_unchanged_help enabled omits unchanged help", omitUnchangedHelp: true},
+		{name: "omit_unchanged_help disabled sends help on every request", omitUnchangedHelp: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			omitUnchangedHelp := tt.omitUnchangedHelp
+			// We need to use a future timestamp since remote_write will ignore any
+			// sample which is earlier than the time when it started. Adding a minute
+			// ensures that our samples will never get ignored.
+			startTimestamp := time.Now().Add(time.Hour).UnixMilli()
 
-	// Load expected response and metrics templates from testdata
-	testdataDir := filepath.Join("testdata", "TestMetadataResend_V2")
-	expectedResponseBytes, err := os.ReadFile(filepath.Join(testdataDir, "expected_response.json"))
-	require.NoError(t, err)
-	expectedResponseTemplate := string(expectedResponseBytes)
+			// Load expected response and metrics templates from testdata
+			testdataDir := filepath.Join("testdata", "TestMetadataResend_V2")
+			expectedResponseBytes, err := os.ReadFile(filepath.Join(testdataDir, "expected_response.json"))
+			require.NoError(t, err)
+			expectedResponseTemplate := string(expectedResponseBytes)
 
-	expectedMetricsBytes, err := os.ReadFile(filepath.Join(testdataDir, "expected_metrics.txt"))
-	require.NoError(t, err)
-	expectedMetricsBytes = normalizeLineEndings(expectedMetricsBytes)
-	expectedMetricsTemplate := string(expectedMetricsBytes)
+			expectedHelpOmittedResponseBytes, err := os.ReadFile(filepath.Join(testdataDir, "expected_response_help_omitted.json"))
+			require.NoError(t, err)
+			expectedHelpOmittedResponseTemplate := string(expectedHelpOmittedResponseBytes)
 
-	writeResult := make(chan string)
-	responseStats := remote.WriteResponseStats{
-		Samples: 1,
-	}
+			expectedMetricsBytes, err := os.ReadFile(filepath.Join(testdataDir, "expected_metrics.txt"))
+			require.NoError(t, err)
+			expectedMetricsBytes = normalizeLineEndings(expectedMetricsBytes)
+			expectedMetricsTemplate := string(expectedMetricsBytes)
 
-	// Create a remote_write server which forwards any received payloads to the
-	// writeResult channel.
-	srv := newTestServer(t, writeResult, RemoteWriteVersionV2, &responseStats)
-	defer srv.Close()
-
-	cfg := fmt.Sprintf(`
-	external_labels = {
-		cluster = "local",
-	}
-	endpoint {
-		name           = "test-url"
-		url            = "%s/api/v1/write"
-		send_native_histograms = true
-		protobuf_message = "io.prometheus.write.v2.Request"
-
-		queue_config {
-			// The WAL watcher should send the expected number of samples as soon as it gets them.
-			// That way all samples are sent in one batch and the RW request can be tested for all samples.
-			// Also, the test is not slowed down by the WAL watcher sending samples due to a timeout
-			// caused by waiting for an unnecessarily large number of samples.
-			max_samples_per_send = 1
-			batch_send_deadline = "1m"
-		}
-}
-`,
-		srv.URL)
-
-	// Create our component and wait for it to start running, so we can write
-	// metrics to the WAL.
-	args := testArgs(t, cfg)
-	tc, err := componenttest.NewControllerFromID(util.TestLogger(t), "prometheus.remote_write")
-	require.NoError(t, err)
-
-	promRegistry := prometheus.NewRegistry()
-	tc.PromRegistry = promRegistry
-
-	go func() {
-		err = tc.Run(componenttest.TestContext(t), args)
-		require.NoError(t, err)
-	}()
-	require.NoError(t, tc.WaitRunning(5*time.Second))
-
-	for i := 0; i < 3; i++ {
-		t.Run(fmt.Sprintf("Send %d", i+1), func(t *testing.T) {
-			currentTimestamp := startTimestamp + int64(i*1000)
-			expectedResponse := strings.ReplaceAll(expectedResponseTemplate, "\"__TIMESTAMP__\"", strconv.FormatInt(currentTimestamp, 10))
-
-			currentValue := float64(i + 1)
-			expectedResponse = strings.ReplaceAll(expectedResponse, "\"__VALUE__\"", strconv.FormatFloat(currentValue, 'f', -1, 64))
-
-			expectedMetrics := strings.ReplaceAll(expectedMetricsTemplate, "__MIMIR_RW_URL__", srv.URL)
-			expectedMetrics = strings.ReplaceAll(expectedMetrics, "__ITERATION__", strconv.Itoa(i+1))
-
-			sendMetrics(t, tc, []Appendable{
-				&Sample{
-					Labels: labels.FromStrings("foo", "bar"),
-					Time:   currentTimestamp,
-					Value:  currentValue,
-				},
-				&Metadata{
-					Labels: labels.FromStrings("foo", "bar"),
-					Metadata: metadata.Metadata{
-						Type: model.MetricTypeCounter,
-						Help: "test metric foo",
-					},
-				}},
-			)
-
-			select {
-			case <-time.After(120 * time.Second):
-				require.FailNow(t, "timed out waiting for metrics")
-			case actual := <-writeResult:
-				require.JSONEq(t, expectedResponse, actual)
+			writeResult := make(chan string)
+			responseStats := remote.WriteResponseStats{
+				Samples: 1,
 			}
 
-			require.EventuallyWithT(t, func(c *assert.CollectT) {
-				err = testutil.GatherAndCompare(
-					promRegistry,
-					strings.NewReader(expectedMetrics),
-					"prometheus_remote_storage_metadata_failed_total",
-					"prometheus_remote_storage_metadata_retried_total",
-					"prometheus_remote_storage_metadata_total",
-					"prometheus_remote_storage_samples_failed_total",
-					"prometheus_remote_storage_samples_pending",
-					"prometheus_remote_storage_samples_retried_total",
-					"prometheus_remote_storage_samples_total",
-					"prometheus_remote_write_wal_metadata_updates_total",
-					"prometheus_remote_write_wal_samples_appended_total",
-				)
-				require.NoError(c, err)
-			}, 10*time.Second, 100*time.Millisecond)
+			// Create a remote_write server which forwards any received payloads to the
+			// writeResult channel.
+			srv := newTestServer(t, writeResult, RemoteWriteVersionV2, &responseStats)
+			defer srv.Close()
+
+			cfg := fmt.Sprintf(`
+		external_labels = {
+			cluster = "local",
+		}
+		endpoint {
+			name           = "test-url"
+			url            = "%s/api/v1/write"
+			send_native_histograms = true
+			protobuf_message = "io.prometheus.write.v2.Request"
+
+			metadata_config {
+				omit_unchanged_help = %t
+			}
+
+			queue_config {
+				// The WAL watcher should send the expected number of samples as soon as it gets them.
+				// That way all samples are sent in one batch and the RW request can be tested for all samples.
+				// Also, the test is not slowed down by the WAL watcher sending samples due to a timeout
+				// caused by waiting for an unnecessarily large number of samples.
+				max_samples_per_send = 1
+				batch_send_deadline = "1m"
+			}
+	}
+	`,
+				srv.URL, omitUnchangedHelp)
+
+			// Create our component and wait for it to start running, so we can write
+			// metrics to the WAL.
+			args := testArgs(t, cfg)
+			tc, err := componenttest.NewControllerFromID(util.TestLogger(t), "prometheus.remote_write")
+			require.NoError(t, err)
+
+			promRegistry := prometheus.NewRegistry()
+			tc.PromRegistry = promRegistry
+
+			go func() {
+				err = tc.Run(componenttest.TestContext(t), args)
+				require.NoError(t, err)
+			}()
+			require.NoError(t, tc.WaitRunning(5*time.Second))
+
+			for i := 0; i < 3; i++ {
+				t.Run(fmt.Sprintf("Send %d", i+1), func(t *testing.T) {
+					currentTimestamp := startTimestamp + int64(i*1000)
+					// With omit_unchanged_help the help is only sent on the first request, as it does not change.
+					responseTemplate := expectedResponseTemplate
+					if omitUnchangedHelp && i > 0 {
+						responseTemplate = expectedHelpOmittedResponseTemplate
+					}
+					expectedResponse := strings.ReplaceAll(responseTemplate, "\"__TIMESTAMP__\"", strconv.FormatInt(currentTimestamp, 10))
+
+					currentValue := float64(i + 1)
+					expectedResponse = strings.ReplaceAll(expectedResponse, "\"__VALUE__\"", strconv.FormatFloat(currentValue, 'f', -1, 64))
+
+					expectedMetrics := strings.ReplaceAll(expectedMetricsTemplate, "__MIMIR_RW_URL__", srv.URL)
+					expectedMetrics = strings.ReplaceAll(expectedMetrics, "__ITERATION__", strconv.Itoa(i+1))
+
+					sendMetrics(t, tc, []Appendable{
+						&Sample{
+							Labels: labels.FromStrings("foo", "bar"),
+							Time:   currentTimestamp,
+							Value:  currentValue,
+						},
+						&Metadata{
+							Labels: labels.FromStrings("foo", "bar"),
+							Metadata: metadata.Metadata{
+								Type: model.MetricTypeCounter,
+								Help: "test metric foo",
+							},
+						}},
+					)
+
+					select {
+					case <-time.After(120 * time.Second):
+						require.FailNow(t, "timed out waiting for metrics")
+					case actual := <-writeResult:
+						require.JSONEq(t, expectedResponse, actual)
+					}
+
+					require.EventuallyWithT(t, func(c *assert.CollectT) {
+						err = testutil.GatherAndCompare(
+							promRegistry,
+							strings.NewReader(expectedMetrics),
+							"prometheus_remote_storage_metadata_failed_total",
+							"prometheus_remote_storage_metadata_retried_total",
+							"prometheus_remote_storage_metadata_total",
+							"prometheus_remote_storage_samples_failed_total",
+							"prometheus_remote_storage_samples_pending",
+							"prometheus_remote_storage_samples_retried_total",
+							"prometheus_remote_storage_samples_total",
+							"prometheus_remote_write_wal_metadata_updates_total",
+							"prometheus_remote_write_wal_samples_appended_total",
+						)
+						require.NoError(c, err)
+					}, 10*time.Second, 100*time.Millisecond)
+				})
+			}
+
 		})
 	}
 }

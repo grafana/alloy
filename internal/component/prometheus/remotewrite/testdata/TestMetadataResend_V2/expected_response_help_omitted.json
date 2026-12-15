@@ -1,0 +1,30 @@
+{
+    "symbols": [
+        "",
+        "cluster",
+        "local",
+        "foo",
+        "bar"
+    ],
+    "timeseries": [
+        {
+            "labels_refs": [
+                1,
+                2,
+                3,
+                4
+            ],
+            "samples": [
+                {
+                    "value": "__VALUE__",
+                    "timestamp": "__TIMESTAMP__"
+                }
+            ],
+            "histograms": null,
+            "exemplars": null,
+            "metadata": {
+                "type": 1
+            }
+        }
+    ]
+}

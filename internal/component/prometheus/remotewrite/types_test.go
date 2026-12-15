@@ -109,6 +109,38 @@ func TestAlloyConfig(t *testing.T) {
 			}),
 		},
 		{
+			testName: "Endpoint_MetadataConfig_OmitUnchangedHelp",
+			cfg: `
+			endpoint {
+				url = "http://0.0.0.0:11111/api/v1/write"
+				protobuf_message = "io.prometheus.write.v2.Request"
+
+				metadata_config {
+					omit_unchanged_help = true
+					send_interval       = "5m"
+				}
+			}
+			`,
+			expectedCfg: expectedCfg(func(c *config.Config) {
+				c.RemoteWriteConfigs[0].ProtobufMessage = remote.WriteV2MessageType
+				c.RemoteWriteConfigs[0].MetadataConfig.OmitUnchangedHelp = true
+				c.RemoteWriteConfigs[0].MetadataConfig.SendInterval = model.Duration(5 * time.Minute)
+			}),
+		},
+		{
+			testName: "Endpoint_MetadataConfig_OmitUnchangedHelp_RequiresV2",
+			cfg: `
+			endpoint {
+				url = "http://0.0.0.0:11111/api/v1/write"
+
+				metadata_config {
+					omit_unchanged_help = true
+				}
+			}
+			`,
+			errorMsg: `metadata_config.omit_unchanged_help requires protobuf_message "io.prometheus.write.v2.Request"`,
+		},
+		{
 			testName: "Endpoint_ProtobufMessage_Invalid",
 			cfg: `
 			endpoint {

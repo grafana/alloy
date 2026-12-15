@@ -179,11 +179,19 @@ You must configure exactly one of the [`managed_identity`](#managed_identity), [
 
 ### `metadata_config`
 
-| Name                   | Type       | Description                                                         | Default | Required |
-|------------------------|------------|---------------------------------------------------------------------|---------|----------|
-| `max_samples_per_send` | `number`   | Maximum number of metadata samples to send to the endpoint at once. | `2000`  | no       |
-| `send_interval`        | `duration` | How frequently metric metadata is sent to the endpoint.             | `"1m"`  | no       |
-| `send`                 | `bool`     | Controls whether metric metadata is sent to the endpoint.           | `true`  | no       |
+| Name                   | Type       | Description                                                                                                                     | Default | Required |
+|------------------------|------------|---------------------------------------------------------------------------------------------------------------------------------|---------|----------|
+| `max_samples_per_send` | `number`   | Maximum number of metadata samples to send to the endpoint at once.                                                             | `2000`  | no       |
+| `omit_unchanged_help`  | `bool`     | (Experimental) Only send the help text of a series when it changes or after `send_interval`. Requires Remote Write v2.          | `false` | no       |
+| `send_interval`        | `duration` | How frequently metric metadata is sent to the endpoint. With `omit_unchanged_help`, how frequently help text is sent again.     | `"1m"`  | no       |
+| `send`                 | `bool`     | Controls whether metric metadata is sent to the endpoint.                                                                       | `true`  | no       |
+
+`omit_unchanged_help` requires `protobuf_message` to be `io.prometheus.write.v2.Request`.
+When you set it to `true`, the endpoint sends the help text of a series when the help text changes, and again every `send_interval`.
+All other requests leave the help reference empty, which receivers that retain help text read as unchanged.
+The endpoint sends `""` (two double quote characters) as the help text to clear it.
+Enable `omit_unchanged_help` only if your receiver retains help text between requests.
+A receiver that doesn't retain it shows an empty help text for the series until the next resend.
 
 ### `oauth2`
 
