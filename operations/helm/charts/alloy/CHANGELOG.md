@@ -1,5 +1,4 @@
 # Changelog
-# Changelog
 
 ## [1.17.0](https://github.com/grafana/alloy/compare/helm-chart/1.16.0...helm-chart/1.17.0) (2026-12-14)
 
