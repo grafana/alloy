@@ -64,6 +64,12 @@ func NewHistograms(name string, config *HistogramConfig) *Histograms {
 
 // With returns the histogram associated with a stream labelset.
 func (h *Histograms) With(labels model.LabelSet) prometheus.Histogram {
+	// "le" is reserved for bucket bounds and prometheus.NewHistogram panics on it.
+	// Drop it before the lookup so entries differing only in "le" share a series.
+	if _, ok := labels[model.BucketLabel]; ok {
+		labels = labels.Clone()
+		delete(labels, model.BucketLabel)
+	}
 	return h.metricVec.With(labels).(prometheus.Histogram)
 }
 
