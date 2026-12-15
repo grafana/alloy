@@ -147,7 +147,7 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 	now := c.now()
 	if len(hashes) == 0 {
 		// query_metrics is enabled but nothing is tracked yet: emit nothing.
-		c.pruneThrottle(now)
+		c.lastEmissionByQuery.PruneExpired(now)
 		return nil
 	}
 
@@ -210,7 +210,7 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 		return err
 	}
 
-	c.pruneThrottle(now)
+	c.lastEmissionByQuery.PruneExpired(now)
 	return nil
 }
 
@@ -494,11 +494,6 @@ func isSQLServerTypeStart(char byte) bool {
 		char >= 'a' && char <= 'z' ||
 		char >= 'A' && char <= 'Z' ||
 		char == '_'
-}
-
-// pruneThrottle drops entries whose last emission was at least EmitInterval ago.
-func (c *QueryDetails) pruneThrottle(now time.Time) {
-	c.lastEmissionByQuery.PruneExpired(now)
 }
 
 // buildQueryTextStatement returns the Query Store query text statement plus

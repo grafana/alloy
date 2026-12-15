@@ -171,7 +171,7 @@ func (c *QueryDetails) tablesFromEventsStatements(ctx context.Context) error {
 		return fmt.Errorf("failed to iterate over samples result set: %w", err)
 	}
 
-	c.pruneThrottle(now)
+	c.lastEmissionByQuery.PruneExpired(now)
 	return nil
 }
 
@@ -240,11 +240,6 @@ func (c *QueryDetails) tableRegistryContainsAny(schemas map[string]struct{}) boo
 		}
 	}
 	return false
-}
-
-// pruneThrottle drops entries whose last emission was at least EmitInterval ago
-func (c *QueryDetails) pruneThrottle(now time.Time) {
-	c.lastEmissionByQuery.PruneExpired(now)
 }
 
 func (c *QueryDetails) tryParseTableNames(sqlText, fallbackSqlText string) ([]string, error) {

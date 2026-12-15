@@ -204,7 +204,7 @@ func (c *QueryDetails) fetchAndAssociate(ctx context.Context) error {
 		return err
 	}
 
-	c.pruneThrottle(now)
+	c.lastEmissionByQuery.PruneExpired(now)
 	return nil
 }
 
@@ -282,11 +282,6 @@ func (c *QueryDetails) anySchemaAvailable(database database, missingSchemas map[
 		}
 	}
 	return false
-}
-
-// pruneThrottle drops entries whose last emission was at least EmitInterval ago
-func (c *QueryDetails) pruneThrottle(now time.Time) {
-	c.lastEmissionByQuery.PruneExpired(now)
 }
 
 func tokenizeTableNames(normalizer *sqllexer.Normalizer, sqlText string) ([]string, error) {
