@@ -2055,6 +2055,45 @@ func Test_TableRegistry_SchemasForDatabase(t *testing.T) {
 	})
 }
 
+func Test_TableRegistry_HasSchema(t *testing.T) {
+	t.Run("returns true for a schema present in the database", func(t *testing.T) {
+		tr := NewTableRegistry()
+		tr.SetTablesForDatabase("mydb", []*tableInfo{
+			{database: "mydb", schema: "public", tableName: "users"},
+		})
+
+		assert.True(t, tr.HasSchema("mydb", "public"))
+	})
+
+	t.Run("returns false for a schema absent from the database", func(t *testing.T) {
+		tr := NewTableRegistry()
+		tr.SetTablesForDatabase("mydb", []*tableInfo{
+			{database: "mydb", schema: "public", tableName: "users"},
+		})
+
+		assert.False(t, tr.HasSchema("mydb", "catalog"))
+	})
+
+	t.Run("returns false for an unknown database", func(t *testing.T) {
+		tr := NewTableRegistry()
+		tr.SetTablesForDatabase("mydb", []*tableInfo{
+			{database: "mydb", schema: "public", tableName: "users"},
+		})
+
+		assert.False(t, tr.HasSchema("otherdb", "public"))
+	})
+
+	t.Run("matches schema names exactly", func(t *testing.T) {
+		tr := NewTableRegistry()
+		tr.SetTablesForDatabase("mydb", []*tableInfo{
+			{database: "mydb", schema: "CaseSensitive", tableName: "users"},
+		})
+
+		assert.True(t, tr.HasSchema("mydb", "CaseSensitive"))
+		assert.False(t, tr.HasSchema("mydb", "casesensitive"))
+	})
+}
+
 func Test_SchemaDetails_populates_TableRegistry(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
 

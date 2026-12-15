@@ -32,4 +32,4 @@ Strings resulting from calls to `convert.nonsensitive` are displayed in plain te
 "Hello, world!"
 ```
 
-[secret]: ../../../get-started/configuration-syntax/expressions/types_and_values/#secrets
+[secret]: ../../../get-started/expressions/types_and_values/#secrets

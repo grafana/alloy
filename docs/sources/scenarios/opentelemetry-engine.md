@@ -1,6 +1,6 @@
 ---
 canonical: https://grafana.com/docs/alloy/latest/scenarios/opentelemetry-engine/
-description: Runnable scenarios that use the Alloy OpenTelemetry Engine to run OpenTelemetry Collector configurations
+description: Run OpenTelemetry Collector configurations with the Alloy OpenTelemetry Engine
 menuTitle: OpenTelemetry Engine
 review_date: 2026-11-17
 title: Alloy OpenTelemetry Engine scenarios

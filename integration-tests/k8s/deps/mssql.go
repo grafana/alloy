@@ -12,7 +12,6 @@ import (
 var mssqlManifest string
 
 const (
-	mssqlImage    = "mcr.microsoft.com/mssql/server:2022-latest"
 	mssqlSelector = "app=mssql"
 )
 
@@ -40,15 +39,15 @@ func (m *MSSQL) Install(_ *harness.TestContext) error {
 	if m.opts.Namespace == "" {
 		return fmt.Errorf("mssql namespace is required")
 	}
-	if err := ensureKindImage(mssqlImage); err != nil {
+	if err := ensureKindImages(mssqlManifest); err != nil {
 		return err
 	}
+	m.installed = true
 	if err := util.Step("apply mssql manifest", func() error {
 		return harness.ApplyManifest(m.opts.Namespace, mssqlManifest)
 	}); err != nil {
 		return err
 	}
-	m.installed = true
 	return util.Step("wait for mssql pod ready", func() error {
 		return harness.WaitForReady(m.opts.Namespace, mssqlSelector)
 	})

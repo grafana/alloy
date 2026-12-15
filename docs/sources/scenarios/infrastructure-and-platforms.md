@@ -5,7 +5,7 @@ aliases:
   - ../monitor/monitor-linux/ # /docs/alloy/latest/monitor/monitor-linux/
   - ../monitor/monitor-windows/ # /docs/alloy/latest/monitor/monitor-windows/
 canonical: https://grafana.com/docs/alloy/latest/scenarios/infrastructure-and-platforms/
-description: Runnable scenarios that monitor hosts, containers, network devices, cloud providers, and Kubernetes with Grafana Alloy
+description: Monitor Linux and Windows hosts, Docker containers, Kubernetes, network devices, and cloud providers with Grafana Alloy
 menuTitle: Infrastructure and platforms
 review_date: 2026-11-17
 title: Infrastructure and platform scenarios

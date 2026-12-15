@@ -11,6 +11,7 @@ import (
 )
 
 func applyAutoMemLimit(l *logging.Logger) error {
-	_, err := memlimit.SetGoMemLimitWithOpts(memlimit.WithLogger(slog.New(l.Handler())))
+	provider := providerFromEnv(memlimit.FromCgroup)
+	_, err := memlimit.Set(memlimit.WithProvider(provider), memlimit.WithLogger(slog.New(l.Handler())))
 	return err
 }

@@ -35,15 +35,10 @@ func toSnmpExporter(config *snmp_exporter.Config) *snmp.Arguments {
 	walkParams := make([]snmp.WalkParam, len(config.WalkParams))
 	index := 0
 	for name, p := range config.WalkParams {
-		retries := 0
-		if p.Retries != nil {
-			retries = *p.Retries
-		}
-
 		walkParams[index] = snmp.WalkParam{
 			Name:                    common.SanitizeIdentifierPanics(name),
 			MaxRepetitions:          p.MaxRepetitions,
-			Retries:                 retries,
+			Retries:                 p.Retries,
 			Timeout:                 p.Timeout,
 			UseUnconnectedUDPSocket: p.UseUnconnectedUDPSocket,
 		}
@@ -86,15 +81,10 @@ func toSnmpExporterV2(config *snmp_exporter_v2.Config) *snmp.Arguments {
 	walkParams := make([]snmp.WalkParam, len(config.WalkParams))
 	index := 0
 	for name, p := range config.WalkParams {
-		retries := 0
-		if p.Retries != nil {
-			retries = *p.Retries
-		}
-
 		walkParams[index] = snmp.WalkParam{
 			Name:                    common.SanitizeIdentifierPanics(name),
 			MaxRepetitions:          p.MaxRepetitions,
-			Retries:                 retries,
+			Retries:                 p.Retries,
 			Timeout:                 p.Timeout,
 			UseUnconnectedUDPSocket: p.UseUnconnectedUDPSocket,
 		}

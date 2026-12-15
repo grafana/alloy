@@ -15,7 +15,8 @@ import (
 
 // Dependency is implemented by every test fixture. Install must block
 // until the dep is usable so "Install returned" means "ready". Cleanup
-// is best-effort.
+// is best-effort, and also runs when Install failed part way, so it must
+// tolerate whatever Install left behind.
 type Dependency interface {
 	Name() string
 	Install(*TestContext) error
@@ -99,11 +100,13 @@ func (ctx *TestContext) cleanup(t *testing.T) {
 }
 
 func (ctx *TestContext) AddDependency(t *testing.T, dep Dependency) {
+	// Track the dep before Install so a failed or partial install is still
+	// cleaned up.
+	ctx.dependencies = append(ctx.dependencies, dep)
 	err := util.Step("install dep "+dep.Name(), func() error { return dep.Install(ctx) })
 	if err != nil {
 		t.Fatalf("install dependency %q: %v", dep.Name(), err)
 	}
-	ctx.dependencies = append(ctx.dependencies, dep)
 }
 
 func (ctx *TestContext) AddDiagnosticHook(name string, fn func(context.Context) error) {

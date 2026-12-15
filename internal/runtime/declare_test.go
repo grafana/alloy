@@ -328,6 +328,43 @@ func TestDeclare(t *testing.T) {
 			`,
 			expected: 10,
 		},
+		{
+			name: "EmptyDeclare",
+			config: `
+			declare "empty" { }
+
+			empty "myModule" { }
+
+			testcomponents.count "inc" {
+				frequency = "10ms"
+				max = 10
+			}
+
+			testcomponents.summation "sum" {
+				input = testcomponents.count.inc.count
+			}
+			`,
+			expected: 10,
+		},
+		{
+			name: "EmptyImportedDeclare",
+			config: `
+			import.string "testImport" {
+				content = "declare \"empty\" {}"
+			}
+			testImport.empty "myModule" {}
+
+			testcomponents.count "inc" {
+				frequency = "10ms"
+				max = 10
+			}
+
+			testcomponents.summation "sum" {
+				input = testcomponents.count.inc.count
+			}
+			`,
+			expected: 10,
+		},
 	}
 
 	for _, tc := range tt {
