@@ -232,7 +232,9 @@ func newReaderAt(f io.ReadSeeker, compression string, offset int64) (io.Reader, 
 	// because the offset we store is for uncompressed data. Instead we can discard until the correct
 	// offset.
 	if compression != "" && offset != 0 {
-		if _, err := io.CopyN(io.Discard, reader, offset); err != nil {
+		// An offset at or past the end of the decompressed data means the file was already read,
+		// so there is nothing left to read.
+		if _, err := io.CopyN(io.Discard, reader, offset); err != nil && !errors.Is(err, io.EOF) {
 			return nil, err
 		}
 	}
