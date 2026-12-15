@@ -532,15 +532,15 @@ func toAlloyMetricsProcessStage(name string, pMetric promtailstages.MetricConfig
 		}
 		fMetric.Counter = &metric.CounterConfig{}
 		fMetric.Counter.SetToDefault()
-		fMetric.Counter.Name = name
-		fMetric.Counter.Description = pMetric.Description
-		fMetric.Counter.Source = defaultEmpty(pMetric.Source)
-		fMetric.Counter.Prefix = pMetric.Prefix
+		fMetric.Counter.Common.Name = name
+		fMetric.Counter.Common.Description = pMetric.Description
+		fMetric.Counter.Common.Source = defaultEmpty(pMetric.Source)
+		fMetric.Counter.Common.Prefix = pMetric.Prefix
 		if maxIdle != nil {
-			fMetric.Counter.MaxIdle = *maxIdle
+			fMetric.Counter.Common.MaxIdle = *maxIdle
 		}
-		fMetric.Counter.Value = defaultEmpty(cfg.Value)
-		fMetric.Counter.Action = cfg.Action
+		fMetric.Counter.Common.Value = defaultEmpty(cfg.Value)
+		fMetric.Counter.Action = metric.CounterAction(cfg.Action)
 		fMetric.Counter.MatchAll = defaultFalse(cfg.MatchAll)
 		fMetric.Counter.CountEntryBytes = defaultFalse(cfg.CountBytes)
 	case promtailstages.MetricTypeGauge:
@@ -551,15 +551,15 @@ func toAlloyMetricsProcessStage(name string, pMetric promtailstages.MetricConfig
 		}
 		fMetric.Gauge = &metric.GaugeConfig{}
 		fMetric.Gauge.SetToDefault()
-		fMetric.Gauge.Name = name
-		fMetric.Gauge.Description = pMetric.Description
-		fMetric.Gauge.Source = defaultEmpty(pMetric.Source)
-		fMetric.Gauge.Prefix = pMetric.Prefix
+		fMetric.Gauge.Common.Name = name
+		fMetric.Gauge.Common.Description = pMetric.Description
+		fMetric.Gauge.Common.Source = defaultEmpty(pMetric.Source)
+		fMetric.Gauge.Common.Prefix = pMetric.Prefix
 		if maxIdle != nil {
-			fMetric.Gauge.MaxIdle = *maxIdle
+			fMetric.Gauge.Common.MaxIdle = *maxIdle
 		}
-		fMetric.Gauge.Value = defaultEmpty(cfg.Value)
-		fMetric.Gauge.Action = cfg.Action
+		fMetric.Gauge.Common.Value = defaultEmpty(cfg.Value)
+		fMetric.Gauge.Action = metric.GaugeAction(cfg.Action)
 	case promtailstages.MetricTypeHistogram:
 		cfg, err := promtailmetric.ParseHistogramConfig(pMetric.Config)
 		if err != nil {
@@ -568,14 +568,14 @@ func toAlloyMetricsProcessStage(name string, pMetric promtailstages.MetricConfig
 		}
 		fMetric.Histogram = &metric.HistogramConfig{}
 		fMetric.Histogram.SetToDefault()
-		fMetric.Histogram.Name = name
-		fMetric.Histogram.Description = pMetric.Description
-		fMetric.Histogram.Source = defaultEmpty(pMetric.Source)
-		fMetric.Histogram.Prefix = pMetric.Prefix
+		fMetric.Histogram.Common.Name = name
+		fMetric.Histogram.Common.Description = pMetric.Description
+		fMetric.Histogram.Common.Source = defaultEmpty(pMetric.Source)
+		fMetric.Histogram.Common.Prefix = pMetric.Prefix
 		if maxIdle != nil {
-			fMetric.Histogram.MaxIdle = *maxIdle
+			fMetric.Histogram.Common.MaxIdle = *maxIdle
 		}
-		fMetric.Histogram.Value = defaultEmpty(cfg.Value)
+		fMetric.Histogram.Common.Value = defaultEmpty(cfg.Value)
 		fMetric.Histogram.Buckets = cfg.Buckets
 	}
 	return fMetric, true

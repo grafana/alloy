@@ -1,8 +1,7 @@
 package metric
 
-// NOTE: This code is copied from Promtail (07cbef92268aecc0f20d1791a6df390c2df5c072) with changes kept to the minimum.
-
 import (
+	"encoding"
 	"fmt"
 	"time"
 
@@ -11,54 +10,56 @@ import (
 	"go.uber.org/atomic"
 )
 
-const (
-	GaugeSet = "set"
-	GaugeInc = "inc"
-	GaugeDec = "dec"
-	GaugeAdd = "add"
-	GaugeSub = "sub"
+// GaugeAction is the operation a gauge applies for each matching entry.
+type GaugeAction string
 
-	ErrGaugeActionRequired = "gauge action must be defined as `set`, `inc`, `dec`, `add`, or `sub`"
-	ErrGaugeInvalidAction  = "action %s is not valid, action must be `set`, `inc`, `dec`, `add`, or `sub`"
+const (
+	GaugeSet GaugeAction = "set"
+	GaugeInc GaugeAction = "inc"
+	GaugeDec GaugeAction = "dec"
+	GaugeAdd GaugeAction = "add"
+	GaugeSub GaugeAction = "sub"
 )
 
-// DefaultGaugeConfig sets the defaults for a Gauge.
-var DefaultGaugeConfig = GaugeConfig{
-	MaxIdle: 5 * time.Minute,
+var (
+	_ encoding.TextMarshaler   = GaugeAction("")
+	_ encoding.TextUnmarshaler = (*GaugeAction)(nil)
+)
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (a *GaugeAction) UnmarshalText(text []byte) error {
+	switch action := GaugeAction(text); action {
+	case GaugeSet, GaugeInc, GaugeDec, GaugeAdd, GaugeSub:
+		*a = action
+		return nil
+	default:
+		return fmt.Errorf("the 'action' gauge field must be one of the following values: [set, inc, dec, add, sub], got %q", text)
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (a GaugeAction) MarshalText() ([]byte, error) {
+	return []byte(a), nil
 }
 
 // GaugeConfig defines a gauge metric whose value can go up or down.
 type GaugeConfig struct {
-	// Shared fields
-	Name        string        `alloy:"name,attr"`
-	Description string        `alloy:"description,attr,optional"`
-	Source      string        `alloy:"source,attr,optional"`
-	Prefix      string        `alloy:"prefix,attr,optional"`
-	MaxIdle     time.Duration `alloy:"max_idle_duration,attr,optional"`
-	Value       string        `alloy:"value,attr,optional"`
+	Common CommonConfig `alloy:",squash"`
 
 	// Gauge-specific fields
-	Action string `alloy:"action,attr"`
+	Action GaugeAction `alloy:"action,attr"`
 }
 
 // SetToDefault implements syntax.Defaulter.
 func (g *GaugeConfig) SetToDefault() {
-	*g = DefaultGaugeConfig
+	*g = GaugeConfig{}
+	g.Common.SetToDefault()
 }
 
 // Validate implements syntax.Validator.
 func (g *GaugeConfig) Validate() error {
-	if g.MaxIdle < 1*time.Second {
-		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
-	}
-
-	if g.Source == "" {
-		g.Source = g.Name
-	}
-
-	// TODO (@tpaschalis) A better way to keep track of these?
-	if g.Action != "set" && g.Action != "inc" && g.Action != "dec" && g.Action != "add" && g.Action != "sub" {
-		return fmt.Errorf("the 'action' gauge field must be one of the following values: [set, inc, dec, add, sub]")
+	if err := g.Common.Validate(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -70,19 +71,19 @@ type Gauges struct {
 }
 
 // NewGauges creates a new gauge vec.
-func NewGauges(name string, config *GaugeConfig) (*Gauges, error) {
+func NewGauges(name string, config *GaugeConfig) *Gauges {
 	return &Gauges{
 		metricVec: newMetricVec(func(labels map[string]string) prometheus.Metric {
 			return &expiringGauge{
 				Gauge: prometheus.NewGauge(prometheus.GaugeOpts{
-					Help:        config.Description,
+					Help:        config.Common.Description,
 					Name:        name,
 					ConstLabels: labels,
 				}),
 			}
-		}, int64(config.MaxIdle.Seconds())),
+		}, int64(config.Common.MaxIdle.Seconds())),
 		Cfg: config,
-	}, nil
+	}
 }
 
 // With returns the gauge associated with a stream labelset.
