@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,7 +12,12 @@ import (
 )
 
 func TestPipelines(t *testing.T) {
-	entries, err := os.ReadDir("tests")
+	runPipelineTests(t, "tests")
+}
+
+// runPipelineTests runs the test.yaml in each subdirectory of dir.
+func runPipelineTests(t *testing.T, dir string) {
+	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 
 	for _, entry := range entries {
@@ -22,7 +26,7 @@ func TestPipelines(t *testing.T) {
 		}
 
 		name := entry.Name()
-		path := filepath.Join("tests", name, "test.yaml")
+		path := filepath.Join(dir, name, "test.yaml")
 
 		_, err := os.Stat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -41,10 +45,6 @@ func TestPipelines(t *testing.T) {
 			dec := yaml.NewDecoder(bytes.NewReader(bb))
 			dec.KnownFields(true)
 			require.NoError(t, dec.Decode(&schema))
-			require.NoError(t, validateOS(schema.OS))
-			if schema.OS != "" && schema.OS != runtime.GOOS {
-				t.Skipf("test requires %s, running on %s", schema.OS, runtime.GOOS)
-			}
 			require.NoError(t, RunTest(t.Context(), schema, TestConfig{DataPath: t.TempDir(), WorkDir: t.TempDir(), Deadline: deadline}))
 		})
 	}

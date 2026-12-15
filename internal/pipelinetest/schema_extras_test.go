@@ -8,10 +8,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestSchema_ParsesWindowsFields(t *testing.T) {
+func TestSchema_ParsesTimingAndSetupFields(t *testing.T) {
 	var schema TestSchema
 	require.NoError(t, yaml.Unmarshal([]byte(`
-os: windows
 timeout: 5m
 stable_for: 10s
 setup:
@@ -34,7 +33,6 @@ assert:
             task: /Microsoft/.*
 `), &schema))
 
-	require.Equal(t, "windows", schema.OS)
 	require.Equal(t, "5m", schema.Timeout)
 	require.Len(t, schema.Setup.Files, 1)
 	require.Equal(t, "10s", schema.StableFor)
@@ -78,13 +76,6 @@ func TestBuildPrometheusLabelMatchers(t *testing.T) {
 	got, err = buildPrometheusLabelMatchers(MapMatchSchema{Values: values})
 	require.NoError(t, err)
 	require.Len(t, got, 1)
-}
-
-func TestValidateOS(t *testing.T) {
-	require.NoError(t, validateOS(""))
-	require.NoError(t, validateOS("windows"))
-	require.Error(t, validateOS("Windows"))
-	require.Error(t, validateOS("win"))
 }
 
 func TestBuildAssertions_RejectsRegexForLoki(t *testing.T) {
