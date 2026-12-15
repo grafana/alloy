@@ -52,10 +52,6 @@ func (g *GaugeConfig) Validate() error {
 		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
 	}
 
-	if g.Source == "" {
-		g.Source = g.Name
-	}
-
 	// TODO (@tpaschalis) A better way to keep track of these?
 	if g.Action != "set" && g.Action != "inc" && g.Action != "dec" && g.Action != "add" && g.Action != "sub" {
 		return fmt.Errorf("the 'action' gauge field must be one of the following values: [set, inc, dec, add, sub]")

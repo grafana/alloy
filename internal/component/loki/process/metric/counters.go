@@ -48,9 +48,6 @@ func (c *CounterConfig) Validate() error {
 		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
 	}
 
-	if c.Source == "" {
-		c.Source = c.Name
-	}
 	if c.Action != CounterInc && c.Action != CounterAdd {
 		return fmt.Errorf("the 'action' counter field must be either 'inc' or 'add'")
 	}

@@ -35,6 +35,7 @@ type MetricsConfig struct {
 type cfgCollector struct {
 	cfg       MetricConfig
 	collector prometheus.Collector
+	source    string
 }
 
 var (
@@ -47,8 +48,10 @@ func newMetricStage(config MetricsConfig, opts stageOpts) (*metricStage, error) 
 	registry := opts.registerer
 	metrics := map[string]cfgCollector{}
 	for _, cfg := range config.Metrics {
-		var collector prometheus.Collector
-		var err error
+		var (
+			err       error
+			collector prometheus.Collector
+		)
 
 		switch {
 		case cfg.Counter != nil:
@@ -64,7 +67,7 @@ func newMetricStage(config MetricsConfig, opts stageOpts) (*metricStage, error) 
 			}
 			// It is safe to .MustRegister here because the metric created above is unchecked.
 			registry.MustRegister(collector)
-			metrics[cfg.Counter.Name] = cfgCollector{cfg: cfg, collector: collector}
+			metrics[cfg.Counter.Name] = cfgCollector{cfg: cfg, collector: collector, source: sourceOrName(cfg.Counter.Source, cfg.Counter.Name)}
 		case cfg.Gauge != nil:
 			customPrefix := ""
 			if cfg.Gauge.Prefix != "" {
@@ -78,7 +81,7 @@ func newMetricStage(config MetricsConfig, opts stageOpts) (*metricStage, error) 
 			}
 			// It is safe to .MustRegister here because the metric created above is unchecked.
 			registry.MustRegister(collector)
-			metrics[cfg.Gauge.Name] = cfgCollector{cfg: cfg, collector: collector}
+			metrics[cfg.Gauge.Name] = cfgCollector{cfg: cfg, collector: collector, source: sourceOrName(cfg.Gauge.Source, cfg.Gauge.Name)}
 		case cfg.Histogram != nil:
 			customPrefix := ""
 			if cfg.Histogram.Prefix != "" {
@@ -92,7 +95,7 @@ func newMetricStage(config MetricsConfig, opts stageOpts) (*metricStage, error) 
 			}
 			// It is safe to .MustRegister here because the metric created above is unchecked.
 			registry.MustRegister(collector)
-			metrics[cfg.Histogram.Name] = cfgCollector{cfg: cfg, collector: collector}
+			metrics[cfg.Histogram.Name] = cfgCollector{cfg: cfg, collector: collector, source: sourceOrName(cfg.Histogram.Source, cfg.Histogram.Name)}
 		default:
 			return nil, fmt.Errorf("undefined stage type in '%v', exiting", cfg)
 		}
@@ -131,25 +134,19 @@ func (m *metricStage) processEntry(e Entry) {
 				continue
 			}
 		}
+		v, ok := e.Extracted[cc.source]
+		if !ok {
+			m.logger.Debug("source does not exist", "source", cc.source)
+			continue
+		}
+
 		switch {
 		case cc.cfg.Counter != nil:
-			if v, ok := e.Extracted[cc.cfg.Counter.Source]; ok {
-				m.recordCounter(name, cc.collector.(*metric.Counters), e.Labels, v)
-			} else {
-				m.logger.Debug("source does not exist", "source", cc.cfg.Counter.Source)
-			}
+			m.recordCounter(name, cc.collector.(*metric.Counters), e.Labels, v)
 		case cc.cfg.Gauge != nil:
-			if v, ok := e.Extracted[cc.cfg.Gauge.Source]; ok {
-				m.recordGauge(name, cc.collector.(*metric.Gauges), e.Labels, v)
-			} else {
-				m.logger.Debug("source does not exist", "source", cc.cfg.Gauge.Source)
-			}
+			m.recordGauge(name, cc.collector.(*metric.Gauges), e.Labels, v)
 		case cc.cfg.Histogram != nil:
-			if v, ok := e.Extracted[cc.cfg.Histogram.Source]; ok {
-				m.recordHistogram(name, cc.collector.(*metric.Histograms), e.Labels, v)
-			} else {
-				m.logger.Debug("source does not exist", "source", cc.cfg.Histogram.Source)
-			}
+			m.recordHistogram(name, cc.collector.(*metric.Histograms), e.Labels, v)
 		}
 	}
 }
@@ -323,4 +320,11 @@ func getFloatFromString(str string) (float64, error) {
 		return dur.Seconds(), nil
 	}
 	return dur, nil
+}
+
+func sourceOrName(source, name string) string {
+	if source == "" {
+		return name
+	}
+	return source
 }

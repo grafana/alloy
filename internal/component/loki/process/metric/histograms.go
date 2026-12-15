@@ -41,9 +41,6 @@ func (h *HistogramConfig) Validate() error {
 		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
 	}
 
-	if h.Source == "" {
-		h.Source = h.Name
-	}
 	return nil
 }
 
