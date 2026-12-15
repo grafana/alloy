@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/prometheus/scrape"
 	"github.com/prometheus/prometheus/storage"
 	promlogging "github.com/prometheus/prometheus/util/logging"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component"
 	component_config "github.com/grafana/alloy/internal/component/common/config"
@@ -147,6 +148,26 @@ type Arguments struct {
 type ClusteringConfig struct {
 	Enabled        bool     `alloy:"enabled,attr"`
 	ExcludedLabels []string `alloy:"excluded_labels,attr,optional"`
+	// Whether to add the owning node's name to scrape_samples_scraped as scraped_by.
+	AddScrapedByLabel bool `alloy:"add_scraped_by_label,attr,optional"`
+}
+
+// DefaultClusteringConfig holds the default clustering settings.
+var DefaultClusteringConfig = ClusteringConfig{
+	AddScrapedByLabel: true,
+}
+
+// scrapedBy returns the scraped_by value for this node, or "" when the label is off.
+func (cfg ClusteringConfig) scrapedBy(c cluster.Cluster) string {
+	if !cfg.Enabled || !cfg.AddScrapedByLabel {
+		return ""
+	}
+	for _, p := range c.Peers() {
+		if p.Self {
+			return p.Name
+		}
+	}
+	return ""
 }
 
 func (cfg ClusteringConfig) targetHashing() discovery.TargetHashing {
@@ -176,6 +197,7 @@ func (arg *Arguments) SetToDefault() {
 		EnableCompression:              true,
 		NativeHistogramBucketLimit:     0,
 		NativeHistogramMinBucketFactor: 0,
+		Clustering:                     DefaultClusteringConfig,
 	}
 }
 
@@ -285,6 +307,9 @@ type Component struct {
 	dtMutex            sync.Mutex
 	distributedTargets *discovery.DistributedTargets
 
+	// scrapedBy holds the current scraped_by value; "" means don't add it.
+	scrapedBy atomic.String
+
 	debugDataPublisher livedebugging.DebugDataPublisher
 }
 
@@ -378,7 +403,7 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		unregisterer:        unregisterer,
 	}
 
-	interceptor := NewInterceptor(livedebugging.ComponentID(o.ID), c.debugDataPublisher, alloyAppendable)
+	interceptor := NewInterceptor(livedebugging.ComponentID(o.ID), c.debugDataPublisher, alloyAppendable, c.scrapedBy.Load)
 
 	scraper, err := scrape.NewManager(
 		scrapeOptions,
@@ -463,6 +488,9 @@ func (c *Component) distributeTargets(targets []discovery.Target, jobName string
 	c.dtMutex.Lock()
 	oldDistributedTargets, c.distributedTargets = c.distributedTargets, newDistTargets
 	c.dtMutex.Unlock()
+
+	// Set before handing targets to the scraper so their first scrape is labeled.
+	c.scrapedBy.Store(args.Clustering.scrapedBy(c.cluster))
 
 	newLocalTargets := newDistTargets.LocalTargets()
 	c.targetsGauge.Set(float64(len(newLocalTargets)))

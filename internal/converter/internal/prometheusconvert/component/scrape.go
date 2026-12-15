@@ -89,7 +89,7 @@ func toScrapeArguments(scrapeConfig *prom_config.ScrapeConfig, forwardTo []stora
 		MetricNameValidationScheme:     scrapeConfig.MetricNameValidationScheme.String(),
 		MetricNameEscapingScheme:       scrapeConfig.MetricNameEscapingScheme,
 		ScrapeFallbackProtocol:         fallbackProtocol,
-		Clustering:                     scrape.ClusteringConfig{Enabled: false},
+		Clustering:                     scrape.DefaultClusteringConfig,
 	}
 	return alloyArgs
 }

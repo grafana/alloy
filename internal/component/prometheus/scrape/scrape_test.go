@@ -71,6 +71,24 @@ func TestAlloyConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, args.Clustering.Enabled)
 	require.Equal(t, []string{"__param_sig", "__param_exp"}, args.Clustering.ExcludedLabels)
+	require.True(t, args.Clustering.AddScrapedByLabel)
+}
+
+func TestClusteringScrapedBy(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  ClusteringConfig
+		want string
+	}{
+		{name: "clustering enabled", cfg: ClusteringConfig{Enabled: true, AddScrapedByLabel: true}, want: "self"},
+		{name: "clustering disabled", cfg: ClusteringConfig{Enabled: false, AddScrapedByLabel: true}, want: ""},
+		{name: "label turned off", cfg: ClusteringConfig{Enabled: true, AddScrapedByLabel: false}, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.cfg.scrapedBy(cluster.Mock()))
+		})
+	}
 }
 
 func TestDefaults(t *testing.T) {

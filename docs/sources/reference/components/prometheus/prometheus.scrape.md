@@ -197,10 +197,11 @@ You can use the following blocks with `prometheus.scrape`:
 
 ### `clustering`
 
-| Name              | Type           | Description                                        | Default | Required |
-| ----------------- | -------------- | -------------------------------------------------- | ------- | -------- |
-| `enabled`         | `bool`         | Enables sharing targets with other cluster nodes.   | `false` | yes      |
-| `excluded_labels` | `list(string)` | Label names to exclude from the ownership hash.     | `[]`    | no       |
+| Name                   | Type           | Description                                                                        | Default | Required |
+| ---------------------- | -------------- | ---------------------------------------------------------------------------------- | ------- | -------- |
+| `enabled`              | `bool`         | Enables sharing targets with other cluster nodes.                                  | `false` | yes      |
+| `add_scraped_by_label` | `bool`         | Adds a `scraped_by` label with the owning node's name to `scrape_samples_scraped`. | `true`  | no       |
+| `excluded_labels`      | `list(string)` | Label names to exclude from the ownership hash.                                    | `[]`    | no       |
 
 When {{< param "PRODUCT_NAME" >}} is [using clustering][], and `enabled` is set to true, then this `prometheus.scrape` component instance opts-in to participating in the cluster to distribute scrape load between all cluster nodes.
 
@@ -234,6 +235,12 @@ The scraper still uses `__param_sig` and `__param_exp` as query parameters in th
 When a node joins or leaves the cluster, every peer recalculates ownership and continues scraping with the new target set.
 The previous owner suppresses stale markers for targets whose ownership hash moves to another node, even if excluded labels change.
 This performs better than hashmod sharding where _all_ nodes have to be re-distributed, as only 1/N of the targets ownership is transferred, but is eventually consistent (rather than fully consistent like hashmod sharding is).
+
+When `add_scraped_by_label` is `true`, each node adds a `scraped_by` label to the `scrape_samples_scraped` series of the targets it owns.
+The value is the node's cluster name, set by `--cluster.node-name`.
+You can use it to see how scrape load spreads across the cluster, for example `sum by (scraped_by) (scrape_samples_scraped)`, or to find targets that more than one node scrapes.
+Other series, including `up`, don't get the label.
+When a target moves to another node, the new owner writes a series with a new `scraped_by` value, and the previous series remains visible in queries until the lookback period of the metrics backend expires.
 
 If a target disappears while another target with the same ownership hash moves to another node, the previous owner also suppresses stale markers for the disappeared target.
 This avoids marking potentially active series as stale, but series that no longer receive samples can remain visible in queries until the lookback period of the metrics backend expires.
