@@ -1,10 +1,13 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,15 +28,29 @@ const (
 )
 
 func mockSelectQueryStoreState(mock sqlmock.Sqlmock, state string) {
-	mockSelectQueryStoreStateWithReplicaRoles(mock, state, false)
+	mockSelectQueryStoreStateWithReason(mock, state, 0)
+}
+
+func mockSelectQueryStoreStateWithReason(mock sqlmock.Sqlmock, state string, readonlyReason int64) {
+	mockSelectQueryStoreStateRow(mock, state, readonlyReason, false, false)
 }
 
 func mockSelectQueryStoreStateWithReplicaRoles(mock sqlmock.Sqlmock, state string, replicaRolesSupported bool) {
+	mockSelectQueryStoreStateWithSupport(mock, state, replicaRolesSupported, false)
+}
+
+func mockSelectQueryStoreStateWithSupport(mock sqlmock.Sqlmock, state string, replicaRolesSupported, cloudDBInternalQueriesColumnSupported bool) {
+	mockSelectQueryStoreStateRow(mock, state, 0, replicaRolesSupported, cloudDBInternalQueriesColumnSupported)
+}
+
+func mockSelectQueryStoreStateRow(mock sqlmock.Sqlmock, state string, readonlyReason int64, replicaRolesSupported, cloudDBInternalQueriesColumnSupported bool) {
 	mock.ExpectQuery(selectQueryStoreState).WillReturnRows(
-		sqlmock.NewRows([]string{"database_name", "actual_state_desc", "query_capture_mode_desc", "readonly_reason", "replica_roles_supported"}).
-			AddRow(testDatabase, state, "ALL", int64(0), replicaRolesSupported),
+		sqlmock.NewRows(queryStoreStateColumns).
+			AddRow(testDatabase, state, "ALL", readonlyReason, replicaRolesSupported, cloudDBInternalQueriesColumnSupported),
 	)
 }
+
+var queryStoreStateColumns = []string{"database_name", "actual_state_desc", "query_capture_mode_desc", "readonly_reason", "replica_roles_supported", "clouddb_internal_queries_supported"}
 
 func mockReplicaProperties(mock sqlmock.Sqlmock, engineEdition int, updateability string) {
 	mockReplicaPropertiesWithEdition(mock, engineEdition, "GeneralPurpose", updateability)
@@ -162,9 +179,7 @@ func TestQueryMetrics_QueryStoreStateChecks(t *testing.T) {
 			case tc.queryErr:
 				mock.ExpectQuery(selectQueryStoreState).WillReturnError(errors.New("permission denied"))
 			case tc.noRows:
-				mock.ExpectQuery(selectQueryStoreState).WillReturnRows(
-					sqlmock.NewRows([]string{"database_name", "actual_state_desc", "query_capture_mode_desc", "readonly_reason"}),
-				)
+				mock.ExpectQuery(selectQueryStoreState).WillReturnRows(sqlmock.NewRows(queryStoreStateColumns))
 			default:
 				mockSelectQueryStoreState(mock, tc.state)
 			}
@@ -215,24 +230,67 @@ func TestQueryMetrics_ReadsConnectedReplicaRole(t *testing.T) {
 			args:  queryMetricsArgs(),
 		},
 		{
-			name: "azure geo-secondary reads geo-secondary rows only",
+			name: "general purpose geo-secondary reads geo-secondary rows only",
 			expectPreflight: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreStateWithReplicaRoles(mock, "READ_CAPTURE_SECONDARY", true)
-				mockReplicaProperties(mock, azureSQLDatabaseEngineEdition, "READ_ONLY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "GeneralPurpose", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 1)
 			},
 			query: selectRoleQueryMetrics,
 			args:  queryMetricsArgs(sql.Named("role_type", 3)),
 		},
 		{
-			name: "azure high-availability read replica reads secondary rows only",
+			name: "business critical high-availability read replica reads secondary rows only",
 			expectPreflight: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreStateWithReplicaRoles(mock, "READ_CAPTURE_SECONDARY", true)
-				mockReplicaProperties(mock, azureSQLDatabaseEngineEdition, "READ_ONLY")
+				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "BusinessCritical", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 0)
 			},
 			query: selectRoleQueryMetrics,
 			args:  queryMetricsArgs(sql.Named("role_type", 2)),
+		},
+		{
+			name: "primary without replica roles skips azure internal queries where marked",
+			expectPreflight: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithSupport(mock, "READ_WRITE", false, true)
+			},
+			query: selectQueryMetricsExcludingCloudDBInternal,
+			args:  queryMetricsArgs(),
+		},
+		{
+			name: "primary with replica roles skips azure internal queries where marked",
+			expectPreflight: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithSupport(mock, "READ_WRITE", true, true)
+			},
+			query: selectRoleQueryMetricsExcludingCloudDBInternal,
+			args:  queryMetricsArgs(sql.Named("role_type", 1)),
+		},
+		{
+			name: "azure geo-secondary skips azure internal queries where marked",
+			expectPreflight: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithSupport(mock, "READ_CAPTURE_SECONDARY", true, true)
+				mockReplicaProperties(mock, azureSQLDatabaseEngineEdition, "READ_ONLY")
+				mockGeoSecondaryLinks(mock, 1)
+			},
+			query: selectRoleQueryMetricsExcludingCloudDBInternal,
+			args:  queryMetricsArgs(sql.Named("role_type", 3)),
+		},
+		{
+			name: "read-only secondary replica reads its plan cache",
+			expectPreflight: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithReason(mock, "READ_ONLY", queryStoreReadonlyReasonSecondary)
+			},
+			query: selectPlanCacheQueryMetrics,
+			args:  queryMetricsArgs(),
+		},
+		{
+			name: "secondary capturing to Query Store outside azure sql database reads its plan cache",
+			expectPreflight: func(mock sqlmock.Sqlmock) {
+				mockSelectQueryStoreStateWithReplicaRoles(mock, "READ_CAPTURE_SECONDARY", true)
+				mockReplicaProperties(mock, 3, "READ_ONLY")
+			},
+			query: selectPlanCacheQueryMetrics,
+			args:  queryMetricsArgs(),
 		},
 	}
 
@@ -365,6 +423,51 @@ func TestQueryMetrics_FailoverToPrimaryRebaselines(t *testing.T) {
 	require.InDelta(t, 8.0, counterValue(t, c.durationMetric), 1e-9)
 
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestQueryMetrics_LogsSourceWhenItChanges(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	var logs bytes.Buffer
+	c, err := NewQueryMetrics(QueryMetricsArguments{
+		DB:              db,
+		Registry:        prometheus.NewRegistry(),
+		CollectInterval: time.Minute,
+		Limit:           50,
+		Lookback:        time.Hour,
+		Logger:          slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	require.NoError(t, err)
+
+	for range 2 {
+		mockSelectQueryStoreStateWithReplicaRoles(mock, "READ_CAPTURE_SECONDARY", true)
+		mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "GeneralPurpose", "READ_ONLY")
+		mockGeoSecondaryLinks(mock, 1)
+		mock.ExpectQuery(selectRoleQueryMetrics).
+			WithArgs(queryMetricsArgs(sql.Named("role_type", replicaRoleGeoSecondary))...).
+			WillReturnRows(mockQueryMetricsRows(10, 0, 0))
+		require.NoError(t, c.collect(context.Background()))
+	}
+	mockSelectQueryStoreStateWithReplicaRoles(mock, "READ_WRITE", true)
+	mock.ExpectQuery(selectRoleQueryMetrics).
+		WithArgs(queryMetricsArgs(sql.Named("role_type", replicaRolePrimary))...).
+		WillReturnRows(mockQueryMetricsRows(10, 0, 0))
+	require.NoError(t, c.collect(context.Background()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	var sourceLogs []string
+	for line := range strings.Lines(logs.String()) {
+		if strings.Contains(line, `msg="query metrics source changed"`) {
+			sourceLogs = append(sourceLogs, line)
+		}
+	}
+	require.Len(t, sourceLogs, 2)
+	require.Contains(t, sourceLogs[0], "source=query_store_secondary role_type=3")
+	require.Contains(t, sourceLogs[1], "source=query_store_primary role_type=1")
 }
 
 func TestQueryMetrics_StartRegistersAndStopUnregisters(t *testing.T) {

@@ -25,7 +25,7 @@ jobs:
     name: Test Linux system packages
     runs-on: ubuntu-latest-8-cores
     container:
-      image: grafana/alloy-build-image:v0.1.38@sha256:898a10edf691abe8c4a5bd1f03d74b72a44ab156602a56c7b4c6bd018d46ff70
+      image: grafana/alloy-build-image:v0.1.40@sha256:475ef033a339fd7974a9772965d1fddbaf7288aa71e8d95ce0ee7280a2dbd501
       volumes:
         - /var/run/docker.sock
     steps:
@@ -47,5 +47,5 @@ jobs:
         sha256: cfac593469d028d7ae5fe36e37bd7c59118b5238e92d8a876209578464f24a84
         install_args: go
 
-    - run: DOCKER_OPTS="" make dist/alloy-linux-amd64
-    - run: DOCKER_OPTS="" make test-packages
+    - run: make dist/alloy-linux-amd64
+    - run: make test-packages

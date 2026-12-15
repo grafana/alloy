@@ -212,6 +212,11 @@
           "type": "array",
           "description": "Executable paths for which we don't run language detection and cannot be selected using the path or language selection criteria"
         },
+        "infer_service_namespace": {
+          "type": "boolean",
+          "description": "InferGoServiceNamespace infers a missing service.namespace from the Go module path.",
+          "x-env-var": "BEYLA_DISCOVERY_INFER_SERVICE_NAMESPACE"
+        },
         "instrument": {
           "$ref": "#/$defs/GlobDefinitionCriteria",
           "description": "Instrument selects the services to instrument via Globs. If this section is set, both the Services and ExcludeServices section is ignored. If the user defined the BEYLA_AUTO_TARGET_EXE or BEYLA_OPEN_PORT variables, they will be automatically added to the instrument criteria, with the lowest preference."
@@ -246,7 +251,7 @@
         "process_context_poll_interval": {
           "type": "string",
           "pattern": "^[0-9]+(ms|s|m)$",
-          "description": "ProcessContextPollInterval controls how often Beyla re-reads the OTEL_CTX mapping of each discovered process.  Polling handles both SDKs that publish the mapping after startup and context updates published later. 0 disables polling; only the initial enrichment on process creation runs.",
+          "description": "ProcessContextPollInterval controls how often Beyla re-reads the OTEL_CTX mapping of processes selected for instrumentation. Polling picks up mappings and SDK attributes published later. Set to 0 to disable periodic reads. With Kubernetes metadata disabled, service identity selectors read the mapping once per eligible candidate.",
           "examples": [
             "30s",
             "5m",
@@ -747,6 +752,9 @@
         },
         "go": {
           "$ref": "#/$defs/GoExceptionsConfig"
+        },
+        "python": {
+          "$ref": "#/$defs/PythonExceptionsConfig"
         }
       },
       "type": "object",
@@ -795,6 +803,7 @@
               "application_sizes",
               "application_span_otel",
               "ebpf",
+              "gpu",
               "network",
               "network_flow_packets",
               "network_inter_zone",
@@ -1012,12 +1021,19 @@
         "sampler": {
           "$ref": "#/$defs/SamplerConfig"
         },
+        "service_name": {
+          "$ref": "#/$defs/GlobAttr",
+          "description": "Match the resolved OpenTelemetry service.name before applying rule-specific overrides."
+        },
+        "service_namespace": {
+          "$ref": "#/$defs/GlobAttr",
+          "description": "Match the resolved OpenTelemetry service.namespace before applying rule-specific overrides."
+        },
         "target_pids": {
           "items": {
             "type": "integer"
           },
-          "type": "array",
-          "x-env-var": "BEYLA_TARGET_PID"
+          "type": "array"
         }
       },
       "type": "object"
@@ -1694,11 +1710,11 @@
       "properties": {
         "service_name": {
           "type": "string",
-          "x-env-var": "OTEL_SERVICE_NAME"
+          "x-env-var": "OTEL_EBPF_KUBE_META_SOURCE_LABEL_SERVICE_NAME"
         },
         "service_namespace": {
           "type": "string",
-          "x-env-var": "BEYLA_SERVICE_NAMESPACE"
+          "x-env-var": "OTEL_EBPF_KUBE_META_SOURCE_LABEL_SERVICE_NAMESPACE"
         }
       },
       "type": "object"
@@ -2354,6 +2370,14 @@
       },
       "type": "object"
     },
+    "PythonExceptionsConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "QwenConfig": {
       "properties": {
         "enabled": {
@@ -2465,12 +2489,19 @@
         "sampler": {
           "$ref": "#/$defs/SamplerConfig"
         },
+        "service_name": {
+          "$ref": "#/$defs/RegexpAttr",
+          "description": "Match the resolved OpenTelemetry service.name before applying rule-specific overrides."
+        },
+        "service_namespace": {
+          "$ref": "#/$defs/RegexpAttr",
+          "description": "Match the resolved OpenTelemetry service.namespace before applying rule-specific overrides."
+        },
         "target_pids": {
           "items": {
             "type": "integer"
           },
-          "type": "array",
-          "x-env-var": "BEYLA_TARGET_PID"
+          "type": "array"
         }
       },
       "type": "object"
@@ -2653,6 +2684,16 @@
         }
       },
       "type": "object"
+    },
+    "RustConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "x-env-var": "BEYLA_RUST_ENABLED"
+        }
+      },
+      "type": "object",
+      "description": "RustConfig controls optional Rust Tokio task tracking."
     },
     "SDKExportedSignals": {
       "properties": {
@@ -2962,8 +3003,7 @@
           "items": {
             "type": "integer"
           },
-          "type": "array",
-          "x-env-var": "BEYLA_TARGET_PID"
+          "type": "array"
         }
       },
       "type": "object",
@@ -3268,6 +3308,9 @@
     "routes": {
       "$ref": "#/$defs/RoutesConfig",
       "description": "Routes is an optional node. If not set, data will be directly forwarded to exporters."
+    },
+    "rust": {
+      "$ref": "#/$defs/RustConfig"
     },
     "service_name": {
       "type": "string",

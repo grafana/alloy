@@ -259,7 +259,7 @@ func configureEnvVariables(cfg config) error {
 func loadImages(cfg config) error {
 	for _, image := range []string{cfg.alloyImage, promGenImage, otelGenImage} {
 		if err := util.Step("kind load "+image, func() error {
-			return harness.RunCommand("kind", "load", "docker-image", image, "--name", clusterName)
+			return harness.KindLoadImage(clusterName, image)
 		}); err != nil {
 			return err
 		}

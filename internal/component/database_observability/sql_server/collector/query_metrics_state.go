@@ -9,15 +9,18 @@ import (
 
 // queryMetricsOrigin identifies the set of cumulative totals a query's metrics
 // were read from. Totals from different origins aren't comparable, for example
-// after a failover changes the connected database's replica role.
+// after a failover changes the connected database's replica role, or switches
+// between reading Query Store and the plan cache.
 type queryMetricsOrigin struct {
 	mode     queryStoreMode
 	roleType int
 }
 
-// queryMetricSource is one query_hash row returned by the Query Store query.
+// queryMetricSource is one query_hash row returned by the query metrics query.
 // The executions/errors/duration values are the cumulative totals retained by
-// Query Store for the query, not per-poll deltas.
+// Query Store, or by the plan cache when origin.mode is queryStoreModePlanCache,
+// for the query, not per-poll deltas. The plan cache doesn't record failed
+// executions, so errors is meaningless for plan cache sources.
 type queryMetricSource struct {
 	database        string
 	queryHash       string
@@ -40,13 +43,14 @@ type queryMetricsEntry struct {
 	lastSeen           time.Time
 }
 
-// queryMetricsState turns the cumulative totals reported by Query Store into
-// monotonic Prometheus counters. Each poll's absolute totals are folded into
-// non-negative deltas; when any total decreases (Query Store cleared, retention
-// or plan cleanup) or the totals are read from a different origin (the replica
-// role changed) the series is re-baselined instead of emitting a spurious
-// spike. Series that have not been observed within the TTL window are deleted so
-// registry cardinality stays bounded when a query leaves the top-N.
+// queryMetricsState turns the cumulative totals reported by Query Store or the
+// plan cache into monotonic Prometheus counters. Each poll's absolute totals
+// are folded into non-negative deltas; when any total decreases (Query Store
+// cleared, retention or plan cleanup, plan cache eviction or server restart)
+// or the totals are read from a different origin (the replica role changed)
+// the series is re-baselined instead of emitting a spurious spike. Series that
+// have not been observed within the TTL window are deleted so registry
+// cardinality stays bounded when a query leaves the top-N.
 type queryMetricsState struct {
 	executions *prometheus.CounterVec
 	errors     *prometheus.CounterVec
@@ -79,17 +83,24 @@ func (s *queryMetricsState) update(sources []queryMetricSource) {
 
 	for _, source := range sources {
 		key := queryMetricsKey{database: source.database, queryHash: source.queryHash}
+		planCacheSource := source.origin.mode == queryStoreModePlanCache
 
 		previous, exists := s.entries[key]
 		if !exists || previous.origin != source.origin {
 			// First sighting, or the totals now come from a different origin,
-			// for example after a failover changed the replica role, so they
-			// aren't comparable with the stored baseline: create all three
-			// series at zero so downstream ratios resolve to 0 rather than
-			// no-data, keep the values already published on existing series,
-			// and store the baseline without emitting the totals as a spike.
+			// for example after a failover changed the replica role or switched
+			// between Query Store and the plan cache, so they aren't comparable
+			// with the stored baseline: create the series at zero so downstream
+			// ratios resolve to 0 rather than no-data, keep the values already
+			// published on existing series, and store the baseline without
+			// emitting the totals as a spike. The plan cache has no errors
+			// series, since it doesn't record failed executions.
 			s.executions.WithLabelValues(source.database, source.queryHash).Add(0)
-			s.errors.WithLabelValues(source.database, source.queryHash).Add(0)
+			if planCacheSource {
+				s.errors.DeleteLabelValues(source.database, source.queryHash)
+			} else {
+				s.errors.WithLabelValues(source.database, source.queryHash).Add(0)
+			}
 			s.duration.WithLabelValues(source.database, source.queryHash).Add(0)
 			s.entries[key] = queryMetricsEntry{
 				rawExecutions:      source.executions,
@@ -116,7 +127,9 @@ func (s *queryMetricsState) update(sources []queryMetricSource) {
 		// gives errorsDelta < 0 but executionsDelta > 0, dropping all three counts for this cycle.
 		if executionsDelta >= 0 && errorsDelta >= 0 && durationDelta >= 0 {
 			s.executions.WithLabelValues(source.database, source.queryHash).Add(float64(executionsDelta))
-			s.errors.WithLabelValues(source.database, source.queryHash).Add(float64(errorsDelta))
+			if !planCacheSource {
+				s.errors.WithLabelValues(source.database, source.queryHash).Add(float64(errorsDelta))
+			}
 			s.duration.WithLabelValues(source.database, source.queryHash).Add(durationDelta)
 		}
 
