@@ -1,7 +1,5 @@
 package metric
 
-// NOTE: This code is copied from Promtail (07cbef92268aecc0f20d1791a6df390c2df5c072) with changes kept to the minimum.
-
 import (
 	"fmt"
 	"time"
@@ -10,11 +8,6 @@ import (
 	"github.com/prometheus/common/model"
 	"go.uber.org/atomic"
 )
-
-// DefaultHistogramConfig sets the defaults for a Histogram.
-var DefaultHistogramConfig = HistogramConfig{
-	MaxIdle: 5 * time.Minute,
-}
 
 // HistogramConfig defines a histogram metric whose values are bucketed.
 type HistogramConfig struct {
@@ -32,7 +25,9 @@ type HistogramConfig struct {
 
 // SetToDefault implements syntax.Defaulter.
 func (h *HistogramConfig) SetToDefault() {
-	*h = DefaultHistogramConfig
+	*h = HistogramConfig{
+		MaxIdle: 5 * time.Minute,
+	}
 }
 
 // Validate implements syntax.Validator.
@@ -41,6 +36,13 @@ func (h *HistogramConfig) Validate() error {
 		return fmt.Errorf("max_idle_duration must be greater or equal than 1s")
 	}
 
+	// Buckets must be strictly increasing, otherwise prometheus.NewHistogram
+	// panics when the first series is created.
+	for i := 1; i < len(h.Buckets); i++ {
+		if h.Buckets[i-1] >= h.Buckets[i] {
+			return fmt.Errorf("histogram buckets must be in strictly increasing order: %v >= %v", h.Buckets[i-1], h.Buckets[i])
+		}
+	}
 	return nil
 }
 
