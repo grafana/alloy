@@ -305,6 +305,42 @@ func TestTailerV2(t *testing.T) {
 
 		require.Equal(t, "", pos.GetString(positions.CursorKey("test"), ""))
 	})
+
+	t.Run("flushes on read error", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		consumer := lokitest.NewCollectingConsumer()
+		defer consumer.Stop()
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "first"})
+		j.Write(map[string]string{"MESSAGE": "second"})
+		j.FailAt(1, errors.New("read error"))
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 100),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+		defer tailer.Stop()
+
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			batches := consumer.Batches()
+			require.Len(c, batches, 2)
+			require.Equal(c, 1, batches[0].EntryLen())
+			require.Equal(c, "first", batches[0].Streams()[0].Entries[0].Line)
+			require.Equal(c, 1, batches[1].EntryLen())
+			require.Equal(c, "second", batches[1].Streams()[0].Entries[0].Line)
+			require.Equal(c, "2", pos.GetString(positions.CursorKey("test"), ""))
+		}, 3*time.Second, 10*time.Millisecond)
+	})
 }
 
 func runTailerTest(t *testing.T, run func(t *testing.T, batcher loki.Batcher, received func() []loki.Entry)) {
@@ -338,12 +374,29 @@ type fakeJournal struct {
 	readpos int
 	entries [][]sdjournal.Field
 	cursors []string
+
+	failAt  int
+	failErr error
+}
+
+// FailAt makes Next return err once, when readpos entries have been read.
+func (f *fakeJournal) FailAt(readpos int, err error) {
+	f.mut.Lock()
+	defer f.mut.Unlock()
+	f.failAt = readpos
+	f.failErr = err
 }
 
 // Next implements journal.
 func (f *fakeJournal) Next() ([]sdjournal.Field, string, error) {
 	f.mut.Lock()
 	defer f.mut.Unlock()
+	if f.failErr != nil && f.readpos == f.failAt {
+		err := f.failErr
+		f.failErr = nil
+		return nil, "", err
+	}
+
 	if f.readpos > len(f.entries)-1 {
 		return nil, "", sdjournal.ErrNoData
 	}
