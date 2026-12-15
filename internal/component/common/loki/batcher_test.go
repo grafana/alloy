@@ -288,7 +288,7 @@ func TestBatcherV1(t *testing.T) {
 		require.Equal(t, push.Entry{Timestamp: ts, Line: "line 1"}, e.Entry)
 	})
 
-	t.Run("flush sends the labels of the last added entry", func(t *testing.T) {
+	t.Run("adding without flushing the previous entry will drop previous entry", func(t *testing.T) {
 		recv := NewLogsReceiver(WithChannel(make(chan Entry, 1)))
 		b := NewBatcherV1(NewFanout([]LogsReceiver{recv}))
 
