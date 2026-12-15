@@ -14,6 +14,9 @@ type LabelStore interface {
 
 	// GetOrAddGlobalRefID finds or adds a global id for the given label map.
 	GetOrAddGlobalRefID(l labels.Labels) uint64
+	// GetGlobalRefID finds the global id for the given label map. It returns 0
+	// if there is none. It never adds an id.
+	GetGlobalRefID(l labels.Labels) uint64
 
 	// GetLocalRefID gets the mapping from global to local id specific to a component. Returns 0 if nothing found.
 	GetLocalRefID(componentID string, globalRefID uint64) uint64

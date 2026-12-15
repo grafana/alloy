@@ -8,7 +8,7 @@ menuTitle: Monitor the controller
 weight: 100
 ---
 
-# Monitor the {{< param "FULL_PRODUCT_NAME" >}} component controller
+# Monitor the {{% param "FULL_PRODUCT_NAME" %}} component controller
 
 The {{< param "PRODUCT_NAME" >}} [component controller][] exposes Prometheus metrics which you can use to investigate the controller state.
 
@@ -27,5 +27,5 @@ The controller exposes the following metrics:
 * `alloy_component_evaluation_queue_size` (Gauge): The current number of component evaluations waiting to be performed.
 * `alloy_component_graph_connection` (Gauge): Indicates that two components are connected in the graph.
 
-[component controller]: ../../get-started/component_controller/
+[component controller]: ../../get-started/components/component-controller/
 [alloy run]: ../../reference/cli/run/

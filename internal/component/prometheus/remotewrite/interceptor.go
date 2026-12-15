@@ -11,6 +11,8 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/prometheus"
+	"github.com/grafana/alloy/internal/component/prometheus/appenders"
+	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
 	"github.com/grafana/alloy/internal/service/labelstore"
 	"github.com/grafana/alloy/internal/service/livedebugging"
 )
@@ -51,6 +53,51 @@ func NewInterceptor(componentID string, exited *atomic.Bool, debugDataPublisher 
 		// treat the remote_write ID as a "local ID" and translate it to a "global
 		// ID" to ensure Alloy compatibility.
 
+		prometheus.WithAppendV2Hook(func(ref storage.SeriesRef, l labels.Labels, st, t int64, v float64, h *histogram.Histogram, fh *histogram.FloatHistogram, opts storage.AppendV2Options, next storage.AppenderV2) (storage.SeriesRef, error) {
+			if exited.Load() {
+				return 0, fmt.Errorf("%s has exited", componentID)
+			}
+
+			var finalRef storage.SeriesRef
+			var err error
+			if ls.Enabled() {
+				localRef := ls.GetLocalRefID(componentID, uint64(ref))
+				newLocalRef, nextErr := next.Append(storage.SeriesRef(localRef), l, st, t, v, h, fh, opts)
+				// The sample was appended but something else caused the error, so the series still gets linked.
+				if appenders.SampleAppended(nextErr) {
+					handleLocalLink(uint64(ref), l, localRef, uint64(newLocalRef))
+				}
+				finalRef = ref
+				err = nextErr
+			} else {
+				finalRef, err = next.Append(ref, l, st, t, v, h, fh, opts)
+			}
+
+			prometheus.PublishAppendV2LiveDebugging(debugDataPublisher, liveDebuggingComponentID, l, t, v, h, fh, opts)
+			return finalRef, err
+		}),
+		prometheus.WithAppendExemplarsV2Hook(func(ref storage.SeriesRef, l labels.Labels, exemplars []exemplar.Exemplar, next storage.AppenderV2) (storage.SeriesRef, error) {
+			if exited.Load() {
+				return 0, fmt.Errorf("%s has exited", componentID)
+			}
+
+			var finalRef storage.SeriesRef
+			var err error
+			if ls.Enabled() {
+				localRef := ls.GetLocalRefID(componentID, uint64(ref))
+				newLocalRef, nextErr := adapter.AppendExemplars(next, storage.SeriesRef(localRef), l, exemplars)
+				if nextErr == nil {
+					handleLocalLink(uint64(ref), l, localRef, uint64(newLocalRef))
+				}
+				finalRef = ref
+				err = nextErr
+			} else {
+				finalRef, err = adapter.AppendExemplars(next, ref, l, exemplars)
+			}
+
+			prometheus.PublishAppendExemplarsLiveDebugging(debugDataPublisher, liveDebuggingComponentID, l, exemplars)
+			return finalRef, err
+		}),
 		prometheus.WithAppendHook(func(ref storage.SeriesRef, l labels.Labels, t int64, v float64, next storage.Appender) (storage.SeriesRef, error) {
 			if exited.Load() {
 				return 0, fmt.Errorf("%s has exited", componentID)
@@ -118,6 +165,46 @@ func NewInterceptor(componentID string, exited *atomic.Bool, debugDataPublisher 
 						return data
 					},
 				))
+			}
+			return finalRef, err
+		}),
+		prometheus.WithSTZeroSampleHook(func(ref storage.SeriesRef, l labels.Labels, t, st int64, next storage.Appender) (storage.SeriesRef, error) {
+			if exited.Load() {
+				return 0, fmt.Errorf("%s has exited", componentID)
+			}
+
+			var finalRef storage.SeriesRef
+			var err error
+			if ls.Enabled() {
+				localRef := ls.GetLocalRefID(componentID, uint64(ref))
+				newLocalRef, nextErr := next.AppendSTZeroSample(storage.SeriesRef(localRef), l, t, st)
+				if nextErr == nil {
+					handleLocalLink(uint64(ref), l, localRef, uint64(newLocalRef))
+				}
+				finalRef = ref
+				err = nextErr
+			} else {
+				finalRef, err = next.AppendSTZeroSample(ref, l, t, st)
+			}
+			return finalRef, err
+		}),
+		prometheus.WithHistogramSTZeroSampleHook(func(ref storage.SeriesRef, l labels.Labels, t, st int64, h *histogram.Histogram, fh *histogram.FloatHistogram, next storage.Appender) (storage.SeriesRef, error) {
+			if exited.Load() {
+				return 0, fmt.Errorf("%s has exited", componentID)
+			}
+
+			var finalRef storage.SeriesRef
+			var err error
+			if ls.Enabled() {
+				localRef := ls.GetLocalRefID(componentID, uint64(ref))
+				newLocalRef, nextErr := next.AppendHistogramSTZeroSample(storage.SeriesRef(localRef), l, t, st, h, fh)
+				if nextErr == nil {
+					handleLocalLink(uint64(ref), l, localRef, uint64(newLocalRef))
+				}
+				finalRef = ref
+				err = nextErr
+			} else {
+				finalRef, err = next.AppendHistogramSTZeroSample(ref, l, t, st, h, fh)
 			}
 			return finalRef, err
 		}),

@@ -1,25 +1,27 @@
 package metric
 
-// NOTE: This code is copied from Promtail (07cbef92268aecc0f20d1791a6df390c2df5c072) with changes kept to the minimum.
-
 import (
 	"testing"
 	"time"
 
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/alloy/syntax"
 )
 
 func TestGaugeExpiration(t *testing.T) {
 	t.Parallel()
 	cfg := &GaugeConfig{
-		Description: "HELP ME!!!!!",
-		Action:      "inc",
-		MaxIdle:     1 * time.Second,
+		Common: CommonConfig{
+			Description: "HELP ME!!!!!",
+			MaxIdle:     1 * time.Second,
+		},
+		Action: "inc",
 	}
 
-	gag, err := NewGauges("test1", cfg)
-	assert.Nil(t, err)
+	gag := NewGauges("test1", cfg)
 
 	// Create a label and increment the gauge
 	lbl1 := model.LabelSet{}
@@ -41,4 +43,109 @@ func TestGaugeExpiration(t *testing.T) {
 	collect(gag)
 	assert.NotContains(t, gag.metrics, lbl1.Fingerprint())
 	assert.Contains(t, gag.metrics, lbl2.Fingerprint())
+}
+
+func TestUnmarshalGaugeConfig(t *testing.T) {
+	type testCase struct {
+		name      string
+		cfg       string
+		expectErr bool
+	}
+
+	tests := []testCase{
+		{
+			name: "action set",
+			cfg: `
+				name   = "gauge"
+				action = "set"
+			`,
+		},
+		{
+			name: "action inc",
+			cfg: `
+				name   = "gauge"
+				action = "inc"
+			`,
+		},
+		{
+			name: "action dec",
+			cfg: `
+				name   = "gauge"
+				action = "dec"
+			`,
+		},
+		{
+			name: "action add",
+			cfg: `
+				name   = "gauge"
+				action = "add"
+			`,
+		},
+		{
+			name: "action sub",
+			cfg: `
+				name   = "gauge"
+				action = "sub"
+			`,
+		},
+		{
+			name: "empty name",
+			cfg: `
+				name   = ""
+				action = "inc"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "missing name",
+			cfg: `
+				action = "inc"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "missing action",
+			cfg: `
+				name = "gauge"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "invalid action",
+			cfg: `
+				name   = "gauge"
+				action = "foo"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "uppercase action",
+			cfg: `
+				name   = "gauge"
+				action = "INC"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "max idle duration below 1s",
+			cfg: `
+				name              = "gauge"
+				action            = "inc"
+				max_idle_duration = "500ms"
+			`,
+			expectErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cfg GaugeConfig
+			err := syntax.Unmarshal([]byte(tt.cfg), &cfg)
+			if tt.expectErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }

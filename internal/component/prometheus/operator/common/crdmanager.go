@@ -38,6 +38,7 @@ import (
 	"github.com/grafana/alloy/internal/service/cluster"
 	"github.com/grafana/alloy/internal/service/http"
 	"github.com/grafana/alloy/internal/service/labelstore"
+	"github.com/grafana/alloy/internal/service/livedebugging"
 	"github.com/grafana/alloy/internal/util"
 )
 
@@ -216,7 +217,10 @@ func (c *crdManager) Run(ctx context.Context) error {
 		ParseST:                           c.args.Scrape.StartTimestampZeroIngestion,
 		EnableStartTimestampZeroIngestion: c.args.Scrape.StartTimestampZeroIngestion,
 	}
-	c.scrapeManager, err = scrape.NewManager(scrapeOpts, c.logger, nil, alloyAppendable, nil, unregisterer)
+	// TODO: Support live debugging. Until then, the publisher never reports live debugging as active, and the
+	// interceptor is only used to drop the metadata when honor_metadata is disabled.
+	interceptor := compscrape.NewInterceptor(livedebugging.ComponentID(c.opts.ID), livedebugging.NewLiveDebugging(), c.args.Scrape.HonorMetadata, alloyAppendable)
+	c.scrapeManager, err = scrape.NewManager(scrapeOpts, c.logger, nil, nil, interceptor, unregisterer)
 	if err != nil {
 		return fmt.Errorf("creating scrape manager: %w", err)
 	}
@@ -265,40 +269,58 @@ func (c *crdManager) ClusteringUpdated() {
 
 // TODO: merge this code with the code in prometheus.scrape. This is a copy of that code, mostly because
 // we operate on slightly different data structures.
+//
+// filterTargets returns, for every job, the groups holding only the targets
+// this instance owns. Every job of the input is kept, even with no groups
+// left, because the scrape manager keeps scraping a job that is missing from
+// the map. The output shares labels with the input and must not be modified.
 func filterTargets(m map[string][]*targetgroup.Group, c cluster.Cluster) map[string][]*targetgroup.Group {
 	if !c.Ready() { // if cluster not ready, we don't take any traffic locally
 		return make(map[string][]*targetgroup.Group)
 	}
-	// the key in the map is the job name.
-	// the targetGroups have zero or more targets inside them.
-	// we should keep the same structure even when there are no targets in a group for this node to scrape,
-	// since an empty target group tells the scrape manager to stop scraping targets that match.
+	// Jobs whose monitors share a discovery config get the same group
+	// pointers, so each group is filtered once and its result shared by the
+	// jobs. Ownership depends only on the target's labels, so it is the same
+	// for every job. Groups with no owned targets are dropped: the scrape
+	// manager rebuilds a job's targets from all of its groups on each update.
+	filtered := make(map[*targetgroup.Group]*targetgroup.Group)
 	m2 := make(map[string][]*targetgroup.Group, len(m))
 	for k, groups := range m {
-		m2[k] = make([]*targetgroup.Group, len(groups))
-		for i, group := range groups {
-			g2 := &targetgroup.Group{
-				Labels:  group.Labels.Clone(),
-				Source:  group.Source,
-				Targets: make([]model.LabelSet, 0, len(group.Targets)),
+		owned := make([]*targetgroup.Group, 0, len(groups))
+		for _, group := range groups {
+			g2, seen := filtered[group]
+			if !seen {
+				g2 = filterGroup(group, c)
+				filtered[group] = g2
 			}
-			// Check the hash based on each target's labels
-			// We should not need to include the group's common labels, as long
-			// as each node does this consistently.
-			for _, t := range group.Targets {
-				peers, err := c.Lookup(shard.StringKey(nonMetaLabelString(t)), 1, shard.OpReadWrite)
-				if len(peers) == 0 || err != nil {
-					// If the cluster found no peers or returned an error, we fall
-					// back to owning the target ourselves.
-					g2.Targets = append(g2.Targets, t)
-				} else if peers[0].Self {
-					g2.Targets = append(g2.Targets, t)
-				}
+			if g2 != nil {
+				owned = append(owned, g2)
 			}
-			m2[k][i] = g2
 		}
+		m2[k] = owned
 	}
 	return m2
+}
+
+// filterGroup returns a group with the targets of g this instance owns, or
+// nil if it owns none.
+func filterGroup(g *targetgroup.Group, c cluster.Cluster) *targetgroup.Group {
+	var targets []model.LabelSet
+	// Check the hash based on each target's labels
+	// We should not need to include the group's common labels, as long
+	// as each node does this consistently.
+	for _, t := range g.Targets {
+		peers, err := c.Lookup(shard.StringKey(nonMetaLabelString(t)), 1, shard.OpReadWrite)
+		if len(peers) == 0 || err != nil || peers[0].Self {
+			// If the cluster found no peers or returned an error, we fall
+			// back to owning the target ourselves.
+			targets = append(targets, t)
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	return &targetgroup.Group{Labels: g.Labels, Source: g.Source, Targets: targets}
 }
 
 // nonMetaLabelString returns a string representation of the given label set, excluding meta labels.
@@ -596,7 +618,11 @@ func (c *crdManager) onUpdatePodMonitor(oldObj, newObj any) {
 }
 
 func (c *crdManager) onDeletePodMonitor(obj any) {
-	pm := obj.(*promopv1.PodMonitor)
+	pm, ok := deletedObject[*promopv1.PodMonitor](obj)
+	if !ok {
+		c.logger.Warn("unexpected object in pod monitor delete event", "type", fmt.Sprintf("%T", obj))
+		return
+	}
 	c.clearConfigs(pm.Namespace, pm.Name)
 	if err := c.apply(); err != nil {
 		c.logger.Error("error applying scrape configs after deleting", "name", pm.Name, "err", err)
@@ -702,7 +728,11 @@ func (c *crdManager) onUpdateServiceMonitor(oldObj, newObj any) {
 }
 
 func (c *crdManager) onDeleteServiceMonitor(obj any) {
-	pm := obj.(*promopv1.ServiceMonitor)
+	pm, ok := deletedObject[*promopv1.ServiceMonitor](obj)
+	if !ok {
+		c.logger.Warn("unexpected object in service monitor delete event", "type", fmt.Sprintf("%T", obj))
+		return
+	}
 	c.clearConfigs(pm.Namespace, pm.Name)
 	c.clearServiceMonitorArbitraryFileAccessWarnings(pm.Namespace, pm.Name)
 	if err := c.apply(); err != nil {
@@ -764,7 +794,11 @@ func (c *crdManager) onUpdateProbe(oldObj, newObj any) {
 }
 
 func (c *crdManager) onDeleteProbe(obj any) {
-	pm := obj.(*promopv1.Probe)
+	pm, ok := deletedObject[*promopv1.Probe](obj)
+	if !ok {
+		c.logger.Warn("unexpected object in probe delete event", "type", fmt.Sprintf("%T", obj))
+		return
+	}
 	c.clearConfigs(pm.Namespace, pm.Name)
 	if err := c.apply(); err != nil {
 		c.logger.Error("error applying scrape configs after deleting", "name", pm.Name, "err", err)
@@ -819,11 +853,26 @@ func (c *crdManager) onUpdateScrapeConfig(oldObj, newObj any) {
 }
 
 func (c *crdManager) onDeleteScrapeConfig(obj any) {
-	pm := obj.(*promopv1alpha1.ScrapeConfig)
+	pm, ok := deletedObject[*promopv1alpha1.ScrapeConfig](obj)
+	if !ok {
+		c.logger.Warn("unexpected object in scrape config delete event", "type", fmt.Sprintf("%T", obj))
+		return
+	}
 	c.clearConfigs(pm.Namespace, pm.Name)
 	if err := c.apply(); err != nil {
 		c.logger.Error("error applying scrape configs after deleting", "name", pm.Name, "err", err)
 	}
+}
+
+// deletedObject returns the object from an informer delete event. When the
+// informer misses the delete, it passes a cache.DeletedFinalStateUnknown
+// holding the last known state instead of the object itself.
+func deletedObject[T any](obj any) (T, bool) {
+	if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	o, ok := obj.(T)
+	return o, ok
 }
 
 func (c *crdManager) clearConfigs(ns, name string) {

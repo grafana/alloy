@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/grafana/alloy/syntax"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"golang.org/x/time/rate"
+
+	"github.com/grafana/alloy/internal/util"
+	"github.com/grafana/alloy/syntax"
 )
 
 var (
@@ -62,38 +64,30 @@ func (l *LimitConfig) Validate() error {
 
 var _ entryProcessor = (*limitStage)(nil)
 
-func newLimitStage(cfg LimitConfig, opts stageOpts) (*limitStage, error) {
+func newLimitStage(cfg LimitConfig, opts stageOpts) *limitStage {
 	logger := opts.slogger.With("stage", "limit")
 	if cfg.ByLabelName != "" && cfg.MaxDistinctLabels < defaultMaxDistinctLabels {
 		logger.Warn(fmt.Sprintf("max_distinct_labels was adjusted up to the minimal reasonable value of %d", defaultMaxDistinctLabels))
 		cfg.MaxDistinctLabels = defaultMaxDistinctLabels
 	}
 
-	dropCount, err := getDropCountMetric(opts.registerer)
-	if err != nil {
-		return nil, err
-	}
-
 	r := &limitStage{
-		next:      opts.next,
-		logger:    logger,
-		cfg:       cfg,
-		dropCount: dropCount,
+		next:         opts.next,
+		logger:       logger,
+		cfg:          cfg,
+		linesDropped: opts.metrics.linesDropped.WithLabelValues(ratelimitDropReason),
 	}
 
 	if cfg.ByLabelName != "" {
-		r.dropCountByLabel, err = getDropCountByLabelMetric(opts.registerer)
-		if err != nil {
-			return nil, err
-		}
+		r.linesDroppedByLabel = getLinesDroppedByLabelMetric(opts.registerer)
 		newRateLimiter := func() *rate.Limiter { return rate.NewLimiter(rate.Limit(cfg.Rate), cfg.Burst) }
-		gcCb := func() { r.dropCountByLabel.Reset() }
-		r.rateLimiterByLabel = newGenMap[model.LabelValue, *rate.Limiter](cfg.MaxDistinctLabels, newRateLimiter, gcCb)
+		gcCb := func() { r.linesDroppedByLabel.Reset() }
+		r.rateLimiterByLabel = newGenMap[model.LabelValue](cfg.MaxDistinctLabels, newRateLimiter, gcCb)
 	} else {
 		r.rateLimiter = rate.NewLimiter(rate.Limit(cfg.Rate), cfg.Burst)
 	}
 
-	return r, nil
+	return r
 }
 
 // limitStage applies Label matchers to determine if the include stages should be run
@@ -105,8 +99,8 @@ type limitStage struct {
 	rateLimiter        *rate.Limiter
 	rateLimiterByLabel generationalMap[model.LabelValue, *rate.Limiter]
 
-	dropCount        *prometheus.CounterVec
-	dropCountByLabel *prometheus.CounterVec
+	linesDropped        prometheus.Counter
+	linesDroppedByLabel *prometheus.CounterVec
 }
 
 func (m *limitStage) process(ctx context.Context, entries []Entry) error {
@@ -148,8 +142,8 @@ func (m *limitStage) throttle(ctx context.Context, labels model.LabelSet) error 
 		if rl.Allow() {
 			return nil
 		}
-		m.dropCount.WithLabelValues(ratelimitDropReason).Inc()
-		m.dropCountByLabel.WithLabelValues(m.cfg.ByLabelName, string(labelValue)).Inc()
+		m.linesDropped.Inc()
+		m.linesDroppedByLabel.WithLabelValues(m.cfg.ByLabelName, string(labelValue)).Inc()
 		return errLimitStageDropEntry
 	}
 
@@ -157,7 +151,7 @@ func (m *limitStage) throttle(ctx context.Context, labels model.LabelSet) error 
 		if m.rateLimiter.Allow() {
 			return nil
 		}
-		m.dropCount.WithLabelValues(ratelimitDropReason).Inc()
+		m.linesDropped.Inc()
 		return errLimitStageDropEntry
 	}
 
@@ -208,25 +202,10 @@ func (m *generationalMap[K, T]) getOrCreate(key K) T {
 	return v
 }
 
-func getDropCountByLabelMetric(registerer prometheus.Registerer) (*prometheus.CounterVec, error) {
-	return registerCounterVec(registerer, "loki_process", "dropped_lines_by_label_total",
-		"A count of all log lines dropped as a result of a pipeline stage",
-		[]string{"label_name", "label_value"})
-}
-
-func registerCounterVec(registerer prometheus.Registerer, namespace, name, help string, labels []string) (*prometheus.CounterVec, error) {
-	vec := prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: namespace,
-		Name:      name,
-		Help:      help,
-	}, labels)
-	err := registerer.Register(vec)
-	if err != nil {
-		if existing, ok := err.(prometheus.AlreadyRegisteredError); ok {
-			vec = existing.ExistingCollector.(*prometheus.CounterVec)
-		} else {
-			return nil, err
-		}
-	}
-	return vec, nil
+func getLinesDroppedByLabelMetric(registerer prometheus.Registerer) *prometheus.CounterVec {
+	linesDroppedByLabel := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "loki_process_dropped_lines_by_label_total",
+		Help: "A count of all log lines dropped as a result of a pipeline stage",
+	}, []string{"label_name", "label_value"})
+	return util.MustRegisterOrGet(registerer, linesDroppedByLabel).(*prometheus.CounterVec)
 }

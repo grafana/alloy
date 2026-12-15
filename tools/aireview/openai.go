@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 )
 
 // analyzeWithAI sends the prompt and diff to OpenAI and returns the response
@@ -17,7 +17,7 @@ func analyzeWithAI(ctx context.Context, client openai.Client, model openai.ChatM
 			openai.UserMessage(fullPrompt),
 		},
 		Model:           model,
-		ReasoningEffort: openai.ReasoningEffortMedium,
+		ReasoningEffort: openai.ReasoningEffortHigh,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to create chat completion: %w", err)

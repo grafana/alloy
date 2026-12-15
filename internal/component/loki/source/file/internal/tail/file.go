@@ -2,8 +2,6 @@ package tail
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"time"
@@ -11,6 +9,7 @@ import (
 	"github.com/grafana/dskit/backoff"
 
 	"github.com/grafana/alloy/internal/component/loki/source/file/internal/tail/fileext"
+	"github.com/grafana/alloy/internal/util"
 )
 
 // NewFile creates a new File for the specified file path.
@@ -39,7 +38,13 @@ func NewFile(logger *slog.Logger, cfg *Config) (*File, error) {
 		return nil, err
 	}
 
-	reader, err := newReader(logger, f, cfg.Offset, encoding, cfg.Compression, cfg.StartFromEnd)
+	offset, startFromEnd, err := startOffset(f, cfg)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+
+	reader, err := newReader(logger, f, offset, encoding, cfg.Compression, startFromEnd)
 	if err != nil {
 		f.Close()
 		return nil, err
@@ -53,6 +58,28 @@ func NewFile(logger *slog.Logger, cfg *Config) (*File, error) {
 		reader:    reader,
 		signature: sig,
 	}, nil
+}
+
+// startOffset returns the offset to start reading f at and whether to start at its end instead.
+func startOffset(f *os.File, cfg *Config) (int64, bool, error) {
+	// Compressed files skip both checks. The offset counts decompressed bytes but the file size is in
+	// compressed bytes, so comparing them says nothing. And a compressed file is read once and not
+	// expected to grow, so starting at its end would skip all of it.
+	if cfg.Compression != "" {
+		return cfg.Offset, false, nil
+	}
+
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, false, err
+	}
+
+	// The file is smaller than the offset, so it was truncated or replaced since it was read. Read it from the start.
+	if cfg.Offset > fi.Size() {
+		return 0, false, nil
+	}
+
+	return cfg.Offset, cfg.StartFromEnd, nil
 }
 
 // File represents a file being tailed. It provides methods to read lines
@@ -72,7 +99,9 @@ type File struct {
 
 	// bufferedLines stores lines that were read from an old file handle before
 	// it was closed during file rotation.
-	bufferedLines []Line
+	bufferedLines []bufferedLine
+	// bufferedOffset is the offset where bufferedLines[0] starts.
+	bufferedOffset int64
 }
 
 // Next returns the next available line from the file.
@@ -85,9 +114,10 @@ func (f *File) Next() (*Line, error) {
 	// These are lines that were read from the old file handle before it was closed,
 	// ensuring we don't lose any data during file rotation.
 	if len(f.bufferedLines) > 0 {
-		line := f.bufferedLines[0]
+		buffered := f.bufferedLines[0]
 		f.bufferedLines = f.bufferedLines[1:]
-		return &line, nil
+		f.bufferedOffset = buffered.offset
+		return &buffered.line, nil
 	}
 
 	text, err := f.reader.next()
@@ -95,7 +125,7 @@ func (f *File) Next() (*Line, error) {
 		return nil, err
 	}
 
-	return f.makeLine(text)
+	return f.makeLine(text), nil
 }
 
 // Flush returns any remaining data at the end of the file not
@@ -105,28 +135,34 @@ func (f *File) Flush() (*Line, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f.makeLine(text)
+	return f.makeLine(text), nil
 }
 
-func (f *File) makeLine(text string) (*Line, error) {
-	offset := f.reader.position()
-
+func (f *File) makeLine(text string) *Line {
 	// Recompute signature if we've crossed a threshold and haven't reached it yet.
 	// This progressively builds a more complete signature as the file grows.
-	if f.signature.shouldRecompute(offset) {
+	if f.signature.shouldRecompute(f.reader.position()) {
 		sig, err := newSignatureFromFile(f.file)
+		// The line is already consumed, so failing here would drop it. Keep the previous signature instead.
 		if err != nil {
-			return nil, err
+			f.logger.Debug("failed to recompute file signature, keeping the previous one", "err", err)
+		} else {
+			f.signature = sig
 		}
-
-		f.signature = sig
 	}
 
 	return &Line{
-		Text:   text,
-		Offset: offset,
-		Time:   time.Now(),
-	}, nil
+		Text: text,
+		Time: time.Now(),
+	}
+}
+
+// Offset returns the byte offset after the last line returned by Next or Flush.
+func (f *File) Offset() int64 {
+	if len(f.bufferedLines) > 0 {
+		return f.bufferedOffset
+	}
+	return f.reader.position()
 }
 
 // Size returns the current size of the file in bytes.
@@ -147,20 +183,14 @@ func (f *File) Close() error {
 // It returns once the caller should resume calling Next, or an error if ctx is canceled
 // or the wait fails.
 func (f *File) Wait(ctx context.Context) error {
-	offset, err := f.offset()
-	if err != nil {
-		return err
-	}
-
-	event, err := blockUntilEvent(ctx, f.file, offset, f.cfg)
+	event := blockUntilEvent(ctx, f.file, f.reader.consumed(), f.cfg)
 	switch event {
 	case eventModified:
 		f.logger.Debug("file modified")
 		return nil
 	case eventTruncated:
 		f.logger.Debug("file truncated")
-		// We need to reopen the file when it was truncated.
-		return f.reopen(ctx, true)
+		return f.handleTruncation()
 	case eventDeleted:
 		f.logger.Debug("file deleted")
 		// If a file is deleted we want to make sure we drain what's remaining in the open file.
@@ -171,21 +201,24 @@ func (f *File) Wait(ctx context.Context) error {
 			f.logger.Debug("finish reading deleted file before reopen")
 			return nil
 		}
-		// In polling mode we could miss events when a file is deleted, so before we give up
-		// we try to reopen the file.
-		return f.reopen(ctx, false)
+		// The file was deleted or renamed. reopen waits until a file exists at the path
+		// again and can be read, or until ctx is canceled when the target is removed.
+		return f.reopen(ctx)
 	default:
-		return err
+		return ctx.Err()
 	}
 }
 
-// offset returns the current byte offset in the file where the next read will occur.
-func (f *File) offset() (int64, error) {
-	offset, err := f.file.Seek(0, io.SeekCurrent)
+// handleTruncation resets tailing to the start of the file after an in-place
+// truncate.
+func (f *File) handleTruncation() error {
+	sig, err := newSignatureFromFile(f.file)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return offset, nil
+
+	f.signature = sig
+	return f.reader.reset(f.file, 0)
 }
 
 // drain reads all remaining complete lines from the current file handle and stores
@@ -193,117 +226,108 @@ func (f *File) offset() (int64, error) {
 // to ensure we don't lose any data from the old file before switching to the new one.
 // drain is best effort and will stop if it encounters any errors.
 func (f *File) drain() {
+	f.bufferedOffset = f.reader.position()
 	for {
 		text, err := f.reader.next()
 		if err != nil {
 			if text != "" {
-				f.bufferedLines = append(f.bufferedLines, Line{
-					Text:   text,
-					Offset: f.reader.position(),
-					Time:   time.Now(),
+				f.bufferedLines = append(f.bufferedLines, bufferedLine{
+					line: Line{
+						Text: text,
+						Time: time.Now(),
+					},
+					offset: f.reader.position(),
 				})
 			}
 
 			// flush any remaining data in buffer
 			text, _ = f.reader.flush()
 			if text != "" {
-				f.bufferedLines = append(f.bufferedLines, Line{
-					Text:   text,
-					Offset: f.reader.position(),
-					Time:   time.Now(),
+				f.bufferedLines = append(f.bufferedLines, bufferedLine{
+					line: Line{
+						Text: text,
+						Time: time.Now(),
+					},
+					offset: f.reader.position(),
 				})
 			}
 
 			return
 		}
-		f.bufferedLines = append(f.bufferedLines, Line{
-			Text:   text,
-			Offset: f.reader.position(),
-			Time:   time.Now(),
+		f.bufferedLines = append(f.bufferedLines, bufferedLine{
+			line: Line{
+				Text: text,
+				Time: time.Now(),
+			},
+			offset: f.reader.position(),
 		})
 	}
 }
 
-// reopen closes the current file handle and opens a new one for the same file path.
-// If truncated is true, it indicates the file was truncated and we should reopen immediately.
-// If truncated is false, it indicates the file was deleted or moved, and we should wait
-// for it to be recreated before reopening.
-//
-// reopen handles the case where a file is reopened so quickly it's still the same file,
-// which could cause the poller to hang on an open file handle to a file no longer being
-// written to. It saves the current file handle info to ensure we only start tailing a
-// different file instance.
-func (f *File) reopen(ctx context.Context, truncated bool) error {
-	cf, err := f.file.Stat()
-	if !truncated && err != nil {
-		// We don't action on this error but are logging it, not expecting to see it happen and not sure if we
-		// need to action on it, cf is checked for nil later on to accommodate this
-		f.logger.Debug("stat of old file returned, this is not expected and may result in unexpected behavior")
-	}
-
-	f.file.Close()
+// reopen closes the current file handle and opens a new one at the same path after
+// a delete, rename, or pending-delete event. It retries until the new file is opened
+// or ctx is canceled.
+func (f *File) reopen(ctx context.Context) error {
+	_ = f.file.Close()
+	logger := util.NewRateLimitedLogger(f.logger, util.WithRateLimitMinLevel(slog.LevelWarn))
 
 	backoff := backoff.New(ctx, backoff.Config{
 		MinBackoff: f.cfg.WatcherConfig.MinPollFrequency,
 		MaxBackoff: f.cfg.WatcherConfig.MaxPollFrequency,
-		MaxRetries: 20,
 	})
 
 	for backoff.Ongoing() {
 		file, err := fileext.OpenFile(f.cfg.Filename)
+		if os.IsNotExist(err) {
+			logger.Debug("waiting for file to appear")
+			backoff.Wait()
+			continue
+		}
+
 		if err != nil {
-			if os.IsNotExist(err) {
-				f.logger.Debug("waiting for file to appear", "filename", f.cfg.Filename)
-				if err := blockUntilExists(ctx, f.cfg); err != nil {
-					return fmt.Errorf("failed to detect creation of %s: %w", f.cfg.Filename, err)
-				}
-				continue
-			}
-			return fmt.Errorf("unable to open file %s: %s", f.cfg.Filename, err)
+			logger.Warn("failed to open file", "err", err)
+			backoff.Wait()
+			continue
 		}
 
 		// File exists and is opened, get information about it.
 		nf, err := file.Stat()
 		if err != nil {
-			f.logger.Debug("failed to stat new file to be tailed, will try to open it again")
-			file.Close()
+			_ = file.Close()
+			logger.Warn("failed to stat file", "err", err)
 			backoff.Wait()
 			continue
 		}
 
-		// Check to see if we are trying to reopen and tail the exact same file (and it was not truncated).
-		if !truncated && cf != nil && os.SameFile(cf, nf) {
-			file.Close()
-			backoff.Wait()
-			continue
-		}
-
-		// Compute a new signature and compare it with the previous one to detect atomic writes.
-		// When a file is replaced atomically, the file handle changes but the
-		// initial content may be the same. If signatures match, it's the same file content,
-		// so we continue from the previous offset. If they differ, it's a different
-		// file, so we start from the beginning.
 		sig, err := newSignatureFromFile(file)
 		if err != nil {
-			file.Close()
-			return err
+			_ = file.Close()
+			logger.Warn("failed to read file signature", "err", err)
+			backoff.Wait()
+			continue
 		}
 
-		var offset int64
-		if !f.signature.equal(sig) {
-			offset = 0
-		} else {
+		// A file recreated at this path starts from the beginning, unless its signature
+		// matches the previous file's. Atomic rename-over (for example mv tempfile) is
+		// reported as a delete, so a matching signature is treated as the same file and
+		// resumes at the previous offset.
+		offset := int64(0)
+		if f.signature.equal(sig) {
 			offset = min(f.reader.position(), nf.Size())
+		}
+
+		if err := f.reader.reset(file, offset); err != nil {
+			_ = file.Close()
+			logger.Warn("failed to reset reader", "err", err)
+			backoff.Wait()
+			continue
 		}
 
 		f.file = file
 		f.signature = sig
-		if err := f.reader.reset(f.file, offset); err != nil {
-			file.Close()
-			return err
-		}
 
-		break
+		logger.Debug("reopened file")
+		return nil
 	}
 
 	return backoff.Err()

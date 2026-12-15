@@ -3,7 +3,7 @@ name: Check Linux build image
 on:
   pull_request:
     paths:
-      - 'build-tools/build-image/*'
+      - 'build-tools/build-image/**'
       - '.github/workflows/check-linux-build-image.yml'
 
 permissions:
@@ -32,12 +32,31 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
-      - name: Create test Linux build image
+      # Build each platform once.
+      # amd64 and arm64 are built in separate steps because a multi-platform build can't be loaded into the runner's Docker.
+      # The amd64 image is loaded into Docker so the zigcc smoke test can run in it.
+      - name: Create test Linux build image (amd64)
         uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
         with:
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
+          context: ./build-tools/build-image
+          push: false
+          load: true
+          tags: grafana/alloy-build-image:latest
+          build-args: |
+            GO_RUNTIME=golang:1.27.4-alpine3.23
+
+      - name: Smoke test zigcc
+        run: |
+          docker run --rm -v "$PWD/build-tools/build-image:/build-image:ro" \
+            grafana/alloy-build-image:latest bash /build-image/zigcc-smoke-test.sh
+
+      - name: Create test Linux build image (arm64)
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          platforms: linux/arm64
           context: ./build-tools/build-image
           push: false
           tags: grafana/alloy-build-image:latest
           build-args: |
-            GO_RUNTIME=golang:1.27.2-alpine3.23
+            GO_RUNTIME=golang:1.27.5-alpine3.24

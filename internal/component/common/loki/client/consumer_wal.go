@@ -173,8 +173,15 @@ func (c *WALConsumer) Start() {
 	}
 }
 
-func (c *WALConsumer) ConsumeEntry(_ context.Context, entry loki.Entry) error {
+func (c *WALConsumer) ConsumeV1(_ context.Context, entry loki.Entry) error {
 	if err := c.writer.WriteEntry(entry); err != nil {
+		return fmt.Errorf("%w: %w", ErrWALWrite, err)
+	}
+	return nil
+}
+
+func (c *WALConsumer) ConsumeV2(_ context.Context, batch loki.Batch) error {
+	if err := c.writer.WriteBatch(batch); err != nil {
 		return fmt.Errorf("%w: %w", ErrWALWrite, err)
 	}
 	return nil
@@ -271,8 +278,8 @@ func (c *walEndpointAdapter) AppendEntries(ctx context.Context, entries wal.RefE
 	)
 
 	if !ok {
-		// TODO(thepalbi): Add metric here
-		c.logger.Debug("series for entries not found")
+		c.logger.Debug("series for entries not found", "ref", entries.Ref, "segment", segment, "entries", len(entries.Entries))
+		c.metrics.streamNotFoundEntries.WithLabelValues().Add(float64(len(entries.Entries)))
 		return nil
 	}
 

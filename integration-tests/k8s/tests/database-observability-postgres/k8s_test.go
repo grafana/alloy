@@ -28,13 +28,13 @@ func TestDatabaseObservabilityPostgres(t *testing.T) {
 	const testName = "database-observability-postgres"
 
 	metrics := []string{"database_observability_connection_info"}
-	mimir.QueryMetrics(t, testName, metrics)
-	mimir.QueryPositive(t, testName, metrics)
+	mimir.AssertMetricNames(t, testName, metrics)
+	mimir.AssertSamplesPositive(t, testName, metrics)
 
-	loki.QueryLogsPresent(t, testName,
+	loki.AssertLogsPresent(t, testName,
 		deps.LogMatcher{Labels: map[string]string{"op": "health_status"}},
 		deps.LogMatcher{Labels: map[string]string{"op": "query_association"}},
-		deps.LogMatcher{Labels: map[string]string{"op": "query_parsed_table_name"}},
+		deps.LogMatcher{Labels: map[string]string{"op": "query_parsed_table_names_v2"}},
 		deps.LogMatcher{Labels: map[string]string{"op": "table_detection"}},
 		deps.LogMatcher{Labels: map[string]string{"op": "create_statement"}},
 	)
