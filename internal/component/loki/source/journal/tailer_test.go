@@ -378,6 +378,43 @@ func TestTailerV2(t *testing.T) {
 			require.Equal(c, "2", pos.GetString(positions.CursorKey("test"), ""))
 		}, 3*time.Second, 10*time.Millisecond)
 	})
+
+	t.Run("stop before flush does not store cursor of skipped entries", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		var calls atomic.Int64
+		consumer := lokitest.ConsumerFunc(func(ctx context.Context, _ loki.Batch) error {
+			calls.Add(1)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "first"})
+		// Skipped since it has no MESSAGE field.
+		j.Write(map[string]string{"CODE_FILE": "journaltarget_test.go"})
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 100),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+
+		require.Eventually(t, func() bool {
+			return calls.Load() == 1
+		}, 3*time.Second, 10*time.Millisecond)
+
+		tailer.Stop()
+
+		require.Equal(t, "", pos.GetString(positions.CursorKey("test"), ""))
+	})
 }
 
 func runTailerTest(t *testing.T, run func(t *testing.T, batcher loki.Batcher, received func() []loki.Entry)) {
