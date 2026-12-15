@@ -7,7 +7,7 @@ labels:
   stage: general-availability
   products:
     - oss
-review_date: 2026-09-11
+review_date: 2026-11-30
 title: remote.http
 ---
 
@@ -133,6 +133,10 @@ Instances of `remote.http` report as healthy if the most recent HTTP request of 
 
 ## Examples
 
+The following examples show you how to use `remote.http` with other components.
+
+### Load scrape targets from an endpoint
+
 This example reads a JSON array of objects from an endpoint and uses them as a set of scrape targets:
 
 ```alloy
@@ -151,3 +155,61 @@ prometheus.remote_write "default" {
   }
 }
 ```
+
+### Add Amazon EC2 instance metadata as labels
+
+This example reads the private IPv4 address of an Amazon EC2 instance from Instance Metadata Service Version 2 (IMDSv2) and adds it as an external label to every metric that `prometheus.remote_write` sends.
+
+IMDSv2 requires a session token, so the example uses two `remote.http` components:
+
+- `remote.http.imds_token` requests a session token with a `PUT` request.
+  Set `poll_frequency` shorter than the token lifetime in the `X-aws-ec2-metadata-token-ttl-seconds` header so `remote.http.imds_token` replaces the token before it expires.
+- `remote.http.private_ip` sends the token in the `X-aws-ec2-metadata-token` header.
+  When the token changes, the arguments of `remote.http.private_ip` get re-evaluated, which triggers a poll.
+
+If {{< param "FULL_PRODUCT_NAME" >}} runs in a container, the token request can fail because the IMDSv2 response hop limit defaults to `1`.
+To raise the hop limit, refer to [Modify instance metadata options for existing instances][imds-existing-instances].
+
+```alloy
+remote.http "imds_token" {
+  url            = "http://169.254.169.254/latest/api/token"
+  method         = "PUT"
+  poll_frequency = "1h"
+
+  headers = {
+    "X-aws-ec2-metadata-token-ttl-seconds" = "21600",
+  }
+}
+
+remote.http "private_ip" {
+  url            = "http://169.254.169.254/latest/meta-data/local-ipv4"
+  poll_frequency = "24h"
+
+  headers = {
+    "X-aws-ec2-metadata-token" = remote.http.imds_token.content,
+  }
+}
+
+prometheus.exporter.unix "default" { }
+
+prometheus.scrape "default" {
+  targets    = prometheus.exporter.unix.default.targets
+  forward_to = [prometheus.remote_write.default.receiver]
+}
+
+prometheus.remote_write "default" {
+  endpoint {
+    url = sys.env("PROMETHEUS_URL")
+  }
+
+  external_labels = {
+    private_ip = remote.http.private_ip.content,
+  }
+}
+```
+
+You can read other instance metadata the same way, for example `instance-id` or `placement/availability-zone`.
+For the list of available paths, refer to [Instance metadata categories][instance-metadata-categories].
+
+[imds-existing-instances]: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-IMDS-existing-instances.html
+[instance-metadata-categories]: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-metadata.html#instancedata-data-categories

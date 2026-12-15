@@ -89,6 +89,56 @@ func TestQueryMetricsState_NegativeDeltaRebaselines(t *testing.T) {
 	require.InDelta(t, 19.0, counterValue(t, duration), 1e-9)
 }
 
+func TestQueryMetricsState_PlanCacheSourcesHaveNoErrorsSeries(t *testing.T) {
+	t.Parallel()
+
+	executions, errCounter, duration := newTestCounterVecs()
+	state := newQueryMetricsState(executions, errCounter, duration, time.Hour)
+
+	planCache := queryMetricsOrigin{mode: queryStoreModePlanCache}
+
+	state.update([]queryMetricSource{{database: testDatabase, queryHash: testHash, executions: 10, durationSeconds: 5, origin: planCache}})
+	state.update([]queryMetricSource{{database: testDatabase, queryHash: testHash, executions: 14, durationSeconds: 8, origin: planCache}})
+
+	require.Equal(t, 4.0, counterValue(t, executions))
+	require.InDelta(t, 3.0, counterValue(t, duration), 1e-9)
+	require.Equal(t, 0, testutil.CollectAndCount(errCounter))
+}
+
+func TestQueryMetricsState_SourceSwitchRebaselines(t *testing.T) {
+	t.Parallel()
+
+	executions, errCounter, duration := newTestCounterVecs()
+	state := newQueryMetricsState(executions, errCounter, duration, time.Hour)
+
+	primary := queryMetricsOrigin{mode: queryStoreModePrimary, roleType: replicaRolePrimary}
+	planCache := queryMetricsOrigin{mode: queryStoreModePlanCache}
+
+	state.update([]queryMetricSource{{database: testDatabase, queryHash: testHash, executions: 100, errors: 2, durationSeconds: 50, origin: primary}})
+	state.update([]queryMetricSource{{database: testDatabase, queryHash: testHash, executions: 110, errors: 3, durationSeconds: 55, origin: primary}})
+	require.Equal(t, 10.0, counterValue(t, executions))
+
+	// The replica becomes read-only and reports higher plan cache totals: the
+	// difference isn't activity, so nothing is added and the errors series,
+	// which the plan cache can't report, is removed.
+	state.update([]queryMetricSource{{database: testDatabase, queryHash: testHash, executions: 500, durationSeconds: 200, origin: planCache}})
+	require.Equal(t, 10.0, counterValue(t, executions))
+	require.InDelta(t, 5.0, counterValue(t, duration), 1e-9)
+	require.Equal(t, 0, testutil.CollectAndCount(errCounter))
+
+	state.update([]queryMetricSource{{database: testDatabase, queryHash: testHash, executions: 506, durationSeconds: 203, origin: planCache}})
+	require.Equal(t, 16.0, counterValue(t, executions))
+	require.InDelta(t, 8.0, counterValue(t, duration), 1e-9)
+
+	// Back on Query Store: re-baselined again, and the errors series restarts
+	// at zero.
+	state.update([]queryMetricSource{{database: testDatabase, queryHash: testHash, executions: 120, errors: 3, durationSeconds: 60, origin: primary}})
+	require.Equal(t, 16.0, counterValue(t, executions))
+	require.InDelta(t, 8.0, counterValue(t, duration), 1e-9)
+	require.Equal(t, 1, testutil.CollectAndCount(errCounter))
+	require.Equal(t, 0.0, counterValue(t, errCounter))
+}
+
 func TestQueryMetricsState_PrunesAfterTTL(t *testing.T) {
 	t.Parallel()
 

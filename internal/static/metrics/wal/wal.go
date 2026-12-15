@@ -679,11 +679,15 @@ func (w *Storage) Truncate(mint int64) error {
 
 	w.metrics.checkpointCreationTotal.Inc()
 
-	// Pass false to disable Prometheus start-timestamp (ST) native storage, an
-	// experimental, off-by-default upstream feature. TODO: expose it as config,
-	// matching how upstream documents the feature flag:
+	// Start-timestamp (ST) native storage is an experimental, off-by-default
+	// upstream feature. TODO: expose it as config, matching how upstream
+	// documents the feature flag:
 	// https://prometheus.io/docs/prometheus/latest/feature_flags/#start-timestamp-st-native-storage
-	if _, err = wlog.Checkpoint(w.logger, w.wal, first, last, keep, mint, false); err != nil {
+	const enableSTStorage = false
+	// Alloy does not read the min valid time record, so skip writing it.
+	const writeMinValidTime = false
+
+	if _, err = wlog.Checkpoint(w.logger, w.wal, first, last, keep, mint, enableSTStorage, writeMinValidTime); err != nil {
 		w.metrics.checkpointCreationFail.Inc()
 		var cerr *wlog.CorruptionErr
 		if errors.As(err, &cerr) {
@@ -781,6 +785,10 @@ type appender struct {
 	// Pointers to the series referenced by each element of pendingMetadata.
 	// Series lock is not held on elements.
 	metadataSeries []*memSeries
+
+	// Set through SetOptions. The scrape loop sets it for staleness markers,
+	// which must be dropped if the series already has a newer sample.
+	discardOutOfOrder bool
 }
 
 var _ storage.Appender = (*appender)(nil)
@@ -797,6 +805,10 @@ func (a *appender) Append(ref storage.SeriesRef, l labels.Labels, t int64, v flo
 
 	series.Lock()
 	defer series.Unlock()
+
+	if a.shouldDiscardOutOfOrder(series, t) {
+		return 0, storage.ErrOutOfOrderSample
+	}
 
 	// NOTE(rfratto): always modify pendingSamples and sampleSeries together.
 	a.pendingSamples = append(a.pendingSamples, record.RefSample{
@@ -926,6 +938,10 @@ func (a *appender) AppendHistogram(ref storage.SeriesRef, l labels.Labels, t int
 	series.Lock()
 	defer series.Unlock()
 
+	if a.shouldDiscardOutOfOrder(series, t) {
+		return 0, storage.ErrOutOfOrderSample
+	}
+
 	switch {
 	case h != nil:
 		// NOTE(rfratto): always modify pendingHistograms and histogramSeries
@@ -1028,9 +1044,23 @@ func (a *appender) UpdateMetadata(ref storage.SeriesRef, labels labels.Labels, m
 	return ref, nil
 }
 
-func (a *appender) SetOptions(_ *storage.AppendOptions) {
-	// TODO: implement this later
-	// TODO: currently only opts.DiscardOutOfOrder is available as an option. It is not supported in Alloy.
+// SetOptions applies to the samples appended after it is called. Out-of-order
+// samples are accepted by default; DiscardOutOfOrder rejects them.
+func (a *appender) SetOptions(opts *storage.AppendOptions) {
+	a.discardOutOfOrder = opts != nil && opts.DiscardOutOfOrder
+}
+
+// shouldDiscardOutOfOrder reports whether a sample at t must be rejected
+// because DiscardOutOfOrder is set and t is not after the last committed
+// sample of the series. It returns false for an out-of-order sample when
+// DiscardOutOfOrder is unset. Prometheus agent mode makes the same check
+// when it has no out-of-order window. The caller must hold the series lock.
+func (a *appender) shouldDiscardOutOfOrder(series *memSeries, t int64) bool {
+	if !a.discardOutOfOrder || t > series.lastTs {
+		return false
+	}
+	a.w.metrics.totalOutOfOrderSamples.Inc()
+	return true
 }
 
 // AppendHistogramSTZeroSample appends a synthetic empty histogram at the start
@@ -1234,6 +1264,7 @@ func (a *appender) clearData() {
 	a.histogramSeries = a.histogramSeries[:0]
 	a.floatHistogramSeries = a.floatHistogramSeries[:0]
 	a.metadataSeries = a.metadataSeries[:0]
+	a.discardOutOfOrder = false
 }
 
 func (a *appender) Rollback() error {

@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/common/model"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/consumer/consumererror"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 
 	"github.com/grafana/alloy/internal/component"
@@ -47,6 +48,9 @@ const hintAttributes = "loki.attribute.labels"
 
 // Arguments configures the otelcol.receiver.loki component.
 type Arguments struct {
+	// LabelsAsResourceAttributes maps stream labels to resource attributes instead of log attributes.
+	LabelsAsResourceAttributes bool `alloy:"labels_as_resource_attributes,attr,optional"`
+
 	// Output configures where to send received data. Required.
 	Output *otelcol.ConsumerArguments `alloy:"output,block"`
 
@@ -73,24 +77,27 @@ type Component struct {
 	opts       component.Options
 	pipelineV2 bool
 
-	mut      sync.RWMutex
-	stopped  bool
-	stopCh   chan struct{} // closed when Run exits
-	receiver loki.LogsReceiver
-	logsSink consumer.Logs
-	retry    otelcol.ConsumerRetryArguments
+	// stopCtx is cancelled when the component stops.
+	stopCtx context.Context
+	stop    context.CancelFunc
+
+	mut              sync.RWMutex
+	receiver         loki.LogsReceiver
+	logsSink         consumer.Logs
+	retry            otelcol.ConsumerRetryArguments
+	labelsAsResource bool
 
 	debugDataPublisher livedebugging.DebugDataPublisher
 }
 
 var (
 	_ component.Component     = (*Component)(nil)
-	_ loki.Consumer           = (*Component)(nil)
 	_ component.LiveDebugging = (*Component)(nil)
+	_ loki.Consumer           = (*Component)(nil)
 )
 
 // New creates a new otelcol.receiver.loki component.
-func New(o component.Options, c Arguments) (*Component, error) {
+func New(o component.Options, args Arguments) (*Component, error) {
 	debugDataPublisher, err := o.GetServiceData(livedebugging.ServiceName)
 	if err != nil {
 		return nil, err
@@ -103,36 +110,34 @@ func New(o component.Options, c Arguments) (*Component, error) {
 
 	// TODO(@tpaschalis) Create a metrics struct to count
 	// total/successful/errored log entries?
-	res := &Component{
+	c := &Component{
 		opts:               o,
-		stopCh:             make(chan struct{}),
 		pipelineV2:         lokiSvc.(lokipipelinev2.Data).PipelineV2Enabled(),
 		debugDataPublisher: debugDataPublisher.(livedebugging.DebugDataPublisher),
 	}
 
-	// Create and immediately export the receiver which remains the same for
-	// the component's lifetime.
-	if res.pipelineV2 {
-		res.receiver = loki.NewLogsReceiverV2(res, o.ID)
+	c.stopCtx, c.stop = context.WithCancel(context.Background())
+	if c.pipelineV2 {
+		c.receiver = loki.NewLogsReceiverV2(c, o.ID)
 	} else {
-		res.receiver = loki.NewLogsReceiver(loki.WithComponentID(o.ID))
+		c.receiver = loki.NewLogsReceiver(loki.WithComponentID(o.ID))
 	}
-	o.OnStateChange(Exports{Receiver: res.receiver})
 
-	if err := res.Update(c); err != nil {
+	// Export when New returns, also on failure. A failed New exports a stopped
+	// receiver, so dependents retry until the component is rebuilt.
+	defer o.OnStateChange(Exports{Receiver: c.receiver})
+
+	if err := c.Update(args); err != nil {
+		c.stop()
 		return nil, err
 	}
-	return res, nil
+
+	return c, nil
 }
 
 // Run implements Component.
 func (c *Component) Run(ctx context.Context) error {
-	defer func() {
-		c.mut.Lock()
-		defer c.mut.Unlock()
-		c.stopped = true
-		close(c.stopCh)
-	}()
+	defer c.stop()
 
 	if c.pipelineV2 {
 		<-ctx.Done()
@@ -145,10 +150,10 @@ func (c *Component) Run(ctx context.Context) error {
 			return nil
 		case entry := <-c.receiver.Chan():
 			c.mut.RLock()
-			sink := c.logsSink
+			sink, labelsAsResource := c.logsSink, c.labelsAsResource
 			c.mut.RUnlock()
 
-			if err := sink.ConsumeLogs(ctx, convertLokiEntryToPlog(entry)); err != nil {
+			if err := sink.ConsumeLogs(ctx, convertLokiEntryToPlog(entry, labelsAsResource)); err != nil {
 				c.opts.Logger.Error("failed to consume log entries", "err", err)
 			}
 		}
@@ -177,6 +182,7 @@ func (c *Component) Update(args component.Arguments) error {
 			return fanout.ConsumeLogs(ctx, ld)
 		},
 	)
+	c.labelsAsResource = newArgs.LabelsAsResourceAttributes
 	return nil
 }
 
@@ -186,12 +192,13 @@ func (c *Component) Consume(ctx context.Context, batch loki.Batch) error {
 		return nil
 	}
 
-	logs := plog.NewLogs()
-	logRecords := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords()
-	logRecords.EnsureCapacity(batch.EntryLen())
+	c.mut.RLock()
+	labelsAsResource := c.labelsAsResource
+	c.mut.RUnlock()
 
+	logs := plog.NewLogs()
 	for _, stream := range batch.Streams() {
-		appendToLogRecords(logRecords, stream.Labels, stream.Entries...)
+		appendLogs(logs, stream.Labels, labelsAsResource, stream.Entries...)
 	}
 
 	return c.consumeLogs(ctx, logs)
@@ -205,13 +212,13 @@ func (c *Component) consumeLogs(ctx context.Context, logs plog.Logs) error {
 		deadline time.Time
 	)
 	for {
-		c.mut.RLock()
-		stopped, sink, retry := c.stopped, c.logsSink, c.retry
-		c.mut.RUnlock()
-
-		if stopped {
+		if c.stopCtx.Err() != nil {
 			return fmt.Errorf("%s: %w", c.opts.ID, loki.ErrConsumerStopped)
 		}
+
+		c.mut.RLock()
+		sink, retry := c.logsSink, c.retry
+		c.mut.RUnlock()
 
 		err := sink.ConsumeLogs(ctx, logs)
 		if err == nil || !retry.Enabled || consumererror.IsPermanent(err) {
@@ -235,7 +242,7 @@ func (c *Component) consumeLogs(ctx context.Context, logs plog.Logs) error {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("context is cancelled or timed out: %w", err)
-		case <-c.stopCh:
+		case <-c.stopCtx.Done():
 			return fmt.Errorf("%s: %w", c.opts.ID, loki.ErrConsumerStopped)
 		case <-time.After(delay):
 		}
@@ -247,23 +254,43 @@ func (c *Component) String() string {
 }
 
 // Create a new Otlp Logs entry from a loki.Entry
-func convertLokiEntryToPlog(entry loki.Entry) plog.Logs {
+func convertLokiEntryToPlog(entry loki.Entry, labelsAsResource bool) plog.Logs {
 	logs := plog.NewLogs()
-	logRecords := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords()
-	appendToLogRecords(logRecords, entry.Labels, entry.Entry)
+	appendLogs(logs, entry.Labels, labelsAsResource, entry.Entry)
 	return logs
 }
 
-// appendToLogRecords converts each entry in into a LogRecord and appends it to logRecords.
-func appendToLogRecords(logRecords plog.LogRecordSlice, lset model.LabelSet, entries ...push.Entry) {
-	filename, hasFilename := lset["filename"]
+// appendLogs converts each entry in entries, which all have the labels lset, into a LogRecord in logs.
+func appendLogs(logs plog.Logs, lset model.LabelSet, labelsAsResource bool, entries ...push.Entry) {
+	var (
+		logRecords   plog.LogRecordSlice
+		recordLabels = lset
+		hint         string
+	)
 
-	lbls := make([]string, 0, len(lset))
-	for key := range lset {
-		lbls = append(lbls, string(key))
+	if labelsAsResource {
+		// Each set of labels gets its own ResourceLogs since the labels become the resource.
+		rl := logs.ResourceLogs().AppendEmpty()
+		putResourceAttributes(rl.Resource().Attributes(), lset)
+		logRecords = rl.ScopeLogs().AppendEmpty().LogRecords()
+		recordLabels = nil
+	} else {
+		// Every LogRecord shares one ResourceLogs when labels stay on the log record.
+		if logs.ResourceLogs().Len() == 0 {
+			logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty()
+		}
+		logRecords = logs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords()
+
+		lbls := make([]string, 0, len(lset))
+		for key := range lset {
+			lbls = append(lbls, string(key))
+		}
+		slices.Sort(lbls)
+		hint = strings.Join(lbls, ",")
 	}
-	slices.Sort(lbls)
-	hint := strings.Join(lbls, ",")
+	logRecords.EnsureCapacity(logRecords.Len() + len(entries))
+
+	filename, hasFilename := recordLabels["filename"]
 
 	for _, entry := range entries {
 		lr := logRecords.AppendEmpty()
@@ -284,7 +311,7 @@ func appendToLogRecords(logRecords plog.LogRecordSlice, lset model.LabelSet, ent
 			// because the Collector doesn't do it and we would be more in line with it.
 		}
 
-		if len(lbls) > 0 {
+		if hint != "" {
 			// This hint is defined in the pkg/translator/loki package and the
 			// opentelemetry-collector-contrib repo, but is not exported so we
 			// re-define it.
@@ -293,7 +320,18 @@ func appendToLogRecords(logRecords plog.LogRecordSlice, lset model.LabelSet, ent
 			lr.Attributes().PutStr(hintAttributes, hint)
 		}
 
-		loki_translator.ConvertEntryToLogRecord(&entry, &lr, lset, true)
+		loki_translator.ConvertEntryToLogRecord(&entry, &lr, recordLabels, true)
+	}
+}
+
+// putResourceAttributes puts lset into attrs, dropping internal labels like loki.write does.
+func putResourceAttributes(attrs pcommon.Map, lset model.LabelSet) {
+	attrs.EnsureCapacity(len(lset))
+	for name, value := range lset {
+		if strings.HasPrefix(string(name), model.ReservedLabelPrefix) {
+			continue
+		}
+		attrs.PutStr(string(name), string(value))
 	}
 }
 

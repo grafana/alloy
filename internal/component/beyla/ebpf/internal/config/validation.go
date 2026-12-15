@@ -38,7 +38,7 @@ func (args SamplerConfig) Validate() error {
 			return fmt.Errorf("invalid arg %q for sampler %q: must be a valid decimal number", args.Arg, args.Name)
 		}
 
-		if ratio < 0 || ratio > 1 {
+		if !(ratio >= 0 && ratio <= 1) {
 			return fmt.Errorf("invalid arg %q for sampler %q: ratio must be between 0 and 1 (inclusive)", args.Arg, args.Name)
 		}
 	}
@@ -236,8 +236,14 @@ func (args DotnetRuntimeMetrics) Validate() error {
 // Validate validates the Services configuration
 func (args Services) Validate() error {
 	for i, svc := range args {
+		if svc.ServiceName != nil && *svc.ServiceName == "" {
+			return fmt.Errorf("service entry [%d] requires a nonempty service_name pattern", i)
+		}
+		if svc.ServiceNamespace != nil && *svc.ServiceNamespace == "" {
+			return fmt.Errorf("service entry [%d] requires a nonempty service_namespace pattern", i)
+		}
 		if !svc.hasSelector() {
-			return fmt.Errorf("discovery.services[%d] must define at least one of: open_ports, exe_path, cmd_args, or kubernetes configuration", i)
+			return fmt.Errorf("discovery.services[%d] must define at least one of: open_ports, exe_path, cmd_args, service_name, service_namespace, or kubernetes configuration", i)
 		}
 	}
 	return nil
@@ -246,21 +252,42 @@ func (args Services) Validate() error {
 // hasSelector reports whether svc sets any process selection criteria.
 func (svc Service) hasSelector() bool {
 	hasKubernetes := svc.Kubernetes.Namespace != "" ||
+		svc.Kubernetes.ContainerName != "" ||
+		svc.Kubernetes.CronJobName != "" ||
+		svc.Kubernetes.JobName != "" ||
 		svc.Kubernetes.PodName != "" ||
 		svc.Kubernetes.DeploymentName != "" ||
 		svc.Kubernetes.ReplicaSetName != "" ||
 		svc.Kubernetes.StatefulSetName != "" ||
 		svc.Kubernetes.DaemonSetName != "" ||
 		svc.Kubernetes.OwnerName != "" ||
-		len(svc.Kubernetes.PodLabels) > 0
+		len(svc.Kubernetes.PodLabels) > 0 || len(svc.Kubernetes.PodAnnotations) > 0
 
-	return svc.OpenPorts != "" || svc.Path != "" || svc.CmdArgs != "" || hasKubernetes
+	return svc.OpenPorts != "" || svc.Path != "" || svc.CmdArgs != "" || svc.Languages != "" ||
+		svc.ContainerName != "" || len(svc.TargetPIDs) > 0 || svc.hasServiceIdentity() || hasKubernetes
+}
+
+func (svc Service) hasServiceIdentity() bool {
+	return svc.ServiceName != nil || svc.ServiceNamespace != nil
+}
+
+// rejectServiceIdentity checks contexts where Beyla cannot resolve service identity.
+func (args Services) rejectServiceIdentity(section string) error {
+	for i, svc := range args {
+		if svc.hasServiceIdentity() {
+			return fmt.Errorf("%s[%d]: service_name and service_namespace require a discovery instrumentation rule", section, i)
+		}
+	}
+	return nil
 }
 
 // Validate validates the survey selectors. Unlike Services, socket_apps alone is
 // valid selection criteria: it selects any process that uses sockets.
 func (args SurveyServices) Validate() error {
 	for i, svc := range args {
+		if svc.Service.hasServiceIdentity() {
+			return fmt.Errorf("discovery.survey[%d]: service_name and service_namespace require a discovery instrumentation rule", i)
+		}
 		if svc.SocketApps.NonRoot && !svc.SocketApps.Enabled {
 			return fmt.Errorf("discovery.survey[%d]: socket_apps.non_root requires socket_apps.enabled to be true", i)
 		}
@@ -313,6 +340,15 @@ func (args *Arguments) Validate() error {
 	if err := args.Discovery.Survey.Validate(); err != nil {
 		return fmt.Errorf("invalid survey configuration: %s", err.Error())
 	}
+	if err := args.Injector.Instrument.rejectServiceIdentity("injector.instrument"); err != nil {
+		return err
+	}
+	if err := args.Injector.ExcludeInstrument.rejectServiceIdentity("injector.exclude_instrument"); err != nil {
+		return err
+	}
+	if v := args.Discovery.ProcessContextPollInterval; v != nil && *v < 0 {
+		return fmt.Errorf("discovery.process_context_poll_interval must be greater than or equal to 0")
+	}
 	if err := args.DotnetRuntimeMetrics.Validate(); err != nil {
 		return err
 	}
@@ -343,40 +379,22 @@ func (args *Arguments) Validate() error {
 		if !hasAnyDiscovery {
 			return fmt.Errorf("discovery.services, discovery.instrument, discovery.survey, or discovery.instrument_all_local is required when application features are enabled")
 		}
-
-		// Validate legacy services field
-		if len(args.Discovery.Services) > 0 {
-			if err := args.Discovery.Services.Validate(); err != nil {
-				return fmt.Errorf("invalid discovery configuration: %s", err.Error())
-			}
-		}
-
-		// Validate new instrument field
-		if len(args.Discovery.Instrument) > 0 {
-			if err := args.Discovery.Instrument.Validate(); err != nil {
-				return fmt.Errorf("invalid instrument configuration: %s", err.Error())
-			}
-		}
 	}
 
-	// Validate legacy exclude_services field
-	if len(args.Discovery.ExcludeServices) > 0 {
-		if err := args.Discovery.ExcludeServices.Validate(); err != nil {
-			return fmt.Errorf("invalid exclude_services configuration: %s", err.Error())
-		}
-	}
-
-	// Validate new exclude_instrument field
-	if len(args.Discovery.ExcludeInstrument) > 0 {
-		if err := args.Discovery.ExcludeInstrument.Validate(); err != nil {
-			return fmt.Errorf("invalid exclude_instrument configuration: %s", err.Error())
-		}
-	}
-
-	// Validate new default_exclude_instrument field
-	if len(args.Discovery.DefaultExcludeInstrument) > 0 {
-		if err := args.Discovery.DefaultExcludeInstrument.Validate(); err != nil {
-			return fmt.Errorf("invalid default_exclude_instrument configuration: %s", err.Error())
+	// Validate selectors even when only traces or network metrics are enabled.
+	for _, section := range []struct {
+		name     string
+		services Services
+	}{
+		{"discovery", args.Discovery.Services},
+		{"instrument", args.Discovery.Instrument},
+		{"exclude_services", args.Discovery.ExcludeServices},
+		{"exclude_instrument", args.Discovery.ExcludeInstrument},
+		{"default_exclude_services", args.Discovery.DefaultExcludeServices},
+		{"default_exclude_instrument", args.Discovery.DefaultExcludeInstrument},
+	} {
+		if err := section.services.Validate(); err != nil {
+			return fmt.Errorf("invalid %s configuration: %w", section.name, err)
 		}
 	}
 
@@ -421,5 +439,33 @@ func (args Traces) Validate() error {
 		return fmt.Errorf("invalid global sampler configuration: %s", err.Error())
 	}
 
+	return nil
+}
+
+func (args ServiceMetrics) Validate() error {
+	return (Metrics{Features: args.Features}).Validate()
+}
+
+func (args OpenAICompatibleGateway) Validate() error {
+	if args.Host == "" {
+		return fmt.Errorf("openai_compatible.gateways.host must not be empty")
+	}
+	if args.Port < 0 || args.Port > 65535 {
+		return fmt.Errorf("openai_compatible.gateways.port must be between 0 and 65535")
+	}
+	return nil
+}
+
+func (args AvoidedServices) Validate() error {
+	if args.Limit != nil && *args.Limit < 0 {
+		return fmt.Errorf("internal_metrics.avoided_services.limit must be greater than or equal to 0")
+	}
+	return nil
+}
+
+func (args HTTPParsingRule) Validate() error {
+	if args.ObfuscationString != nil && args.Action != "obfuscate" {
+		return fmt.Errorf("enrichment.rules.obfuscation_string requires action = \"obfuscate\"")
+	}
 	return nil
 }

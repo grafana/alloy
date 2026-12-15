@@ -92,7 +92,7 @@ The `--windows.priority` flag is in [public preview][stability] and isn't covere
 The `/RUNTIMEPRIORITY` installation option sets this flag, and if {{< param "PRODUCT_NAME" >}} isn't running with an appropriate stability level, it fails to start.
 
 [stability]: https://grafana.com/docs/release-life-cycle/
-[backward compatibility]: ../../../introduction/backward-compatibility/
+[backward compatibility]: ../../../reference/release-information/backward-compatibility/
 
 {{< /admonition >}}
 

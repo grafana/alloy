@@ -1,6 +1,6 @@
 ---
 canonical: https://grafana.com/docs/alloy/latest/scenarios/traces/
-description: Runnable scenarios that receive, sample, and forward traces with Grafana Alloy
+description: Receive, sample, and forward traces, and generate metrics from traces, with Grafana Alloy
 menuTitle: Traces
 review_date: 2026-11-17
 title: Traces scenarios
