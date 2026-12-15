@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/common/model"
 
 	"github.com/grafana/alloy/internal/component/loki/process/metric"
+	"github.com/grafana/alloy/syntax"
 )
 
 // Metric types.
@@ -31,6 +32,31 @@ type MetricConfig struct {
 // MetricsConfig is a set of configured metrics.
 type MetricsConfig struct {
 	Metrics []MetricConfig `alloy:"metric,enum,optional"`
+}
+
+var _ syntax.Validator = (*MetricsConfig)(nil)
+
+// Validate implements syntax.Validator.
+func (c *MetricsConfig) Validate() error {
+	names := make(map[string]struct{}, len(c.Metrics))
+	for _, m := range c.Metrics {
+		var common metric.CommonConfig
+		switch {
+		case m.Counter != nil:
+			common = m.Counter.Common
+		case m.Gauge != nil:
+			common = m.Gauge.Common
+		case m.Histogram != nil:
+			common = m.Histogram.Common
+		}
+
+		name := metricName(common)
+		if _, ok := names[name]; ok {
+			return fmt.Errorf("duplicate metric %q", name)
+		}
+		names[name] = struct{}{}
+	}
+	return nil
 }
 
 type cfgCollector struct {
@@ -58,26 +84,26 @@ func newMetricStage(config MetricsConfig, opts stageOpts) *metricStage {
 		case cfg.Counter != nil:
 			common = cfg.Counter.Common
 			collector = metric.NewCounters(
-				cmp.Or(common.Prefix, defaultMetricsPrefix)+common.Name,
+				metricName(common),
 				cfg.Counter,
 			)
 		case cfg.Gauge != nil:
 			common = cfg.Gauge.Common
 			collector = metric.NewGauges(
-				cmp.Or(common.Prefix, defaultMetricsPrefix)+common.Name,
+				metricName(common),
 				cfg.Gauge,
 			)
 		case cfg.Histogram != nil:
 			common = cfg.Histogram.Common
 			collector = metric.NewHistograms(
-				cmp.Or(common.Prefix, defaultMetricsPrefix)+common.Name,
+				metricName(common),
 				cfg.Histogram,
 			)
 		}
 
 		// It is safe to .MustRegister here because the metric created above is unchecked.
 		registry.MustRegister(collector)
-		metrics[common.Name] = cfgCollector{source: cmp.Or(common.Source, common.Name), cfg: cfg, collector: collector}
+		metrics[metricName(common)] = cfgCollector{source: cmp.Or(common.Source, common.Name), cfg: cfg, collector: collector}
 	}
 
 	return &metricStage{
@@ -300,4 +326,9 @@ func getFloatFromString(str string) (float64, error) {
 		return dur.Seconds(), nil
 	}
 	return dur, nil
+}
+
+// metricName returns the full Prometheus name of a metric.
+func metricName(c metric.CommonConfig) string {
+	return cmp.Or(c.Prefix, defaultMetricsPrefix) + c.Name
 }
