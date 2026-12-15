@@ -7,6 +7,7 @@ import (
 	"context"
 	"regexp"
 
+	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
 	"go.opentelemetry.io/collector/consumer"
@@ -27,7 +28,7 @@ type appendable struct {
 	obsrecv  *receiverhelper.ObsReport
 }
 
-// NewAppendable returns a storage.Appendable instance that emits metrics to the sink.
+// NewAppendable returns a storage.AppendableV2 instance that emits metrics to the sink.
 func NewAppendable(
 	sink consumer.Metrics,
 	set receiver.Settings,
@@ -36,7 +37,7 @@ func NewAppendable(
 	useMetadata bool,
 	externalLabels labels.Labels,
 	trimSuffixes bool,
-) (storage.Appendable, error) {
+) (storage.AppendableV2, error) {
 	obsrecv, err := receiverhelper.NewObsReport(receiverhelper.ObsReportSettings{ReceiverID: set.ID, Transport: transport, ReceiverCreateSettings: set})
 	if err != nil {
 		return nil, err
@@ -56,4 +57,15 @@ func NewAppendable(
 
 func (o *appendable) Appender(ctx context.Context) storage.Appender {
 	return newTransaction(ctx, o.sink, o.externalLabels, o.settings, o.obsrecv, o.trimSuffixes, o.useMetadata)
+}
+
+// AppenderV2 satisfies the AppendableV2 interface.
+//
+// TODO(v2 migration step 5): migrate the otelcol.receiver.prometheus
+// transaction to use AppenderV2 natively. Until then, it adapts the V1
+// transaction. prometheus.receive_http reaches this path through a fanout,
+// because the Prometheus remote write receiver only writes through AppenderV2.
+// See https://github.com/grafana/alloy/issues/6896
+func (o *appendable) AppenderV2(ctx context.Context) storage.AppenderV2 {
+	return adapter.AppenderV1AsV2(o.Appender(ctx))
 }

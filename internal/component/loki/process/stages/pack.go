@@ -2,18 +2,15 @@ package stages
 
 import (
 	"bytes"
+	"context"
 	"errors"
-	"fmt"
+	"log/slog"
 	"reflect"
 	"sort"
 	"time"
 
-	"github.com/go-kit/log"
 	json "github.com/json-iterator/go"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
-
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 )
 
 const (
@@ -109,41 +106,34 @@ type PackConfig struct {
 	IngestTimestamp bool     `alloy:"ingest_timestamp,attr,optional"`
 }
 
-// DefaultPackConfig sets the defaults.
-var DefaultPackConfig = PackConfig{
-	IngestTimestamp: true,
-}
-
 // SetToDefault implements syntax.Defaulter.
 func (p *PackConfig) SetToDefault() {
-	*p = DefaultPackConfig
+	*p = PackConfig{IngestTimestamp: true}
 }
 
-// newPackStage creates a DropStage from config
-func newPackStage(logger log.Logger, config PackConfig, registerer prometheus.Registerer) Stage {
+var _ entryProcessor = (*packStage)(nil)
+
+// newPackStage creates a PackStage from config
+func newPackStage(config PackConfig, opts stageOpts) *packStage {
 	return &packStage{
-		logger:    log.With(logger, "component", "stage", "type", "pack"),
-		cfg:       &config,
-		dropCount: getDropCountMetric(registerer),
+		next:   opts.next,
+		logger: opts.slogger.With("stage", "pack"),
+		cfg:    &config,
 	}
 }
 
 // packStage applies Label matchers to determine if the include stages should be run
 type packStage struct {
-	logger    log.Logger
-	cfg       *PackConfig
-	dropCount *prometheus.CounterVec
+	next   nextFn
+	logger *slog.Logger
+	cfg    *PackConfig
 }
 
-func (m *packStage) Run(in chan Entry) chan Entry {
-	out := make(chan Entry)
-	go func() {
-		defer close(out)
-		for e := range in {
-			out <- m.pack(e)
-		}
-	}()
-	return out
+func (m *packStage) process(ctx context.Context, entries []Entry) error {
+	for i := range entries {
+		entries[i] = m.pack(entries[i])
+	}
+	return m.next(ctx, entries)
 }
 
 func (m *packStage) pack(e Entry) Entry {
@@ -157,7 +147,7 @@ func (m *packStage) pack(e Entry) Entry {
 			if lk == wl {
 				sv, err := getString(lv)
 				if err != nil {
-					level.Debug(m.logger).Log("msg", fmt.Sprintf("value for key: '%s' cannot be converted to a string and cannot be packed", lk), "err", err, "type", reflect.TypeOf(lv))
+					m.logger.Debug("value cannot be converted to a string and cannot be packed", "key", lk, "err", err, "type", reflect.TypeOf(lv))
 					continue
 				}
 				packedLabels[wl] = sv
@@ -175,7 +165,7 @@ func (m *packStage) pack(e Entry) Entry {
 	// Marshal to json
 	wl, err := json.Marshal(w)
 	if err != nil {
-		level.Debug(m.logger).Log("msg", "pack stage failed to marshal packed object to json, packing will be skipped", "err", err)
+		m.logger.Debug("pack stage failed to marshal packed object to json, packing will be skipped", "err", err)
 		return e
 	}
 
@@ -195,9 +185,4 @@ func (m *packStage) pack(e Entry) Entry {
 	}
 
 	return e
-}
-
-// Cleanup implements Stage.
-func (*packStage) Cleanup() {
-	// no-op
 }

@@ -1,24 +1,22 @@
 package stages
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"regexp"
 
-	"github.com/go-kit/log"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 	"github.com/jmespath-community/go-jmespath"
 	json "github.com/json-iterator/go"
 )
 
-// Config Errors
-const (
-	ErrExpressionsOrRegexRequired = "JMES expressions or regex is required"
-	ErrCouldNotCompileJMES        = "could not compile JMES expression"
-	ErrEmptyJSONStageConfig       = "empty json stage configuration"
-	ErrEmptyJSONStageSource       = "empty source"
-	ErrMalformedJSON              = "malformed json"
+var (
+	errExpressionsOrRegexRequired = errors.New("JMES expressions or regex is required")
+	errCouldNotCompileJMES        = errors.New("could not compile JMES expression")
+	errEmptyJSONStageConfig       = errors.New("empty json stage configuration")
+	errEmptyJSONStageSource       = errors.New("empty source")
 )
 
 // JSONConfig represents a JSON Stage configuration
@@ -32,15 +30,15 @@ type JSONConfig struct {
 // validateJSONConfig validates a json config and returns a map of necessary jmespath expressions.
 func validateJSONConfig(c *JSONConfig) (map[string]jmespath.JMESPath, *regexp.Regexp, error) {
 	if c == nil {
-		return nil, nil, errors.New(ErrEmptyJSONStageConfig)
+		return nil, nil, errEmptyJSONStageConfig
 	}
 
 	if len(c.Expressions) == 0 && len(c.Regex) == 0 {
-		return nil, nil, errors.New(ErrExpressionsOrRegexRequired)
+		return nil, nil, errExpressionsOrRegexRequired
 	}
 
 	if c.Source != nil && *c.Source == "" {
-		return nil, nil, errors.New(ErrEmptyJSONStageSource)
+		return nil, nil, errEmptyJSONStageSource
 	}
 
 	expressions := map[string]jmespath.JMESPath{}
@@ -54,7 +52,7 @@ func validateJSONConfig(c *JSONConfig) (map[string]jmespath.JMESPath, *regexp.Re
 		}
 		expressions[n], err = jmespath.Compile(jmes)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", ErrCouldNotCompileJMES, err)
+			return nil, nil, fmt.Errorf("%w: %w", errCouldNotCompileJMES, err)
 		}
 	}
 
@@ -66,94 +64,97 @@ func validateJSONConfig(c *JSONConfig) (map[string]jmespath.JMESPath, *regexp.Re
 	return expressions, re, nil
 }
 
-// jsonStage sets extracted data using JMESPath expressions
-type jsonStage struct {
-	cfg         *JSONConfig
-	expressions map[string]jmespath.JMESPath
-	regex       regexp.Regexp
-	logger      log.Logger
-}
+var _ entryProcessor = (*jsonStage)(nil)
 
 // newJSONStage creates a new json pipeline stage from a config.
-func newJSONStage(logger log.Logger, cfg JSONConfig) (Stage, error) {
+func newJSONStage(cfg JSONConfig, opts stageOpts) (*jsonStage, error) {
 	expressions, regex, err := validateJSONConfig(&cfg)
+
 	if err != nil {
 		return nil, err
 	}
+
 	return &jsonStage{
+		next:        opts.next,
 		cfg:         &cfg,
-		expressions: expressions,
 		regex:       *regex,
-		logger:      log.With(logger, "component", "stage", "type", "json"),
+		expressions: expressions,
+		logger:      opts.slogger.With("stage", "json"),
 	}, nil
 }
 
-func (j *jsonStage) Run(in chan Entry) chan Entry {
-	out := make(chan Entry)
-	go func() {
-		defer close(out)
-		for e := range in {
-			err := j.processEntry(e.Extracted, &e.Line)
-			if err != nil && j.cfg.DropMalformed {
-				continue
-			}
-			out <- e
-		}
-	}()
-	return out
+// jsonStage sets extracted data using JMESPath expressions
+type jsonStage struct {
+	next        nextFn
+	cfg         *JSONConfig
+	regex       regexp.Regexp
+	expressions map[string]jmespath.JMESPath
+	logger      *slog.Logger
 }
 
-func (j *jsonStage) processEntry(extracted map[string]any, entry *string) error {
-	// If a source key is provided, the json stage should process it
-	// from the extracted map, otherwise should fall back to the entry
-	input := entry
-
-	if j.cfg.Source != nil {
-		if _, ok := extracted[*j.cfg.Source]; !ok {
-			if Debug {
-				level.Debug(j.logger).Log("msg", "source does not exist in the set of extracted values", "source", *j.cfg.Source)
-			}
-			return nil
+func (j *jsonStage) process(ctx context.Context, entries []Entry) error {
+	var dst int
+	for _, e := range entries {
+		e, drop := j.processEntry(e)
+		if drop {
+			continue
 		}
-
-		value, err := getString(extracted[*j.cfg.Source])
-		if err != nil {
-			if Debug {
-				level.Debug(j.logger).Log("msg", "failed to convert source value to string", "source", *j.cfg.Source, "err", err, "type", reflect.TypeOf(extracted[*j.cfg.Source]))
-			}
-			return nil
-		}
-
-		input = &value
+		entries[dst] = e
+		dst++
 	}
 
-	if input == nil {
-		if Debug {
-			level.Debug(j.logger).Log("msg", "cannot parse a nil entry")
-		}
+	if dst == 0 {
 		return nil
+	}
+
+	return j.next(ctx, entries[:dst])
+}
+
+func (j *jsonStage) processEntry(e Entry) (Entry, bool) {
+	// If a source key is provided, the json stage should process it
+	// from the extracted map, otherwise should fall back to the line.
+	input := e.Line
+
+	if j.cfg.Source != nil {
+		source := *j.cfg.Source
+		if _, ok := e.Extracted[source]; !ok {
+			if debugEnabled(j.logger) {
+				j.logger.Debug("source does not exist in the set of extracted values", "source", *j.cfg.Source)
+			}
+			return e, false
+		}
+
+		value, err := getString(e.Extracted[source])
+		if err != nil {
+			if debugEnabled(j.logger) {
+				j.logger.Debug("failed to convert source value to string", "source", *j.cfg.Source, "err", err, "type", reflect.TypeOf(e.Extracted[source]))
+			}
+			return e, false
+		}
+
+		input = value
 	}
 
 	var data map[string]any
 
-	if err := json.Unmarshal([]byte(*input), &data); err != nil {
-		if Debug {
-			level.Debug(j.logger).Log("msg", "failed to unmarshal log line", "err", err)
+	if err := json.Unmarshal([]byte(input), &data); err != nil {
+		if debugEnabled(j.logger) {
+			j.logger.Debug("failed to unmarshal log line", "err", err)
 		}
-		return errors.New(ErrMalformedJSON)
+		return e, j.cfg.DropMalformed
 	}
 
 	for name, expr := range j.expressions {
 		rawResult, err := expr.Search(data)
 		if err != nil {
-			if Debug {
-				level.Debug(j.logger).Log("msg", "failed to search JMES expression", "err", err)
+			if debugEnabled(j.logger) {
+				j.logger.Debug("failed to search JMES expression", "err", err)
 			}
 			continue
 		}
 		value, ok := j.simplifyType(rawResult)
 		if ok {
-			extracted[name] = value
+			e.Extracted[name] = value
 		}
 	}
 	if j.regex.String() != "" {
@@ -161,15 +162,15 @@ func (j *jsonStage) processEntry(extracted map[string]any, entry *string) error 
 			if j.regex.MatchString(key) {
 				value, ok := j.simplifyType(rawValue)
 				if ok {
-					extracted[key] = value
+					e.Extracted[key] = value
 				}
 			}
 		}
 	}
-	if Debug {
-		level.Debug(j.logger).Log("msg", "extracted data debug in json stage", "extracted_data", fmt.Sprintf("%v", extracted))
+	if debugEnabled(j.logger) {
+		j.logger.Debug("extracted data debug in json stage", "extracted_data", e.Extracted)
 	}
-	return nil
+	return e, false
 }
 
 // simplifyType returns the value if it's a simple type (string, number, bool),
@@ -188,16 +189,11 @@ func (j *jsonStage) simplifyType(value any) (any, bool) {
 		// If the value wasn't a string or a number, marshal it back to json
 		jm, err := json.Marshal(value)
 		if err != nil {
-			if Debug {
-				level.Debug(j.logger).Log("msg", "failed to marshal complex type back to string", "err", err)
+			if debugEnabled(j.logger) {
+				j.logger.Debug("failed to marshal complex type back to string", "err", err)
 				return nil, false
 			}
 		}
 		return string(jm), true
 	}
-}
-
-// Cleanup implements Stage.
-func (*jsonStage) Cleanup() {
-	// no-op
 }

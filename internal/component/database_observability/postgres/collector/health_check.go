@@ -4,28 +4,31 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"sync"
 	"time"
 
-	"github.com/go-kit/log"
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/build"
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 )
 
 const (
 	HealthCheckCollector = "health_check"
-	OP_HEALTH_STATUS     = "health_status"
 )
 
-// monitoringUserPrivilegesQuery probes whether the connected user can usefully
-// read data from pg_stat_statements.
-const monitoringUserPrivilegesQuery = `
+const (
+	pgStatStatementsEnabledQuery = `SELECT * FROM pg_extension WHERE extname = 'pg_stat_statements'`
+	trackActivityQuerySizeQuery  = `SELECT setting FROM pg_settings WHERE name = 'track_activity_query_size'`
+	computeQueryIdQuery          = `SELECT setting FROM pg_settings WHERE name = 'compute_query_id'`
+
+	// monitoringUserPrivilegesQuery probes whether the connected user can usefully
+	// read data from pg_stat_statements.
+	monitoringUserPrivilegesQuery = `
 	SELECT
 		pg_has_role(current_user, 'pg_monitor',        'MEMBER') AS has_pg_monitor_role,
 		pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER') AS has_pg_read_all_stats_role,
@@ -34,24 +37,44 @@ const monitoringUserPrivilegesQuery = `
 			SELECT 1 FROM pg_stat_statements
 			WHERE query = '<insufficient privilege>'
 		) AS sees_insufficient_privilege`
+)
+
+func pgStatStatementsHasRowsQuery(excludeDatabases, includeDatabases, excludeUsers, includeUsers []string) string {
+	return fmt.Sprintf(`
+		SELECT EXISTS (
+			SELECT 1
+			FROM pg_stat_statements
+			JOIN pg_database ON pg_database.oid = pg_stat_statements.dbid
+			WHERE pg_database.datname NOT IN %s
+			  AND pg_stat_statements.queryid <> 0
+			  %s
+		)`,
+		buildDatabaseFilterClause(excludeDatabases, includeDatabases, "pg_database.datname"),
+		buildUserFilterClause(excludeUsers, includeUsers, "pg_get_userbyid(pg_stat_statements.userid)"),
+	)
+}
 
 type HealthCheckArguments struct {
 	DB               *sql.DB
 	CollectInterval  time.Duration
 	ExcludeDatabases []string
+	IncludeDatabases []string
 	ExcludeUsers     []string
+	IncludeUsers     []string
 	EntryHandler     loki.EntryHandler
 
-	Logger log.Logger
+	Logger *slog.Logger
 }
 
 type HealthCheck struct {
 	dbConnection     *sql.DB
 	collectInterval  time.Duration
 	excludeDatabases []string
+	includeDatabases []string
 	excludeUsers     []string
+	includeUsers     []string
 	entryHandler     loki.EntryHandler
-	logger           log.Logger
+	logger           *slog.Logger
 
 	running *atomic.Bool
 	ctx     context.Context
@@ -64,9 +87,11 @@ func NewHealthCheck(args HealthCheckArguments) (*HealthCheck, error) {
 		dbConnection:     args.DB,
 		collectInterval:  args.CollectInterval,
 		excludeDatabases: args.ExcludeDatabases,
+		includeDatabases: args.IncludeDatabases,
 		excludeUsers:     args.ExcludeUsers,
+		includeUsers:     args.IncludeUsers,
 		entryHandler:     args.EntryHandler,
-		logger:           log.With(args.Logger, "collector", HealthCheckCollector),
+		logger:           args.Logger.With("collector", HealthCheckCollector),
 		running:          &atomic.Bool{},
 	}
 	return h, nil
@@ -77,7 +102,7 @@ func (c *HealthCheck) Name() string {
 }
 
 func (c *HealthCheck) Start(ctx context.Context) error {
-	level.Debug(c.logger).Log("msg", "collector started")
+	c.logger.Debug("collector started")
 
 	c.running.Store(true)
 	ctx, cancel := context.WithCancel(ctx)
@@ -135,13 +160,13 @@ func (c *HealthCheck) fetchHealthChecks(ctx context.Context) {
 	for _, checkFn := range checks {
 		result := checkFn(ctx, c.dbConnection)
 		if result.err != nil {
-			level.Error(c.logger).Log("msg", "health check failed", "check", result.name, "err", result.err)
+			c.logger.Error("health check failed", "check", result.name, "err", result.err)
 			continue
 		}
-		msg := fmt.Sprintf(`check="%s" result="%v" value="%s"`, result.name, result.result, result.value)
+		msg := fmt.Sprintf(`check=%q result="%v" value=%q`, result.name, result.result, result.value)
 		c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 			logging.LevelInfo,
-			OP_HEALTH_STATUS,
+			database_observability.OP_HEALTH_STATUS,
 			msg,
 		)
 	}
@@ -159,9 +184,8 @@ func checkAlloyVersion(ctx context.Context, db *sql.DB) healthCheckResult {
 // checkPgStatStatementsEnabled verifies that the pg_stat_statements extension is enabled.
 func checkPgStatStatementsEnabled(ctx context.Context, db *sql.DB) healthCheckResult {
 	r := healthCheckResult{name: "PgStatStatementsEnabled"}
-	const q = `SELECT * FROM pg_extension WHERE extname = 'pg_stat_statements'`
 
-	rows, err := db.QueryContext(ctx, q)
+	rows, err := db.QueryContext(ctx, pgStatStatementsEnabledQuery)
 	if err != nil {
 		r.err = fmt.Errorf("query pg_extension: %w", err)
 		return r
@@ -181,11 +205,10 @@ func checkPgStatStatementsEnabled(ctx context.Context, db *sql.DB) healthCheckRe
 
 func checkTrackActivityQuerySize(ctx context.Context, db *sql.DB) healthCheckResult {
 	r := healthCheckResult{name: "TrackActivityQuerySize"}
-	const q = `SELECT setting FROM pg_settings WHERE name = 'track_activity_query_size'`
 	const expectedSize = 4096
 
 	var sizeString string
-	if err := db.QueryRowContext(ctx, q).Scan(&sizeString); err != nil {
+	if err := db.QueryRowContext(ctx, trackActivityQuerySizeQuery).Scan(&sizeString); err != nil {
 		r.err = fmt.Errorf("query track_activity_query_size: %w", err)
 		return r
 	}
@@ -249,10 +272,9 @@ func checkMonitoringUserPrivileges(ctx context.Context, db *sql.DB) healthCheckR
 // checkComputeQueryIdEnabled verifies the compute_query_id is not disabled
 func checkComputeQueryIdEnabled(ctx context.Context, db *sql.DB) healthCheckResult {
 	r := healthCheckResult{name: "ComputeQueryIdEnabled"}
-	const q = `SELECT setting FROM pg_settings WHERE name = 'compute_query_id'`
 
 	var setting string
-	if err := db.QueryRowContext(ctx, q).Scan(&setting); err != nil {
+	if err := db.QueryRowContext(ctx, computeQueryIdQuery).Scan(&setting); err != nil {
 		r.err = fmt.Errorf("query compute_query_id: %w", err)
 		return r
 	}
@@ -266,17 +288,7 @@ func checkComputeQueryIdEnabled(ctx context.Context, db *sql.DB) healthCheckResu
 // ingest after applying the exclude_databases / exclude_users filters.
 func (c *HealthCheck) checkPgStatStatementsHasRows(ctx context.Context, db *sql.DB) healthCheckResult {
 	r := healthCheckResult{name: "PgStatStatementsHasRows"}
-	excludedDatabasesClause := buildExcludedDatabasesClause(c.excludeDatabases)
-	excludedUsersClause := buildExcludedUsersClause(c.excludeUsers, "pg_get_userbyid(pg_stat_statements.userid)")
-	q := fmt.Sprintf(`
-		SELECT EXISTS (
-			SELECT 1
-			FROM pg_stat_statements
-			JOIN pg_database ON pg_database.oid = pg_stat_statements.dbid
-			WHERE pg_database.datname NOT IN %s
-			  AND pg_stat_statements.queryid <> 0
-			  %s
-		)`, excludedDatabasesClause, excludedUsersClause)
+	q := pgStatStatementsHasRowsQuery(c.excludeDatabases, c.includeDatabases, c.excludeUsers, c.includeUsers)
 
 	var hasRows bool
 	if err := db.QueryRowContext(ctx, q).Scan(&hasRows); err != nil {

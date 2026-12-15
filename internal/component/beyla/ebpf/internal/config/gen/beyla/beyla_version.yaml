@@ -1,0 +1,5 @@
+# Beyla release pinned by Alloy. Regenerate with: make update-beyla TAG=<beyla-version>
+version: v3.46.0
+checksums:
+  amd64: e4a4d7595408bc9307f938cfa7e2fbc72be86641deaca6c71aae8444638ed7fd
+  arm64: 12c82869c80a159c562c2a91646aef7e510976b6a6538d2da6f8741a6297d408

@@ -4,40 +4,49 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/go-kit/log"
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/build"
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 )
 
 const (
 	HealthCheckCollector = "health_check"
-	OP_HEALTH_STATUS     = "health_status"
 )
+
+const showGrantsQuery = `SHOW GRANTS`
+
+func performanceSchemaHasRowsQuery(excludeSchemas, includeSchemas []string) string {
+	return fmt.Sprintf(
+		`SELECT COUNT(*) FROM performance_schema.events_statements_summary_by_digest WHERE schema_name NOT IN %s`,
+		buildSchemaFilterClause(excludeSchemas, includeSchemas, "schema_name"),
+	)
+}
 
 type HealthCheckArguments struct {
 	DB              *sql.DB
 	CollectInterval time.Duration
 	ExcludeSchemas  []string
+	IncludeSchemas  []string
 	EntryHandler    loki.EntryHandler
 
-	Logger log.Logger
+	Logger *slog.Logger
 }
 
 type HealthCheck struct {
 	dbConnection    *sql.DB
 	collectInterval time.Duration
 	excludeSchemas  []string
+	includeSchemas  []string
 	entryHandler    loki.EntryHandler
-	logger          log.Logger
+	logger          *slog.Logger
 
 	running *atomic.Bool
 	ctx     context.Context
@@ -50,8 +59,9 @@ func NewHealthCheck(args HealthCheckArguments) (*HealthCheck, error) {
 		dbConnection:    args.DB,
 		collectInterval: args.CollectInterval,
 		excludeSchemas:  args.ExcludeSchemas,
+		includeSchemas:  args.IncludeSchemas,
 		entryHandler:    args.EntryHandler,
-		logger:          log.With(args.Logger, "collector", HealthCheckCollector),
+		logger:          args.Logger.With("collector", HealthCheckCollector),
 		running:         &atomic.Bool{},
 	}
 	return h, nil
@@ -62,7 +72,7 @@ func (c *HealthCheck) Name() string {
 }
 
 func (c *HealthCheck) Start(ctx context.Context) error {
-	level.Debug(c.logger).Log("msg", "collector started")
+	c.logger.Debug("collector started")
 
 	c.running.Store(true)
 	ctx, cancel := context.WithCancel(ctx)
@@ -117,13 +127,13 @@ func (c *HealthCheck) fetchHealthChecks(ctx context.Context) {
 	for _, checkFn := range checks {
 		result := checkFn(ctx, c.dbConnection)
 		if result.err != nil {
-			level.Error(c.logger).Log("msg", "health check failed", "check", result.name, "err", result.err)
+			c.logger.Error("health check failed", "check", result.name, "err", result.err)
 			continue
 		}
-		msg := fmt.Sprintf(`check="%s" result="%v" value="%s"`, result.name, result.result, result.value)
+		msg := fmt.Sprintf(`check=%q result="%v" value=%q`, result.name, result.result, result.value)
 		c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 			logging.LevelInfo,
-			OP_HEALTH_STATUS,
+			database_observability.OP_HEALTH_STATUS,
 			msg,
 		)
 	}
@@ -150,7 +160,7 @@ func checkRequiredGrants(ctx context.Context, db *sql.DB) healthCheckResult {
 		"SHOW VIEW":          false,
 	}
 
-	rows, err := db.QueryContext(ctx, "SHOW GRANTS")
+	rows, err := db.QueryContext(ctx, showGrantsQuery)
 	if err != nil {
 		r.err = fmt.Errorf("SHOW GRANTS: %w", err)
 		return r
@@ -228,7 +238,7 @@ func checkRequiredGrants(ctx context.Context, db *sql.DB) healthCheckResult {
 // excluding system schemas.
 func (c *HealthCheck) checkEventsStatementsDigestHasRows(ctx context.Context, db *sql.DB) healthCheckResult {
 	r := healthCheckResult{name: "PerformanceSchemaHasRows"}
-	q := fmt.Sprintf(`SELECT COUNT(*) FROM performance_schema.events_statements_summary_by_digest WHERE schema_name NOT IN %s`, buildExcludedSchemasClause(c.excludeSchemas))
+	q := performanceSchemaHasRowsQuery(c.excludeSchemas, c.includeSchemas)
 	var rowCount int64
 	if err := db.QueryRowContext(ctx, q).Scan(&rowCount); err != nil {
 		r.err = err

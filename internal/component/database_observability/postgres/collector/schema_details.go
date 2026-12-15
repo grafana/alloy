@@ -6,36 +6,24 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/go-kit/log"
-	"github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/lib/pq"
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/database_observability"
 	"github.com/grafana/alloy/internal/runtime/logging"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 )
 
 const (
 	SchemaDetailsCollector = "schema_details"
-	OP_TABLE_DETECTION     = "table_detection"
-	OP_CREATE_STATEMENT    = "create_statement"
 )
 
 const (
-	// selectAllDatabases makes use of the initial DB connection to discover other databases on the same Postgres instance
-	selectAllDatabases = `
-		SELECT datname
-		FROM pg_database
-		WHERE datistemplate = false
-			AND has_database_privilege(datname, 'CONNECT')
-			AND datname NOT IN %s`
-
 	// selectSchemaNames gets all user-defined schemas, excluding system schemas
 	selectSchemaNames = `
 	SELECT
@@ -175,7 +163,6 @@ type tableInfo struct {
 	database     database
 	schema       schema
 	tableName    table
-	updateTime   time.Time
 	b64TableSpec string
 }
 
@@ -229,20 +216,72 @@ func NewTableRegistry() *TableRegistry {
 }
 
 func (tr *TableRegistry) SetTablesForDatabase(database database, tablesInfo []*tableInfo) {
+	var schemas map[schema]map[table]struct{}
+	if len(tablesInfo) > 0 {
+		schemas = make(map[schema]map[table]struct{})
+		for _, tblInfo := range tablesInfo {
+			if schemas[tblInfo.schema] == nil {
+				schemas[tblInfo.schema] = make(map[table]struct{})
+			}
+			schemas[tblInfo.schema][tblInfo.tableName] = struct{}{}
+		}
+	}
+
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 
-	delete(tr.tables, database)
+	if schemas == nil {
+		delete(tr.tables, database)
+		return
+	}
+	tr.tables[database] = schemas
+}
 
-	if len(tablesInfo) > 0 {
-		tr.tables[database] = make(map[schema]map[table]struct{})
-		for _, tblInfo := range tablesInfo {
-			if tr.tables[database][tblInfo.schema] == nil {
-				tr.tables[database][tblInfo.schema] = make(map[table]struct{})
-			}
-			tr.tables[database][tblInfo.schema][tblInfo.tableName] = struct{}{}
+// PruneDatabases removes databases that are no longer returned by discovery.
+func (tr *TableRegistry) PruneDatabases(discovered map[database]struct{}) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+
+	for db := range tr.tables {
+		if _, ok := discovered[db]; !ok {
+			delete(tr.tables, db)
 		}
 	}
+}
+
+// HasSchema reports whether tables have been collected for a schema in a database.
+// An empty schema is used for unqualified table names and is present when the database is known.
+func (tr *TableRegistry) HasSchema(database database, schema schema) bool {
+	tr.mu.RLock()
+	defer tr.mu.RUnlock()
+
+	schemas, ok := tr.tables[database]
+	if !ok {
+		return false
+	}
+	if schema == "" {
+		return true
+	}
+	_, ok = schemas[schema]
+	return ok
+}
+
+// SchemasForDatabase returns the known schema names for a database, or nil if the
+// database is unknown to the registry.
+func (tr *TableRegistry) SchemasForDatabase(database database) []string {
+	tr.mu.RLock()
+	defer tr.mu.RUnlock()
+
+	schemas, ok := tr.tables[database]
+	if !ok {
+		return nil
+	}
+
+	out := make([]string, 0, len(schemas))
+	for s := range schemas {
+		out = append(out, string(s))
+	}
+	return out
 }
 
 // IsValid returns whether or not a given database and parsed table name exists in the source-of-truth table registry.
@@ -264,11 +303,13 @@ func (tr *TableRegistry) IsValid(database database, parsedTableName string) (str
 			if _, ok := tables[tableName]; ok {
 				return string(tableName), true
 			}
+		}
 
-			// The sqllexer library doesn't preserve quote information for non-schema-qualified names,
-			// so we try exact match first, then fall back to lowercase for PostgreSQL's identifier folding.
-			lowercaseName := table(strings.ToLower(string(tableName)))
-			if lowercaseName != tableName {
+		// The sqllexer library doesn't preserve quote information for non-schema-qualified names,
+		// so we try exact match first, then fall back to lowercase for PostgreSQL's identifier folding.
+		lowercaseName := table(strings.ToLower(string(tableName)))
+		if lowercaseName != tableName {
+			for _, tables := range schemas {
 				if _, ok := tables[lowercaseName]; ok {
 					return string(lowercaseName), true
 				}
@@ -311,13 +352,10 @@ type SchemaDetailsArguments struct {
 	DSN              string
 	CollectInterval  time.Duration
 	ExcludeDatabases []string
+	IncludeDatabases []string
 	EntryHandler     loki.EntryHandler
 
-	CacheEnabled bool
-	CacheSize    int
-	CacheTTL     time.Duration
-
-	Logger log.Logger
+	Logger *slog.Logger
 
 	dbConnectionFactory databaseConnectionFactory
 }
@@ -328,16 +366,21 @@ type SchemaDetails struct {
 	dbConnectionFactory databaseConnectionFactory
 	collectInterval     time.Duration
 	excludeDatabases    []string
+	includeDatabases    []string
 	entryHandler        loki.EntryHandler
 
-	// Cache of table definitions. Entries are removed after a configurable TTL.
-	// Key is a string of the form "database.schema.table".
-	// (unlike MySQL) no create/update timestamp available for detecting immediately when a table schema is changed; relying on TTL only
-	cache *expirable.LRU[string, *tableInfo]
+	// lastEmittedAt records the wall-clock time at which OP_CREATE_STATEMENT
+	// was last emitted for a table. The outer key is the database name and
+	// the inner key is "schema.table". Used to throttle logging to at most
+	// one per EmitInterval per table.
+	lastEmittedAt map[database]map[string]time.Time
+
+	// now allows overriding time.Now() in tests
+	now func() time.Time
 
 	tableRegistry *TableRegistry
 
-	logger  log.Logger
+	logger  *slog.Logger
 	running *atomic.Bool
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -356,14 +399,13 @@ func NewSchemaDetails(args SchemaDetailsArguments) (*SchemaDetails, error) {
 		dbConnectionFactory: factory,
 		collectInterval:     args.CollectInterval,
 		excludeDatabases:    args.ExcludeDatabases,
+		includeDatabases:    args.IncludeDatabases,
 		entryHandler:        args.EntryHandler,
+		lastEmittedAt:       map[database]map[string]time.Time{},
+		now:                 time.Now,
 		tableRegistry:       NewTableRegistry(),
-		logger:              log.With(args.Logger, "collector", SchemaDetailsCollector),
+		logger:              args.Logger.With("collector", SchemaDetailsCollector),
 		running:             &atomic.Bool{},
-	}
-
-	if args.CacheEnabled {
-		c.cache = expirable.NewLRU[string, *tableInfo](args.CacheSize, nil, args.CacheTTL)
 	}
 
 	return c, nil
@@ -378,7 +420,7 @@ func (c *SchemaDetails) GetTableRegistry() *TableRegistry {
 }
 
 func (c *SchemaDetails) Start(ctx context.Context) error {
-	level.Debug(c.logger).Log("msg", "collector started")
+	c.logger.Debug("collector started")
 
 	c.running.Store(true)
 	ctx, cancel := context.WithCancel(ctx)
@@ -393,7 +435,7 @@ func (c *SchemaDetails) Start(ctx context.Context) error {
 
 		for {
 			if err := c.extractNames(c.ctx); err != nil {
-				level.Error(c.logger).Log("msg", "collector error", "err", err)
+				c.logger.Error("collector error", "err", err)
 			}
 
 			select {
@@ -420,33 +462,18 @@ func (c *SchemaDetails) Stop() {
 }
 
 func (c *SchemaDetails) getAllDatabases(ctx context.Context) ([]string, error) {
-	query := fmt.Sprintf(selectAllDatabases, buildExcludedDatabasesClause(c.excludeDatabases))
-	rows, err := c.initialConnection.QueryContext(ctx, query)
+	databases, err := discoverDatabases(ctx, c.initialConnection, c.excludeDatabases, c.includeDatabases)
 	if err != nil {
-		level.Error(c.logger).Log("msg", "failed to discover databases", "err", err)
-		return nil, fmt.Errorf("failed to discover databases: %w", err)
+		c.logger.Error("failed to discover databases", "err", err)
+		return nil, err
 	}
-	defer rows.Close()
-
-	var databases []string
-	for rows.Next() {
-		var datname string
-		if err := rows.Scan(&datname); err != nil {
-			level.Error(c.logger).Log("msg", "failed to scan database name", "err", err)
-			continue
-		}
-		databases = append(databases, datname)
-	}
-
-	if err := rows.Err(); err != nil {
-		level.Error(c.logger).Log("msg", "error iterating database rows", "err", err)
-		return nil, fmt.Errorf("error iterating database rows: %w", err)
-	}
-
 	return databases, nil
 }
 
 func (c *SchemaDetails) extractSchemas(ctx context.Context, dbName string, dbConnection *sql.DB) error {
+	now := c.now()
+	db := database(dbName)
+
 	schemaRs, err := dbConnection.QueryContext(ctx, selectSchemaNames)
 	if err != nil {
 		return fmt.Errorf("failed to query pg_namespace for database %s: %w", dbName, err)
@@ -454,10 +481,12 @@ func (c *SchemaDetails) extractSchemas(ctx context.Context, dbName string, dbCon
 	defer schemaRs.Close()
 
 	var schemas []string
+	schemaScanComplete := true
 	for schemaRs.Next() {
 		var schema string
 		if err := schemaRs.Scan(&schema); err != nil {
-			level.Error(c.logger).Log("msg", "failed to scan pg_namespace", "datname", dbName, "err", err)
+			c.logger.Error("failed to scan pg_namespace", "datname", dbName, "err", err)
+			schemaScanComplete = false
 			break
 		}
 		schemas = append(schemas, schema)
@@ -467,122 +496,172 @@ func (c *SchemaDetails) extractSchemas(ctx context.Context, dbName string, dbCon
 		return fmt.Errorf("error during iterating over pg_namespace result set for database %s: %w", dbName, err)
 	}
 
+	if !schemaScanComplete {
+		return nil
+	}
+
 	if len(schemas) == 0 {
-		level.Info(c.logger).Log("msg", "no schema detected from pg_namespace", "datname", dbName)
+		c.logger.Info("no schema detected from pg_namespace", "datname", dbName)
+		c.tableRegistry.SetTablesForDatabase(db, nil)
+		c.pruneDatabaseThrottle(db, nil)
 		return nil
 	}
 
 	tables := []*tableInfo{}
+	// scanComplete tracks whether we managed to iterate every schema's
+	// tables without bailing out early. If false, we have a partial view of
+	// the database and must skip cleanup to avoid evicting throttle entries
+	// for tables we simply didn't get to scan this round.
+	scanComplete := true
 
 	for _, schemaName := range schemas {
-		rs, err := dbConnection.QueryContext(ctx, selectTableNames, schemaName)
-		if err != nil {
-			level.Error(c.logger).Log("msg", "failed to query tables", "datname", dbName, "schema", schemaName, "err", err)
-			break
-		}
-		defer rs.Close()
-
-		for rs.Next() {
-			var tableName string
-			if err := rs.Scan(&tableName); err != nil {
-				level.Error(c.logger).Log("msg", "failed to scan tables", "datname", dbName, "schema", schemaName, "err", err)
-				break
+		complete := func() bool {
+			rs, err := dbConnection.QueryContext(ctx, selectTableNames, schemaName)
+			if err != nil {
+				c.logger.Error("failed to query tables", "datname", dbName, "schema", schemaName, "err", err)
+				return false
 			}
-			tables = append(tables, &tableInfo{
-				database:   database(dbName),
-				schema:     schema(schemaName),
-				tableName:  table(tableName),
-				updateTime: time.Now(),
-			})
+			defer rs.Close()
 
-			c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
-				logging.LevelInfo,
-				OP_TABLE_DETECTION,
-				fmt.Sprintf(`datname="%s" schema="%s" table="%s"`, dbName, schemaName, tableName),
-			)
-		}
+			for rs.Next() {
+				var tableName string
+				if err := rs.Scan(&tableName); err != nil {
+					c.logger.Error("failed to scan tables", "datname", dbName, "schema", schemaName, "err", err)
+					return false
+				}
+				tables = append(tables, &tableInfo{
+					database:  db,
+					schema:    schema(schemaName),
+					tableName: table(tableName),
+				})
 
-		if err := rs.Err(); err != nil {
-			return fmt.Errorf("failed to iterate over tables result set for database %q schema %q: %w", dbName, schemaName, err)
+				c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+					logging.LevelInfo,
+					database_observability.OP_TABLE_DETECTION,
+					fmt.Sprintf(`datname=%q schema=%q table=%q`, dbName, schemaName, tableName),
+				)
+			}
+
+			if err := rs.Err(); err != nil {
+				c.logger.Error("failed to iterate over tables result set", "datname", dbName, "schema", schemaName, "err", err)
+				return false
+			}
+			return true
+		}()
+
+		if !complete {
+			scanComplete = false
+			break
 		}
 	}
 
-	c.tableRegistry.SetTablesForDatabase(database(dbName), tables)
+	if scanComplete {
+		c.tableRegistry.SetTablesForDatabase(db, tables)
+	}
 
 	if len(tables) == 0 {
-		level.Info(c.logger).Log("msg", "no tables detected from pg_tables", "datname", dbName)
+		c.logger.Info("no tables detected from pg_tables", "datname", dbName)
+		if scanComplete {
+			c.pruneDatabaseThrottle(db, nil)
+		}
 		return nil
 	}
 
 	for _, table := range tables {
-		cacheKey := fmt.Sprintf("%s.%s.%s", table.database, table.schema, table.tableName)
-
-		cacheHit := false
-		if c.cache != nil {
-			if cached, ok := c.cache.Get(cacheKey); ok {
-				table = cached
-				cacheHit = true
+		key := schemaTableKey(table.schema, table.tableName)
+		if inner := c.lastEmittedAt[db]; inner != nil {
+			if last, ok := inner[key]; ok && now.Sub(last) < database_observability.EmitInterval {
+				continue
 			}
 		}
 
-		if !cacheHit {
-			table, err = c.fetchTableDefinitions(ctx, table, dbConnection)
-			if err != nil {
-				level.Error(c.logger).Log("msg", "failed to get table definitions", "datname", dbName, "schema", table.schema, "table", table.tableName, "err", err)
-				continue
-			}
-			if c.cache != nil {
-				c.cache.Add(cacheKey, table)
-			}
+		table, err = c.fetchTableDefinitions(ctx, table, dbConnection)
+		if err != nil {
+			c.logger.Error("failed to get table definitions", "datname", dbName, "schema", table.schema, "table", table.tableName, "err", err)
+			continue
 		}
 
 		c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 			logging.LevelInfo,
-			OP_CREATE_STATEMENT,
+			database_observability.OP_CREATE_STATEMENT,
 			fmt.Sprintf(
-				`datname="%s" schema="%s" table="%s" table_spec="%s"`,
+				`datname=%q schema=%q table=%q table_spec=%q`,
 				dbName, table.schema, table.tableName, table.b64TableSpec,
 			),
 		)
+		if c.lastEmittedAt[db] == nil {
+			c.lastEmittedAt[db] = map[string]time.Time{}
+		}
+		c.lastEmittedAt[db][key] = now
+	}
+
+	if scanComplete {
+		c.pruneDatabaseThrottle(db, tables)
 	}
 
 	return nil
 }
 
+// pruneDatabaseThrottle removes entries in c.lastEmittedAt[db] whose
+// schema.table key is not present in the given tables. If the resulting
+// inner map is empty, the outer entry is also deleted. Must only be called
+// after a complete scan of the database's tables.
+func (c *SchemaDetails) pruneDatabaseThrottle(db database, tables []*tableInfo) {
+	if _, ok := c.lastEmittedAt[db]; !ok {
+		return
+	}
+
+	currentKeys := make(map[string]struct{}, len(tables))
+	for _, t := range tables {
+		currentKeys[schemaTableKey(t.schema, t.tableName)] = struct{}{}
+	}
+	for k := range c.lastEmittedAt[db] {
+		if _, ok := currentKeys[k]; !ok {
+			delete(c.lastEmittedAt[db], k)
+		}
+	}
+	if len(c.lastEmittedAt[db]) == 0 {
+		delete(c.lastEmittedAt, db)
+	}
+}
+
 func (c *SchemaDetails) extractNames(ctx context.Context) error {
 	databases, err := c.getAllDatabases(ctx)
 	if err != nil {
-		level.Error(c.logger).Log("msg", "failed to discover databases", "err", err)
+		c.logger.Error("failed to discover databases", "err", err)
 		return fmt.Errorf("failed to discover databases: %w", err)
 	}
 
 	for _, dbName := range databases {
-		databaseDSN, err := replaceDatabaseNameInDSN(c.dbDSN, dbName)
+		conn, closeConn, err := connectToDatabase(c.dbDSN, dbName, c.dbConnectionFactory, c.initialConnection)
 		if err != nil {
-			level.Error(c.logger).Log("msg", "failed to create DSN for database", "datname", dbName, "err", err)
-			continue
-		}
-
-		conn, err := c.dbConnectionFactory(databaseDSN)
-		if err != nil {
-			level.Error(c.logger).Log("msg", "failed to create connection to database", "datname", dbName, "err", err)
+			c.logger.Error("failed to connect to database", "datname", dbName, "err", err)
 			continue
 		}
 
 		if err := c.extractSchemas(ctx, dbName, conn); err != nil {
-			level.Error(c.logger).Log("msg", "failed to collect schema from database", "datname", dbName, "err", err)
-			if conn != c.initialConnection {
-				conn.Close()
-			}
+			c.logger.Error("failed to collect schema from database", "datname", dbName, "err", err)
+			closeConn()
 			continue
 		}
 
-		if conn != c.initialConnection {
-			if err := conn.Close(); err != nil {
-				level.Warn(c.logger).Log("msg", "failed to close database connection", "datname", dbName, "err", err)
-			}
+		closeConn()
+	}
+
+	// Drop throttle and table registry entries for databases that
+	// getAllDatabases no longer returns (dropped, CONNECT revoked, added to
+	// exclude list). Per-table cleanup within a still-present database is
+	// handled by extractSchemas.
+	seenDatabases := make(map[database]struct{}, len(databases))
+	for _, dbName := range databases {
+		seenDatabases[database(dbName)] = struct{}{}
+	}
+	for db := range c.lastEmittedAt {
+		if _, ok := seenDatabases[db]; !ok {
+			delete(c.lastEmittedAt, db)
 		}
 	}
+	c.tableRegistry.PruneDatabases(seenDatabases)
 
 	return nil
 }
@@ -590,13 +669,13 @@ func (c *SchemaDetails) extractNames(ctx context.Context) error {
 func (c *SchemaDetails) fetchTableDefinitions(ctx context.Context, table *tableInfo, dbConnection *sql.DB) (*tableInfo, error) {
 	spec, err := c.fetchColumnsDefinitions(ctx, table.database, table.schema, table.tableName, dbConnection)
 	if err != nil {
-		level.Error(c.logger).Log("msg", "failed to analyze table spec", "datname", table.database, "schema", table.schema, "table", table.tableName, "err", err)
+		c.logger.Error("failed to analyze table spec", "datname", table.database, "schema", table.schema, "table", table.tableName, "err", err)
 		return table, err
 	}
 
 	jsonSpec, err := json.Marshal(spec)
 	if err != nil {
-		level.Error(c.logger).Log("msg", "failed to marshal table spec", "datname", table.database, "schema", table.schema, "table", table.tableName, "err", err)
+		c.logger.Error("failed to marshal table spec", "datname", table.database, "schema", table.schema, "table", table.tableName, "err", err)
 		return table, err
 	}
 	table.b64TableSpec = base64.StdEncoding.EncodeToString(jsonSpec)
@@ -607,7 +686,7 @@ func (c *SchemaDetails) fetchTableDefinitions(ctx context.Context, table *tableI
 func (c *SchemaDetails) fetchColumnsDefinitions(ctx context.Context, databaseName database, schemaName schema, tableName table, dbConnection *sql.DB) (*tableSpec, error) {
 	colRS, err := dbConnection.QueryContext(ctx, selectColumnNames, schemaName, tableName)
 	if err != nil {
-		level.Error(c.logger).Log("msg", "failed to query table columns", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
+		c.logger.Error("failed to query table columns", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
 		return nil, err
 	}
 	defer colRS.Close()
@@ -619,7 +698,7 @@ func (c *SchemaDetails) fetchColumnsDefinitions(ctx context.Context, databaseNam
 		var columnDefault sql.NullString
 		var notNullable, isPrimaryKey bool
 		if err := colRS.Scan(&columnName, &columnType, &notNullable, &columnDefault, &identityGeneration, &isPrimaryKey); err != nil {
-			level.Error(c.logger).Log("msg", "failed to scan table columns", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
+			c.logger.Error("failed to scan table columns", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
 			return nil, err
 		}
 
@@ -644,13 +723,13 @@ func (c *SchemaDetails) fetchColumnsDefinitions(ctx context.Context, databaseNam
 	}
 
 	if err := colRS.Err(); err != nil {
-		level.Error(c.logger).Log("msg", "failed to iterate over table columns result set", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
+		c.logger.Error("failed to iterate over table columns result set", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
 		return nil, err
 	}
 
 	indexesRS, err := dbConnection.QueryContext(ctx, selectIndexes, schemaName, tableName)
 	if err != nil {
-		level.Error(c.logger).Log("msg", "failed to query indexes", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
+		c.logger.Error("failed to query indexes", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
 		return nil, err
 	}
 	defer indexesRS.Close()
@@ -661,7 +740,7 @@ func (c *SchemaDetails) fetchColumnsDefinitions(ctx context.Context, databaseNam
 		var columns, expressions pq.StringArray
 
 		if err := indexesRS.Scan(&indexName, &indexType, &unique, &columns, &expressions, &hasNullableColumn); err != nil {
-			level.Error(c.logger).Log("msg", "failed to scan indexes", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
+			c.logger.Error("failed to scan indexes", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
 			return nil, err
 		}
 
@@ -679,13 +758,13 @@ func (c *SchemaDetails) fetchColumnsDefinitions(ctx context.Context, databaseNam
 	}
 
 	if err := indexesRS.Err(); err != nil {
-		level.Error(c.logger).Log("msg", "error during iterating over indexes", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
+		c.logger.Error("error during iterating over indexes", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
 		return nil, err
 	}
 
 	fkRS, err := dbConnection.QueryContext(ctx, selectForeignKeys, schemaName, tableName)
 	if err != nil {
-		level.Error(c.logger).Log("msg", "failed to query foreign keys", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
+		c.logger.Error("failed to query foreign keys", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
 		return nil, err
 	}
 	defer fkRS.Close()
@@ -693,7 +772,7 @@ func (c *SchemaDetails) fetchColumnsDefinitions(ctx context.Context, databaseNam
 	for fkRS.Next() {
 		var constraintName, columnName, referencedTableName, referencedColumnName string
 		if err := fkRS.Scan(&constraintName, &columnName, &referencedTableName, &referencedColumnName); err != nil {
-			level.Error(c.logger).Log("msg", "failed to scan foreign keys", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
+			c.logger.Error("failed to scan foreign keys", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
 			return nil, err
 		}
 
@@ -706,9 +785,13 @@ func (c *SchemaDetails) fetchColumnsDefinitions(ctx context.Context, databaseNam
 	}
 
 	if err := fkRS.Err(); err != nil {
-		level.Error(c.logger).Log("msg", "failed to iterate over foreign keys result set", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
+		c.logger.Error("failed to iterate over foreign keys result set", "datname", databaseName, "schema", schemaName, "table", tableName, "err", err)
 		return nil, err
 	}
 
 	return tblSpec, nil
+}
+
+func schemaTableKey(sch schema, tbl table) string {
+	return fmt.Sprintf("%s.%s", sch, tbl)
 }

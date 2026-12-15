@@ -14,8 +14,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/go-kit/log"
-	"github.com/go-kit/log/level"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/histogram"
@@ -30,7 +28,7 @@ import (
 	"github.com/prometheus/prometheus/util/zeropool"
 	"go.uber.org/atomic"
 
-	"github.com/grafana/alloy/internal/runtime/logging"
+	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
 	"github.com/grafana/alloy/internal/util"
 )
 
@@ -200,7 +198,7 @@ type Storage struct {
 
 	path   string
 	wal    *wlog.WL
-	logger log.Logger
+	logger *slog.Logger
 
 	appenderPool sync.Pool
 	bufPool      sync.Pool
@@ -211,6 +209,7 @@ type Storage struct {
 	walReplaySamplesPool         zeropool.Pool[[]record.RefSample]
 	walReplayHistogramsPool      zeropool.Pool[[]record.RefHistogramSample]
 	walReplayFloatHistogramsPool zeropool.Pool[[]record.RefFloatHistogramSample]
+	walReplayMetadataPool        zeropool.Pool[[]record.RefMetadata]
 
 	nextRef *atomic.Uint64
 	series  *stripeSeries
@@ -229,11 +228,8 @@ type Storage struct {
 var stripeSeriesSize = 4096
 
 // NewStorage makes a new Storage.
-func NewStorage(logger log.Logger, registerer prometheus.Registerer, path string) (*Storage, error) {
-	// Convert go-kit logger to slog logger
-	slogLogger := slog.New(logging.NewSlogGoKitHandler(logger))
-
-	w, err := wlog.NewSize(slogLogger, registerer, SubDirectory(path), wlog.DefaultSegmentSize, compression.Snappy)
+func NewStorage(logger *slog.Logger, registerer prometheus.Registerer, path string) (*Storage, error) {
+	w, err := wlog.NewSize(logger, registerer, SubDirectory(path), wlog.DefaultSegmentSize, compression.Snappy)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +262,7 @@ func NewStorage(logger log.Logger, registerer prometheus.Registerer, path string
 	}
 
 	if err := storage.replayWAL(); err != nil {
-		level.Warn(storage.logger).Log("msg", "encountered WAL read error, attempting repair", "err", err)
+		storage.logger.Warn("encountered WAL read error, attempting repair", "err", err)
 
 		var ce *wlog.CorruptionErr
 		if ok := errors.As(err, &ce); !ok {
@@ -274,9 +270,9 @@ func NewStorage(logger log.Logger, registerer prometheus.Registerer, path string
 		}
 		if err := w.Repair(ce); err != nil {
 			// if repair fails, truncate everything in WAL
-			level.Warn(storage.logger).Log("msg", "WAL repair failed, truncating!", "err", err)
+			storage.logger.Warn("WAL repair failed, truncating!", "err", err)
 			if e := w.Truncate(math.MaxInt); e != nil {
-				level.Error(storage.logger).Log("msg", "WAL truncate failure", "err", e)
+				storage.logger.Error("WAL truncate failure", "err", e)
 				return nil, fmt.Errorf("truncate corrupted WAL: %w", e)
 			}
 			if e := wlog.DeleteCheckpoints(w.Dir(), math.MaxInt); e != nil {
@@ -299,7 +295,7 @@ func (w *Storage) replayWAL() error {
 		return ErrWALClosed
 	}
 
-	level.Info(w.logger).Log("msg", "replaying WAL, this may take a while", "dir", w.wal.Dir())
+	w.logger.Info("replaying WAL, this may take a while", "dir", w.wal.Dir())
 	dir, startFrom, err := wlog.LastCheckpoint(w.wal.Dir())
 	if err != nil && !errors.Is(err, record.ErrNotFound) {
 		return fmt.Errorf("find last checkpoint: %w", err)
@@ -313,7 +309,7 @@ func (w *Storage) replayWAL() error {
 		}
 		defer func() {
 			if err := sr.Close(); err != nil {
-				level.Warn(w.logger).Log("msg", "error while closing the wal segments reader", "err", err)
+				w.logger.Warn("error while closing the wal segments reader", "err", err)
 			}
 		}()
 
@@ -323,7 +319,7 @@ func (w *Storage) replayWAL() error {
 			return fmt.Errorf("backfill checkpoint: %w", err)
 		}
 		startFrom++
-		level.Info(w.logger).Log("msg", "WAL checkpoint loaded")
+		w.logger.Info("WAL checkpoint loaded")
 	}
 
 	// Find the last segment.
@@ -342,12 +338,12 @@ func (w *Storage) replayWAL() error {
 		sr := wlog.NewSegmentBufReader(s)
 		err = w.loadWAL(wlog.NewReader(sr), duplicateRefToValidRef, i)
 		if err := sr.Close(); err != nil {
-			level.Warn(w.logger).Log("msg", "error while closing the wal segments reader", "err", err)
+			w.logger.Warn("error while closing the wal segments reader", "err", err)
 		}
 		if err != nil {
 			return err
 		}
-		level.Info(w.logger).Log("msg", "WAL segment loaded", "segment", i, "maxSegment", lastSegment)
+		w.logger.Info("WAL segment loaded", "segment", i, "maxSegment", lastSegment)
 	}
 
 	walReplayDuration := time.Since(start)
@@ -361,6 +357,7 @@ func (w *Storage) resetWALReplayResources() {
 	w.walReplaySamplesPool = zeropool.Pool[[]record.RefSample]{}
 	w.walReplayHistogramsPool = zeropool.Pool[[]record.RefHistogramSample]{}
 	w.walReplayFloatHistogramsPool = zeropool.Pool[[]record.RefFloatHistogramSample]{}
+	w.walReplayMetadataPool = zeropool.Pool[[]record.RefMetadata]{}
 }
 
 // loadWAL reads the WAL and populates the in-memory series.
@@ -370,7 +367,7 @@ func (w *Storage) resetWALReplayResources() {
 func (w *Storage) loadWAL(r *wlog.Reader, duplicateRefToValidRef map[chunks.HeadSeriesRef]chunks.HeadSeriesRef, currentSegmentOrCheckpoint int) (err error) {
 	var (
 		syms    = labels.NewSymbolTable() // One table for the whole WAL.
-		dec     = record.NewDecoder(syms, slog.New(logging.NewSlogGoKitHandler(w.logger)))
+		dec     = record.NewDecoder(syms, w.logger)
 		lastRef = chunks.HeadSeriesRef(w.nextRef.Load())
 
 		decoded = make(chan any, 10)
@@ -381,9 +378,6 @@ func (w *Storage) loadWAL(r *wlog.Reader, duplicateRefToValidRef map[chunks.Head
 		defer close(decoded)
 		for r.Next() {
 			rec := r.Record()
-			// TODO: Also decode metadata. This could be particularly useful when
-			// calling UpdateMetadata on the first Commit after startup -
-			// right now each call will be logged as if the metadata changed.
 			switch dec.Type(rec) {
 			case record.Series:
 				series := w.walReplaySeriesPool.Get()[:0]
@@ -434,18 +428,26 @@ func (w *Storage) loadWAL(r *wlog.Reader, duplicateRefToValidRef map[chunks.Head
 					return
 				}
 				decoded <- floatHistograms
+			case record.Metadata:
+				meta := w.walReplayMetadataPool.Get()[:0]
+				meta, err = dec.Metadata(rec, meta)
+				if err != nil {
+					errCh <- &wlog.CorruptionErr{
+						Err:     fmt.Errorf("decode metadata: %w", err),
+						Segment: r.Segment(),
+						Offset:  r.Offset(),
+					}
+					return
+				}
+				decoded <- meta
 			case record.Tombstones, record.Exemplars:
 				// We don't care about decoding tombstones or exemplars
 				// TODO: If decide to decode exemplars, we should make sure to prepopulate
 				// stripeSeries.exemplars in the next block by using setLatestExemplar.
 				continue
 			default:
-				errCh <- &wlog.CorruptionErr{
-					Err:     fmt.Errorf("invalid record type %v", dec.Type(rec)),
-					Segment: r.Segment(),
-					Offset:  r.Offset(),
-				}
-				return
+				// Unknown record type, probably from a newer version. Treating it as
+				// corruption would discard the rest of the WAL.
 			}
 		}
 	}()
@@ -554,13 +556,35 @@ func (w *Storage) loadWAL(r *wlog.Reader, duplicateRefToValidRef map[chunks.Head
 			}
 			clear(v) // Zero out to avoid retaining histogram data.
 			w.walReplayFloatHistogramsPool.Put(v[:0])
+		case []record.RefMetadata:
+			// Metadata is replayed unconditionally to preserve what was written to
+			// the WAL, matching TSDB Head replay.
+			for _, entry := range v {
+				if ref, ok := duplicateRefToValidRef[entry.Ref]; ok {
+					// We want to track the largest segment where we encountered the duplicate ref, so we can ensure
+					// it remains in the checkpoint until we get past that segment.
+					if w.deleted[entry.Ref] <= currentSegmentOrCheckpoint {
+						w.deleted[entry.Ref] = currentSegmentOrCheckpoint
+					}
+					entry.Ref = ref
+				}
+				series := w.series.GetByID(entry.Ref)
+				if series == nil {
+					nonExistentSeriesRefs.Inc()
+					continue
+				}
+
+				series.meta = &metadata.Metadata{Type: record.ToMetricType(entry.Type), Unit: entry.Unit, Help: entry.Help}
+			}
+			clear(v) // Zero out to avoid retaining metadata strings.
+			w.walReplayMetadataPool.Put(v[:0])
 		default:
 			panic(fmt.Errorf("unexpected decoded type: %T", d))
 		}
 	}
 
 	if v := nonExistentSeriesRefs.Load(); v > 0 {
-		level.Warn(w.logger).Log("msg", "found sample referencing non-existing series", "skipped_series", v)
+		w.logger.Warn("found sample referencing non-existing series", "skipped_series", v)
 	}
 
 	w.nextRef.Store(uint64(lastRef))
@@ -592,6 +616,12 @@ func (w *Storage) Appender(_ context.Context) storage.Appender {
 	return w.appenderPool.Get().(storage.Appender)
 }
 
+// AppenderV2 implements storage.Storage. The WAL has no native AppenderV2, so
+// this adapts its V1 appender.
+func (w *Storage) AppenderV2(ctx context.Context) storage.AppenderV2 {
+	return adapter.AppenderV1AsV2(w.Appender(ctx))
+}
+
 // StartTime always returns 0, nil. It is implemented for compatibility with
 // Prometheus, but is unused in the agent.
 func (*Storage) StartTime() (int64, error) {
@@ -612,7 +642,7 @@ func (w *Storage) Truncate(mint int64) error {
 
 	// Garbage collect series that haven't received an update since mint.
 	w.gc(mint)
-	level.Info(w.logger).Log("msg", "series GC completed", "duration", time.Since(start))
+	w.logger.Info("series GC completed", "duration", time.Since(start))
 
 	first, last, err := wlog.Segments(w.wal.Dir())
 	if err != nil {
@@ -647,13 +677,17 @@ func (w *Storage) Truncate(mint int64) error {
 		return ok && seg > last
 	}
 
-	// Convert go-kit logger to slog logger
-	slogLogger := slog.New(logging.NewSlogGoKitHandler(w.logger))
-
 	w.metrics.checkpointCreationTotal.Inc()
 
-	// TODO(x1unix): pass EnableSTStorage when Prometheus will be upgraded
-	if _, err = wlog.Checkpoint(slogLogger, w.wal, first, last, keep, mint); err != nil {
+	// Start-timestamp (ST) native storage is an experimental, off-by-default
+	// upstream feature. TODO: expose it as config, matching how upstream
+	// documents the feature flag:
+	// https://prometheus.io/docs/prometheus/latest/feature_flags/#start-timestamp-st-native-storage
+	const enableSTStorage = false
+	// Alloy does not read the min valid time record, so skip writing it.
+	const writeMinValidTime = false
+
+	if _, err = wlog.Checkpoint(w.logger, w.wal, first, last, keep, mint, enableSTStorage, writeMinValidTime); err != nil {
 		w.metrics.checkpointCreationFail.Inc()
 		var cerr *wlog.CorruptionErr
 		if errors.As(err, &cerr) {
@@ -665,7 +699,7 @@ func (w *Storage) Truncate(mint int64) error {
 		// If truncating fails, we'll just try again at the next checkpoint.
 		// Leftover segments will just be ignored in the future if there's a checkpoint
 		// that supersedes them.
-		level.Error(w.logger).Log("msg", "truncating segments failed", "err", err)
+		w.logger.Error("truncating segments failed", "err", err)
 	}
 
 	// The checkpoint is written and segments before it is truncated, so we no
@@ -683,13 +717,13 @@ func (w *Storage) Truncate(mint int64) error {
 		// Leftover old checkpoints do not cause problems down the line beyond
 		// occupying disk space.
 		// They will just be ignored since a higher checkpoint exists.
-		level.Error(w.logger).Log("msg", "delete old checkpoints", "err", err)
+		w.logger.Error("delete old checkpoints", "err", err)
 		w.metrics.checkpointDeleteFail.Inc()
 	}
 
 	w.metrics.walTruncateDuration.Observe(time.Since(start).Seconds())
 
-	level.Info(w.logger).Log("msg", "WAL checkpoint complete",
+	w.logger.Info("WAL checkpoint complete",
 		"first", first, "last", last, "duration", time.Since(start))
 	return nil
 }
@@ -751,6 +785,10 @@ type appender struct {
 	// Pointers to the series referenced by each element of pendingMetadata.
 	// Series lock is not held on elements.
 	metadataSeries []*memSeries
+
+	// Set through SetOptions. The scrape loop sets it for staleness markers,
+	// which must be dropped if the series already has a newer sample.
+	discardOutOfOrder bool
 }
 
 var _ storage.Appender = (*appender)(nil)
@@ -767,6 +805,10 @@ func (a *appender) Append(ref storage.SeriesRef, l labels.Labels, t int64, v flo
 
 	series.Lock()
 	defer series.Unlock()
+
+	if a.shouldDiscardOutOfOrder(series, t) {
+		return 0, storage.ErrOutOfOrderSample
+	}
 
 	// NOTE(rfratto): always modify pendingSamples and sampleSeries together.
 	a.pendingSamples = append(a.pendingSamples, record.RefSample{
@@ -896,6 +938,10 @@ func (a *appender) AppendHistogram(ref storage.SeriesRef, l labels.Labels, t int
 	series.Lock()
 	defer series.Unlock()
 
+	if a.shouldDiscardOutOfOrder(series, t) {
+		return 0, storage.ErrOutOfOrderSample
+	}
+
 	switch {
 	case h != nil:
 		// NOTE(rfratto): always modify pendingHistograms and histogramSeries
@@ -921,9 +967,47 @@ func (a *appender) AppendHistogram(ref storage.SeriesRef, l labels.Labels, t int
 	return storage.SeriesRef(series.ref), nil
 }
 
-func (a *appender) AppendSTZeroSample(_ storage.SeriesRef, _ labels.Labels, _ int64, _ int64) (storage.SeriesRef, error) {
-	// TODO(ptodev): implement this later
-	return 0, nil
+// AppendSTZeroSample appends a synthetic zero sample at the start timestamp st
+// ahead of the real sample at t, marking the point at which the cumulative
+// series started or was reset. The zero sample is logged as an ordinary sample,
+// so it is forwarded over both remote write 1.0 and 2.0.
+func (a *appender) AppendSTZeroSample(ref storage.SeriesRef, l labels.Labels, t, st int64) (storage.SeriesRef, error) {
+	if st >= t {
+		return 0, storage.ErrSTNewerThanSample
+	}
+
+	series := a.w.series.GetByID(chunks.HeadSeriesRef(ref))
+	if series == nil {
+		var err error
+		series, err = a.getOrCreate(l)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	series.Lock()
+	defer series.Unlock()
+
+	// Skip the zero sample if the start timestamp is not strictly newer than the
+	// last sample committed for this series; appending it would be out of order.
+	// This is the common case: long-lived counters keep reporting the same start
+	// timestamp on every push, so the zero sample is only emitted once - when the
+	// series first appears or when its start timestamp advances (a counter
+	// reset). lastTs is updated on Commit, so it reflects the last committed
+	// batch.
+	if st <= series.lastTs {
+		return storage.SeriesRef(series.ref), storage.ErrOutOfOrderST
+	}
+
+	a.pendingSamples = append(a.pendingSamples, record.RefSample{
+		Ref: series.ref,
+		T:   st,
+		V:   0,
+	})
+	a.sampleSeries = append(a.sampleSeries, series)
+
+	a.w.metrics.totalAppendedSamples.Inc()
+	return storage.SeriesRef(series.ref), nil
 }
 
 func (a *appender) UpdateMetadata(ref storage.SeriesRef, labels labels.Labels, meta metadata.Metadata) (storage.SeriesRef, error) {
@@ -960,14 +1044,80 @@ func (a *appender) UpdateMetadata(ref storage.SeriesRef, labels labels.Labels, m
 	return ref, nil
 }
 
-func (a *appender) SetOptions(_ *storage.AppendOptions) {
-	// TODO: implement this later
-	// TODO: currently only opts.DiscardOutOfOrder is available as an option. It is not supported in Alloy.
+// SetOptions applies to the samples appended after it is called. Out-of-order
+// samples are accepted by default; DiscardOutOfOrder rejects them.
+func (a *appender) SetOptions(opts *storage.AppendOptions) {
+	a.discardOutOfOrder = opts != nil && opts.DiscardOutOfOrder
 }
 
+// shouldDiscardOutOfOrder reports whether a sample at t must be rejected
+// because DiscardOutOfOrder is set and t is not after the last committed
+// sample of the series. It returns false for an out-of-order sample when
+// DiscardOutOfOrder is unset. Prometheus agent mode makes the same check
+// when it has no out-of-order window. The caller must hold the series lock.
+func (a *appender) shouldDiscardOutOfOrder(series *memSeries, t int64) bool {
+	if !a.discardOutOfOrder || t > series.lastTs {
+		return false
+	}
+	a.w.metrics.totalOutOfOrderSamples.Inc()
+	return true
+}
+
+// AppendHistogramSTZeroSample appends a synthetic empty histogram at the start
+// timestamp st ahead of the real histogram at t, marking a counter reset. Only
+// the histogram's shape fields are replicated to avoid needless chunk creation
+// downstream. See AppendSTZeroSample for the gating rationale.
 func (a *appender) AppendHistogramSTZeroSample(ref storage.SeriesRef, l labels.Labels, t, st int64, h *histogram.Histogram, fh *histogram.FloatHistogram) (storage.SeriesRef, error) {
-	// TODO: implement this later
-	return 0, nil
+	if st >= t {
+		return 0, storage.ErrSTNewerThanSample
+	}
+
+	series := a.w.series.GetByID(chunks.HeadSeriesRef(ref))
+	if series == nil {
+		var err error
+		series, err = a.getOrCreate(l)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	series.Lock()
+	defer series.Unlock()
+
+	if st <= series.lastTs {
+		return storage.SeriesRef(series.ref), storage.ErrOutOfOrderST
+	}
+
+	switch {
+	case h != nil:
+		a.pendingHistograms = append(a.pendingHistograms, record.RefHistogramSample{
+			Ref: series.ref,
+			T:   st,
+			H: &histogram.Histogram{
+				// The zero sample represents a counter reset by definition.
+				CounterResetHint: histogram.CounterReset,
+				Schema:           h.Schema,
+				ZeroThreshold:    h.ZeroThreshold,
+				CustomValues:     h.CustomValues,
+			},
+		})
+		a.histogramSeries = append(a.histogramSeries, series)
+	case fh != nil:
+		a.pendingFloatHistograms = append(a.pendingFloatHistograms, record.RefFloatHistogramSample{
+			Ref: series.ref,
+			T:   st,
+			FH: &histogram.FloatHistogram{
+				CounterResetHint: histogram.CounterReset,
+				Schema:           fh.Schema,
+				ZeroThreshold:    fh.ZeroThreshold,
+				CustomValues:     fh.CustomValues,
+			},
+		})
+		a.floatHistogramSeries = append(a.floatHistogramSeries, series)
+	}
+
+	a.w.metrics.totalAppendedSamples.Inc()
+	return storage.SeriesRef(series.ref), nil
 }
 
 // Commit submits the collected samples and purges the batch.
@@ -996,7 +1146,7 @@ func (a *appender) log() error {
 	var encoder record.Encoder
 	buf := a.w.bufPool.Get().([]byte)
 	defer func() {
-		a.w.bufPool.Put(buf) //nolint:staticcheck
+		a.w.bufPool.Put(buf[:0]) //nolint:staticcheck
 	}()
 
 	if len(a.pendingSeries) > 0 {
@@ -1028,10 +1178,12 @@ func (a *appender) log() error {
 	if len(a.pendingHistograms) > 0 {
 		var customBucketsHistograms []record.RefHistogramSample
 		buf, customBucketsHistograms = encoder.HistogramSamples(a.pendingHistograms, buf)
-		if err := a.w.wal.Log(buf); err != nil {
-			return err
+		if len(buf) > 0 {
+			if err := a.w.wal.Log(buf); err != nil {
+				return err
+			}
+			buf = buf[:0]
 		}
-		buf = buf[:0]
 		if len(customBucketsHistograms) > 0 {
 			buf = encoder.CustomBucketsHistogramSamples(customBucketsHistograms, buf)
 			if err := a.w.wal.Log(buf); err != nil {
@@ -1044,10 +1196,12 @@ func (a *appender) log() error {
 	if len(a.pendingFloatHistograms) > 0 {
 		var customBucketsFloatHistograms []record.RefFloatHistogramSample
 		buf, customBucketsFloatHistograms = encoder.FloatHistogramSamples(a.pendingFloatHistograms, buf)
-		if err := a.w.wal.Log(buf); err != nil {
-			return err
+		if len(buf) > 0 {
+			if err := a.w.wal.Log(buf); err != nil {
+				return err
+			}
+			buf = buf[:0]
 		}
-		buf = buf[:0]
 		if len(customBucketsFloatHistograms) > 0 {
 			buf = encoder.CustomBucketsFloatHistogramSamples(customBucketsFloatHistograms, buf)
 			if err := a.w.wal.Log(buf); err != nil {
@@ -1110,6 +1264,7 @@ func (a *appender) clearData() {
 	a.histogramSeries = a.histogramSeries[:0]
 	a.floatHistogramSeries = a.floatHistogramSeries[:0]
 	a.metadataSeries = a.metadataSeries[:0]
+	a.discardOutOfOrder = false
 }
 
 func (a *appender) Rollback() error {
@@ -1138,7 +1293,7 @@ func (a *appender) logSeries() error {
 		var encoder record.Encoder
 		buf := a.w.bufPool.Get().([]byte)
 		defer func() {
-			a.w.bufPool.Put(buf) //nolint:staticcheck
+			a.w.bufPool.Put(buf[:0]) //nolint:staticcheck
 		}()
 
 		buf = encoder.Series(a.pendingSeries, buf)

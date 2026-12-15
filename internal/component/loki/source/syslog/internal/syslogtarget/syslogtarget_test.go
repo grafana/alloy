@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"math"
 	"net"
 	"os"
 	"slices"
@@ -18,10 +19,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/go-kit/log"
 	"github.com/grafana/loki/pkg/push"
 	"github.com/grafana/regexp"
 	"github.com/leodido/go-syslog/v4"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	promconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/relabel"
@@ -32,6 +33,8 @@ import (
 	alloy_relabel "github.com/grafana/alloy/internal/component/common/relabel"
 	scrapeconfig "github.com/grafana/alloy/internal/component/loki/source/syslog/config"
 	"github.com/grafana/alloy/internal/component/loki/source/syslog/internal/syslogtarget/syslogparser"
+	"github.com/grafana/alloy/internal/runtime/logging"
+	"github.com/grafana/alloy/internal/util"
 )
 
 var (
@@ -322,7 +325,7 @@ func Benchmark_SyslogTarget(b *testing.B) {
 			metrics := NewMetrics(nil)
 			tgt, _ := NewSyslogTarget(TargetParams{
 				Metrics: metrics,
-				Logger:  log.NewNopLogger(),
+				Logger:  logging.NewSlogNop(),
 				Handler: handler,
 				Relabel: []*relabel.Config{},
 				Config: &scrapeconfig.SyslogTargetConfig{
@@ -382,15 +385,13 @@ func TestSyslogTarget(t *testing.T) {
 		{"udp octetcounting", ProtocolUDP, fmtOctetCounting},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			w := log.NewSyncWriter(os.Stderr)
-			logger := log.NewLogfmtLogger(w)
 			handler := loki.NewCollectingHandler()
 			defer handler.Stop()
 
 			metrics := NewMetrics(nil)
 			tgt, err := NewSyslogTarget(TargetParams{
 				Metrics: metrics,
-				Logger:  logger,
+				Logger:  logging.NewSlogNop(),
 				Handler: handler,
 				Relabel: relabelConfig(t),
 				Config: &scrapeconfig.SyslogTargetConfig{
@@ -511,15 +512,13 @@ func TestSyslogTarget_RFC5424Messages(t *testing.T) {
 		{"tcp octetcounting", ProtocolTCP, fmtOctetCounting},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			w := log.NewSyncWriter(os.Stderr)
-			logger := log.NewLogfmtLogger(w)
 			handler := loki.NewCollectingHandler()
 			defer handler.Stop()
 
 			metrics := NewMetrics(nil)
 			tgt, err := NewSyslogTarget(TargetParams{
 				Metrics: metrics,
-				Logger:  logger,
+				Logger:  logging.NewSlogNop(),
 				Handler: handler,
 				Relabel: []*relabel.Config{},
 				Config: &scrapeconfig.SyslogTargetConfig{
@@ -570,15 +569,13 @@ func TestSyslogTarget_RFC5424Messages(t *testing.T) {
 func TestSyslogTarget_RFC5424MessageEmptyMSGWhenAllowed(t *testing.T) {
 	msg := `<14>1 2026-02-19T14:57:17.097Z secfw-a RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636.1.1.1.2.129 application="UNKNOWN"]`
 
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
 	metrics := NewMetrics(nil)
 	tgt, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: []*relabel.Config{},
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -617,15 +614,13 @@ func TestSyslogTarget_RFC5424MessageEmptyMSGWhenNotAllowed(t *testing.T) {
 	// RFC5424 message with empty MSG part (no content after structured data)
 	msg := `<14>1 2026-02-19T14:57:17.097Z secfw-a RT_FLOW - RT_FLOW_SESSION_DENY [junos@2636.1.1.1.2.129 application="UNKNOWN"]`
 
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
 	metrics := NewMetrics(nil)
 	tgt, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: []*relabel.Config{},
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -701,11 +696,11 @@ func parseCefLogLines(t *testing.T, lines iter.Seq[string]) []cefLogLine {
 }
 
 func TestSyslogTarget_RFC3164CiscoComponents(t *testing.T) {
-	currentYear := time.Now().Year()
 	parseDate := func(layout, value string) time.Time {
 		r, err := time.Parse(layout, value)
 		require.NoError(t, err, "failed to parse date")
-		return r.AddDate(currentYear, 0, 0)
+		util.SetYearForLimitedTimeFormat(&r, time.Now())
+		return r
 	}
 
 	cases := []struct {
@@ -782,15 +777,13 @@ func TestSyslogTarget_RFC3164CiscoComponents(t *testing.T) {
 	relabelCfg := unmarshalRelabelCfg(t, rawRelabelCfg)
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
-			w := log.NewSyncWriter(os.Stderr)
-			logger := log.NewLogfmtLogger(w)
 			handler := loki.NewCollectingHandler()
 			defer handler.Stop()
 
 			metrics := NewMetrics(nil)
 			tgt, err := NewSyslogTarget(TargetParams{
 				Metrics: metrics,
-				Logger:  logger,
+				Logger:  logging.NewSlogNop(),
 				Handler: handler,
 				Relabel: relabelCfg,
 				Config: &scrapeconfig.SyslogTargetConfig{
@@ -839,15 +832,13 @@ func TestSyslogTarget_CEFRawMessages(t *testing.T) {
 		`Dec 17 12:23:18 Dream-Router CEF:0|Ubiquiti|UniFi Network`,
 	}
 
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
 	metrics := NewMetrics(nil)
 	tgt, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: []*relabel.Config{},
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -891,15 +882,13 @@ func TestSyslogTarget_CEFRawMessages(t *testing.T) {
 }
 
 func TestSyslogTarget_RawMessageEmptyDropped(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
 	metrics := NewMetrics(nil)
 	tgt, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: []*relabel.Config{},
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -933,19 +922,56 @@ func TestSyslogTarget_RawMessageEmptyDropped(t *testing.T) {
 	require.Empty(t, handler.Received(), "raw log with nil Message should be dropped")
 }
 
-func TestSyslogTarget_RFC3164MessageEmptyDropped(t *testing.T) {
-	// PRI+timestamp only — no hostname, tag, or message. Parser produces nil Message.
-	logLine := "<13>Dec  1 00:00:00"
-
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
+func TestSyslogTarget_RawOctetCountingExceedsMaxLength(t *testing.T) {
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
 	metrics := NewMetrics(nil)
 	tgt, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
+		Handler: handler,
+		Relabel: []*relabel.Config{},
+		Config: &scrapeconfig.SyslogTargetConfig{
+			ListenAddress:  "127.0.0.1:0",
+			ListenProtocol: ProtocolUDP,
+			SyslogFormat:   scrapeconfig.SyslogFormatRaw,
+		},
+	})
+	require.NoError(t, err)
+	require.Eventually(t, tgt.Ready, time.Second, 10*time.Millisecond)
+
+	c, err := net.Dial(ProtocolUDP, tgt.ListenAddress().String())
+	require.NoError(t, err)
+
+	// An octet count far above max_message_length must be rejected, not allocated,
+	// and the target must keep reading the datagrams that follow.
+	_, err = fmt.Fprintf(c, "%d x", math.MaxInt)
+	require.NoError(t, err)
+	_, err = c.Write([]byte("<13>after oversized frame"))
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+
+	require.Eventually(t, func() bool {
+		return len(handler.Received()) == 1
+	}, time.Second, 10*time.Millisecond)
+	require.NoError(t, tgt.Stop())
+
+	require.Equal(t, "after oversized frame", handler.Received()[0].Line)
+	require.Equal(t, 1.0, testutil.ToFloat64(metrics.syslogParsingErrors))
+}
+
+func TestSyslogTarget_RFC3164MessageEmptyDropped(t *testing.T) {
+	// PRI+timestamp only — no hostname, tag, or message. Parser produces nil Message.
+	logLine := "<13>Dec  1 00:00:00"
+
+	handler := loki.NewCollectingHandler()
+	defer handler.Stop()
+
+	metrics := NewMetrics(nil)
+	tgt, err := NewSyslogTarget(TargetParams{
+		Metrics: metrics,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: []*relabel.Config{},
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -982,15 +1008,13 @@ func TestSyslogTarget_RFC3164YearSetting(t *testing.T) {
 		{"rfc3164 current year behavior", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			w := log.NewSyncWriter(os.Stderr)
-			logger := log.NewLogfmtLogger(w)
 			handler := loki.NewCollectingHandler()
 			defer handler.Stop()
 
 			metrics := NewMetrics(nil)
 			tgt, err := NewSyslogTarget(TargetParams{
 				Metrics: metrics,
-				Logger:  logger,
+				Logger:  logging.NewSlogNop(),
 				Handler: handler,
 				Relabel: []*relabel.Config{},
 				Config: &scrapeconfig.SyslogTargetConfig{
@@ -1045,15 +1069,13 @@ func TestSyslogTarget_RFC3164YearSetting(t *testing.T) {
 }
 
 func TestSyslogTarget_TLSConfigWithoutServerCertificate(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
 	metrics := NewMetrics(nil)
 	_, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: relabelConfig(t),
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -1067,15 +1089,13 @@ func TestSyslogTarget_TLSConfigWithoutServerCertificate(t *testing.T) {
 }
 
 func TestSyslogTarget_TLSConfigWithoutServerKey(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
 	metrics := NewMetrics(nil)
 	_, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: relabelConfig(t),
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -1113,15 +1133,13 @@ func testSyslogTargetWithTLS(t *testing.T, fmtFunc formatFunc) {
 	}
 	defer os.Remove(serverKeyFile.Name())
 
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
 	metrics := NewMetrics(nil)
 	tgt, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: relabelConfig(t),
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -1252,15 +1270,13 @@ func testSyslogTargetWithTLSVerifyClientCertificate(t *testing.T, fmtFunc format
 		t.Fatalf("Unable to load client certificate or key: %s", err)
 	}
 
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
 	metrics := NewMetrics(nil)
 	tgt, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: relabelConfig(t),
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -1337,15 +1353,13 @@ func testSyslogTargetWithTLSVerifyClientCertificate(t *testing.T, fmtFunc format
 }
 
 func TestSyslogTarget_InvalidData(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 	metrics := NewMetrics(nil)
 
 	tgt, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: relabelConfig(t),
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -1375,15 +1389,13 @@ func TestSyslogTarget_InvalidData(t *testing.T) {
 }
 
 func TestSyslogTarget_NonUTF8Message(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 	metrics := NewMetrics(nil)
 
 	tgt, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: relabelConfig(t),
 		Config: &scrapeconfig.SyslogTargetConfig{
@@ -1420,14 +1432,12 @@ func TestSyslogTarget_NonUTF8Message(t *testing.T) {
 }
 
 func TestSyslogTarget_IdleTimeout(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
 	handler := loki.NewCollectingHandler()
 	metrics := NewMetrics(nil)
 
 	tgt, err := NewSyslogTarget(TargetParams{
 		Metrics: metrics,
-		Logger:  logger,
+		Logger:  logging.NewSlogNop(),
 		Handler: handler,
 		Relabel: relabelConfig(t),
 		Config: &scrapeconfig.SyslogTargetConfig{

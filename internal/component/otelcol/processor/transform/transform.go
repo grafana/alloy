@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/otelcol"
 	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
 	"github.com/grafana/alloy/internal/component/otelcol/processor"
 	"github.com/grafana/alloy/internal/featuregate"
-	"github.com/mitchellh/mapstructure"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/transformprocessor"
 	otelcomponent "go.opentelemetry.io/collector/component"
@@ -29,6 +29,25 @@ func init() {
 			return processor.New(opts, fact, args.(Arguments))
 		},
 	})
+}
+
+// ValidateStabilityLevel implements otelcol.StabilityValidator.
+func (args Arguments) ValidateStabilityLevel(minStability featuregate.Stability) error {
+	if usesSharedCache(args) && !minStability.Permits(featuregate.StabilityExperimental) {
+		return fmt.Errorf("shared_cache is experimental and requires setting the stability.level flag to experimental")
+	}
+	return nil
+}
+
+func usesSharedCache(args Arguments) bool {
+	for _, stmts := range [][]ContextStatements{args.TraceStatements, args.MetricStatements, args.LogStatements} {
+		for _, s := range stmts {
+			if s.SharedCache {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type ContextID string
@@ -63,6 +82,9 @@ type ContextStatements struct {
 	Conditions []string       `alloy:"conditions,attr,optional"`
 	Statements Statements     `alloy:"statements,attr"`
 	ErrorMode  ottl.ErrorMode `alloy:"error_mode,attr,optional"`
+
+	// SharedCache is experimental upstream and subject to change or removal in the future.
+	SharedCache bool `alloy:"shared_cache,attr,optional"`
 }
 
 type NoContextStatements struct {
@@ -95,7 +117,8 @@ var (
 
 // DefaultArguments holds default settings for Arguments.
 var DefaultArguments = Arguments{
-	ErrorMode: ottl.PropagateError,
+	// Matches the upstream default since v0.153 (the processor.transform.defaultErrorModeIgnore gate is on by default).
+	ErrorMode: ottl.IgnoreError,
 }
 
 // SetToDefault implements syntax.Defaulter.
@@ -149,10 +172,11 @@ func (args *ContextStatements) convert() map[string]any {
 	}
 
 	return map[string]any{
-		"context":    args.Context,
-		"statements": args.Statements,
-		"conditions": args.Conditions,
-		"error_mode": args.ErrorMode,
+		"context":      args.Context,
+		"statements":   args.Statements,
+		"conditions":   args.Conditions,
+		"error_mode":   args.ErrorMode,
+		"shared_cache": args.SharedCache,
 	}
 }
 

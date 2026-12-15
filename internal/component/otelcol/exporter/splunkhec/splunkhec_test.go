@@ -45,11 +45,8 @@ func TestConfigConversion(t *testing.T) {
 			Headers:              nil,
 			Auth:                 configoptional.None[configauth.Config](),
 			Compression:          "",
-			MaxIdleConns:         100,
-			MaxIdleConnsPerHost:  0,
 			MaxConnsPerHost:      0,
-			IdleConnTimeout:      90000000000,
-			DisableKeepAlives:    false,
+			Keepalive:            configoptional.Some(confighttp.KeepaliveClientConfig{IdleConnTimeout: 90000000000, MaxIdleConns: 100}),
 			HTTP2ReadIdleTimeout: 0,
 			HTTP2PingTimeout:     0,
 			Cookies:              configoptional.None[confighttp.CookiesConfig](),
@@ -58,14 +55,13 @@ func TestConfigConversion(t *testing.T) {
 		QueueSettings: configoptional.Some(exporterhelper.QueueBatchConfig{
 			NumConsumers: 10,
 			QueueSize:    1000,
-			StorageID:    nil,
 			Sizer:        exporterhelper.RequestSizerTypeRequests,
-			Batch: configoptional.Some(exporterhelper.BatchConfig{
+			Batch: configoptional.Some(batchWithDefaultPartition(exporterhelper.BatchConfig{
 				FlushTimeout: 200000000,
 				Sizer:        exporterhelper.RequestSizerTypeItems,
 				MinSize:      500,
 				MaxSize:      1000,
-			}),
+			})),
 		}),
 		BackOffConfig: configretry.BackOffConfig{
 			Enabled:             true,
@@ -133,11 +129,8 @@ func TestConfigConversion(t *testing.T) {
 			Headers:              nil,
 			Auth:                 configoptional.None[configauth.Config](),
 			Compression:          "",
-			MaxIdleConns:         100,
-			MaxIdleConnsPerHost:  0,
 			MaxConnsPerHost:      0,
-			IdleConnTimeout:      90000000000,
-			DisableKeepAlives:    false,
+			Keepalive:            configoptional.Some(confighttp.KeepaliveClientConfig{IdleConnTimeout: 90000000000, MaxIdleConns: 100}),
 			HTTP2ReadIdleTimeout: 0,
 			HTTP2PingTimeout:     0,
 			ForceAttemptHTTP2:    true,
@@ -156,11 +149,6 @@ func TestConfigConversion(t *testing.T) {
 			Multiplier:          1.5,
 			MaxInterval:         30 * time.Second,
 			MaxElapsedTime:      5 * time.Minute,
-		},
-		DeprecatedBatcher: splunkhecexporter.DeprecatedBatchConfig{ //nolint:staticcheck
-			Enabled:      false,
-			FlushTimeout: 0,
-			MinSize:      0,
 		},
 		LogDataEnabled:       true,
 		ProfilingDataEnabled: true,
@@ -260,4 +248,13 @@ func TestConfigConversion(t *testing.T) {
 			require.Equal(t, tt.expected, cfg)
 		})
 	}
+}
+
+// batchWithDefaultPartition sets the partition settings of batch to the upstream
+// defaults. This is what a batch block without a partition block converts to.
+// PartitionConfig is unexported upstream, so it is copied as a whole.
+func batchWithDefaultPartition(batch exporterhelper.BatchConfig) exporterhelper.BatchConfig {
+	defaults := exporterhelper.NewDefaultQueueConfig().Batch
+	batch.Partition = defaults.GetOrInsertDefault().Partition
+	return batch
 }

@@ -30,22 +30,32 @@ func init() {
 }
 
 type Arguments struct {
-	ProjectID           string        `alloy:"project,attr,optional"`
-	UserAgent           string        `alloy:"user_agent,attr,optional"`
-	Endpoint            string        `alloy:"endpoint,attr,optional"`
-	Insecure            bool          `alloy:"insecure,attr,optional"`
-	Subscription        string        `alloy:"subscription,attr"`
-	Encoding            string        `alloy:"encoding,attr,optional"`
-	Compression         string        `alloy:"compression,attr,optional"`
-	IgnoreEncodingError bool          `alloy:"ignore_encoding_error,attr,optional"`
-	ClientID            string        `alloy:"client_id,attr,optional"`
-	Timeout             time.Duration `alloy:"timeout,attr,optional"`
+	ProjectID           string            `alloy:"project,attr,optional"`
+	UserAgent           string            `alloy:"user_agent,attr,optional"`
+	Endpoint            string            `alloy:"endpoint,attr,optional"`
+	UniverseDomain      string            `alloy:"universe_domain,attr,optional"`
+	Insecure            bool              `alloy:"insecure,attr,optional"`
+	Subscription        string            `alloy:"subscription,attr"`
+	Encoding            string            `alloy:"encoding,attr,optional"`
+	Compression         string            `alloy:"compression,attr,optional"`
+	IgnoreEncodingError bool              `alloy:"ignore_encoding_error,attr,optional"`
+	ClientID            string            `alloy:"client_id,attr,optional"`
+	Timeout             time.Duration     `alloy:"timeout,attr,optional"`
+	FlowControl         FlowControlConfig `alloy:"flow_control,block,optional"`
 
 	// DebugMetrics configures component internal metrics. Optional.
 	DebugMetrics otelcolCfg.DebugMetricsArguments `alloy:"debug_metrics,block,optional"`
 
 	// Output configures where to send received data. Required.
 	Output *otelcol.ConsumerArguments `alloy:"output,block"`
+}
+
+// FlowControlConfig tunes Pub/Sub acknowledgement batching and outstanding-message limits.
+type FlowControlConfig struct {
+	TriggerAckBatchDuration time.Duration `alloy:"trigger_ack_batch_duration,attr,optional"`
+	StreamAckDeadline       time.Duration `alloy:"stream_ack_deadline,attr,optional"`
+	MaxOutstandingMessages  int64         `alloy:"max_outstanding_messages,attr,optional"`
+	MaxOutstandingBytes     int64         `alloy:"max_outstanding_bytes,attr,optional"`
 }
 
 var (
@@ -62,6 +72,10 @@ func (args *Arguments) SetToDefault() {
 	args.UserAgent = "opentelemetry-collector-contrib {{version}}"
 	args.DebugMetrics.SetToDefault()
 	args.Timeout = time.Second * 12
+	args.FlowControl = FlowControlConfig{
+		TriggerAckBatchDuration: 10 * time.Second,
+		StreamAckDeadline:       60 * time.Second,
+	}
 }
 
 func (args *Arguments) Validate() error {
@@ -83,19 +97,25 @@ func (args *Arguments) Validate() error {
 }
 
 func (args Arguments) Convert() (otelcomponent.Config, error) {
-	otelConfig := &googlecloudpubsubreceiver.Config{
-		ProjectID:           args.ProjectID,
-		UserAgent:           args.UserAgent,
-		Endpoint:            args.Endpoint,
-		Insecure:            args.Insecure,
-		Subscription:        args.Subscription,
-		Encoding:            args.Encoding,
-		Compression:         args.Compression,
-		IgnoreEncodingError: args.IgnoreEncodingError,
-		ClientID:            args.ClientID,
-		TimeoutSettings: exporterhelper.TimeoutConfig{
-			Timeout: args.Timeout,
-		},
+	otelConfig := googlecloudpubsubreceiver.NewFactory().CreateDefaultConfig().(*googlecloudpubsubreceiver.Config)
+	otelConfig.ProjectID = args.ProjectID
+	otelConfig.UserAgent = args.UserAgent
+	otelConfig.Endpoint = args.Endpoint
+	otelConfig.UniverseDomain = args.UniverseDomain
+	otelConfig.Insecure = args.Insecure
+	otelConfig.Subscription = args.Subscription
+	otelConfig.Encoding = args.Encoding
+	otelConfig.Compression = args.Compression
+	otelConfig.IgnoreEncodingError = args.IgnoreEncodingError
+	otelConfig.ClientID = args.ClientID
+	otelConfig.TimeoutSettings = exporterhelper.TimeoutConfig{
+		Timeout: args.Timeout,
+	}
+	otelConfig.FlowControlConfig = googlecloudpubsubreceiver.FlowControlConfig{
+		TriggerAckBatchDuration: args.FlowControl.TriggerAckBatchDuration,
+		StreamAckDeadline:       args.FlowControl.StreamAckDeadline,
+		MaxOutstandingMessages:  args.FlowControl.MaxOutstandingMessages,
+		MaxOutstandingBytes:     args.FlowControl.MaxOutstandingBytes,
 	}
 
 	return otelConfig, nil

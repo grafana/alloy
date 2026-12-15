@@ -6,7 +6,14 @@ import (
 	"regexp"
 	"sync"
 
-	"github.com/go-kit/log"
+	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/storage"
+	otelcomponent "go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/pdata/pmetric"
+	otelreceiver "go.opentelemetry.io/collector/receiver"
+	metricNoop "go.opentelemetry.io/otel/metric/noop"
+	traceNoop "go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/otelcol"
 	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
@@ -17,14 +24,7 @@ import (
 	otelcolutil "github.com/grafana/alloy/internal/component/otelcol/util"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/livedebugging"
-	"github.com/grafana/alloy/internal/util/zapadapter"
-	"github.com/prometheus/prometheus/model/labels"
-	"github.com/prometheus/prometheus/storage"
-	otelcomponent "go.opentelemetry.io/collector/component"
-	"go.opentelemetry.io/collector/pdata/pmetric"
-	otelreceiver "go.opentelemetry.io/collector/receiver"
-	metricNoop "go.opentelemetry.io/otel/metric/noop"
-	traceNoop "go.opentelemetry.io/otel/trace/noop"
+	"github.com/grafana/alloy/internal/slogadapter"
 )
 
 func init() {
@@ -56,17 +56,16 @@ func (args *Arguments) SetToDefault() {
 // Exports are the set of fields exposed by the otelcol.receiver.prometheus
 // component.
 type Exports struct {
-	Receiver storage.Appendable `alloy:"receiver,attr"`
+	Receiver storage.AppendableV2 `alloy:"receiver,attr"`
 }
 
 // Component is the otelcol.receiver.prometheus component.
 type Component struct {
-	log  log.Logger
 	opts component.Options
 
 	mut        sync.RWMutex
 	cfg        Arguments
-	appendable storage.Appendable
+	appendable storage.AppendableV2
 
 	debugDataPublisher livedebugging.DebugDataPublisher
 }
@@ -74,6 +73,8 @@ type Component struct {
 var (
 	_ component.Component     = (*Component)(nil)
 	_ component.LiveDebugging = (*Component)(nil)
+	_ storage.Appendable      = (*Component)(nil)
+	_ storage.AppendableV2    = (*Component)(nil)
 )
 
 // New creates a new otelcol.receiver.prometheus component.
@@ -84,7 +85,6 @@ func New(o component.Options, c Arguments) (*Component, error) {
 	}
 
 	res := &Component{
-		log:                o.Logger,
 		opts:               o,
 		debugDataPublisher: debugDataPublisher.(livedebugging.DebugDataPublisher),
 	}
@@ -92,7 +92,25 @@ func New(o component.Options, c Arguments) (*Component, error) {
 	if err := res.Update(c); err != nil {
 		return nil, err
 	}
+
+	// Export the component itself rather than the appendable Update builds. Upstream
+	// fanouts treat a new receiver as a change of destination.
+	o.OnStateChange(Exports{Receiver: res})
 	return res, nil
+}
+
+// Appender implements storage.Appendable.
+func (c *Component) Appender(ctx context.Context) storage.Appender {
+	c.mut.RLock()
+	defer c.mut.RUnlock()
+	return c.appendable.(storage.Appendable).Appender(ctx)
+}
+
+// AppenderV2 implements storage.AppendableV2.
+func (c *Component) AppenderV2(ctx context.Context) storage.AppenderV2 {
+	c.mut.RLock()
+	defer c.mut.RUnlock()
+	return c.appendable.AppenderV2(ctx)
 }
 
 // Run implements Component.
@@ -133,7 +151,7 @@ func (c *Component) Update(newConfig component.Arguments) error {
 	settings := otelreceiver.Settings{
 		ID: otelcomponent.NewIDWithName(otelcomponent.MustNewType("prometheus"), c.opts.ID),
 		TelemetrySettings: otelcomponent.TelemetrySettings{
-			Logger: zapadapter.New(c.opts.Logger),
+			Logger: slogadapter.NewZap(c.opts.Logger),
 			// TODO(tpaschalis): expose tracing and logging statistics.
 			TracerProvider: traceNoop.NewTracerProvider(),
 			MeterProvider:  mp,
@@ -171,9 +189,6 @@ func (c *Component) Update(newConfig component.Arguments) error {
 		return err
 	}
 	c.appendable = appendable
-
-	// Export the receiver.
-	c.opts.OnStateChange(Exports{Receiver: c.appendable})
 
 	return nil
 }

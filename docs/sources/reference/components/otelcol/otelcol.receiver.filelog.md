@@ -48,6 +48,7 @@ You can use the following arguments with `otelcol.receiver.filelog`:
 | `encoding`                      | `string`                   | The encoding of the log file.                                                              | `"utf-8"` | no       |
 | `exclude_older_than`            | `duration`                 | Exclude files with a modification time older than the specified duration.                  | `"0s"`    | no       |
 | `exclude`                       | `list(string)`             | A list of glob patterns to exclude files that would be included by the `include` patterns. | `[]`      | no       |
+| `file_cache_advise`             | `bool`                     | Whether to advise the OS to expect sequential reads while tailing the file (Linux only).   | `false`   | no       |
 | `fingerprint_size`              | `units.Base2Bytes`         | The size of the fingerprint used to detect file changes.                                   | `1KiB`    | no       |
 | `force_flush_period`            | `duration`                 | The period after which logs are flushed even if the buffer isn't full.                     | `"500ms"` | no       |
 | `include_file_name_resolved`    | `bool`                     | Whether to include the resolved filename in the log entry.                                 | `false`   | no       |
@@ -56,6 +57,7 @@ You can use the following arguments with `otelcol.receiver.filelog`:
 | `include_file_owner_name`       | `bool`                     | Whether to include the file owner's name in the log entry.                                 | `false`   | no       |
 | `include_file_path_resolved`    | `bool`                     | Whether to include the resolved file path in the log entry.                                | `false`   | no       |
 | `include_file_path`             | `bool`                     | Whether to include the file path in the log entry.                                         | `false`   | no       |
+| `include_file_permissions`      | `bool`                     | Whether to include the file permissions in the log entry.                                  | `false`   | no       |
 | `include_file_record_number`    | `bool`                     | Whether to include the file record number in the log entry.                                | `false`   | no       |
 | `max_batches`                   | `int`                      | The maximum number of batches to process concurrently.                                     | `10`      | no       |
 | `max_concurrent_files`          | `int`                      | The maximum number of files to read concurrently.                                          | `10`      | no       |
@@ -65,6 +67,7 @@ You can use the following arguments with `otelcol.receiver.filelog`:
 | `preserve_leading_whitespaces`  | `bool`                     | Preserves leading whitespace in messages when set to `true`.                               | `false`   | no       |
 | `preserve_trailing_whitespaces` | `bool`                     | Preserves trailing whitespace in messages when set to `true`.                              | `false`   | no       |
 | `resource`                      | `map(string)`              | A map of resource attributes to associate with each log entry.                             | `{}`      | no       |
+| `skip_unmodified_files`         | `bool`                     | Skip a file whose path and modification time are unchanged since the previous poll.        | `false`   | no       |
 | `start_at`                      | `string`                   | The position to start reading the file from.                                               | `"end"`   | no       |
 | `storage`                       | `capsule(otelcol.Handler)` | Handler from an `otelcol.storage` component to use for persisting state.                   |           | no       |
 
@@ -77,6 +80,12 @@ Refer to the upstream receiver [documentation][encoding-documentation] for more 
 Currently, only gzip compressed files are auto detected. This allows for mix of compressed and uncompressed files to be ingested with the same filelogreceiver.
 
 To persist state between restarts of the {{< param "PRODUCT_NAME" >}} process, set the `storage` attribute to the `handler` exported from an `otelcol.storage.*` component.
+
+When `skip_unmodified_files` is `true`, a file whose path and modification time are unchanged since the previous poll is skipped without being opened, fingerprinted, or read. This trades pure fingerprint-based identification for a faster path and modification time check. Only enable it in environments where an unchanged modification time reliably means unchanged content.
+
+{{< admonition type="note" >}}
+On Windows, matching patterns in `include` and `exclude` are case-insensitive by default. This doesn't affect other operating systems.
+{{< /admonition >}}
 
 [encoding-documentation]: https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/{{< param "OTEL_VERSION" >}}/receiver/filelogreceiver/README.md#supported-encodings
 
@@ -201,6 +210,12 @@ The following arguments are supported:
 | `regex`    | `string` | A regular expression to capture elements of log files to use in ordering calculations. | `""`    | no       |
 | `top_n`    | `int`    | The number of top log files to track when using file ordering.                         | `1`     | no       |
 
+`top_n` has three possible states:
+
+* Not set: track the default number of files (`1`).
+* Set to `0`: track all files.
+* Set to a positive number: track that many files.
+
 ### `sort_by`
 
 The `sort_by` repeatable block configures the way the fields parsed in the `ordering_criteria` block will be applied to sort the discovered log files.
@@ -214,8 +229,8 @@ The following arguments are supported:
 | `location`  | `string` | The location of the timestamp.                                               | `"UTC"` | no       |
 | `regex_key` | `string` | The named capture group from the `regex` attribute to use for sorting.       | `""`    | no       |
 
-`sort_type` must be one of `numeric`, `lexicographic`, `timestamp`, or `mtime`.
-When using `numeric`, `lexicographic`, or `timestamp` `sort_type`, a named capture group defined in the `regex` attribute in `ordering_criteria` must be provided in `regex_key`.
+`sort_type` must be one of `numeric`, `alphabetical`, `timestamp`, or `mtime`.
+When using `numeric`, `alphabetical`, or `timestamp` `sort_type`, a named capture group defined in the `regex` attribute in `ordering_criteria` must be provided in `regex_key`.
 When using `mtime` `sort_type`, the file's modified time will be used to sort.
 
 The `location` and `layout` arguments are only applicable when `sort_type` is `timestamp`.

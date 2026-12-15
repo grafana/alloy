@@ -14,10 +14,12 @@ title: loki.source.syslog
 
 `loki.source.syslog` listens for syslog messages over TCP or UDP connections and forwards them to other `loki.*` components.
 The messages must be compliant with the [RFC5424](https://www.rfc-editor.org/rfc/rfc5424) syslog protocol or the [RFC3164](https://datatracker.ietf.org/doc/html/rfc3164) BSD syslog protocol.
-For a detailed example, refer to the [Monitor RFC5424-compliant syslog messages with Grafana Alloy](https://grafana.com/docs/alloy/latest/monitor/monitor-syslog-messages/) scenario.
+For a detailed example, refer to the [Syslog via rsyslog and Alloy][syslog-scenario] scenario.
+
+[syslog-scenario]: https://github.com/grafana/alloy-scenarios/tree/main/syslog
 
 {{< admonition type="note" >}}
-If your messages don't conform to either RFC5424 or RFC3164, for example CEF logs, you can use the `raw` syslog format with the [`loki.process`](../loki.process.md) component to parse non-standard content.
+If your messages don't conform to either RFC5424 or RFC3164, for example CEF logs, you can use the `raw` syslog format with the [`loki.process`](../loki.process/) component to parse non-standard content.
 
 If you receive RFC3164 messages from Cisco IOS devices that include non-standard Cisco extensions, use `syslog_format = "rfc3164"` with the [`rfc3164_cisco_components`](#rfc3164_cisco_components) block.
 
@@ -129,12 +131,20 @@ Omitted fields take their default values.
 | `rfc3164_default_to_current_year` | `bool`        | Whether to default the incoming timestamp of an `rfc3164` message to the current year.                                                               | `false`     | no       |
 | `rfc5424_allow_empty_msg`         | `bool`        | Whether to forward RFC5424 messages with empty MSG content. When `false`, such messages are dropped. Only applies when `syslog_format` is `rfc5424`. | `false`     | no       |
 | `syslog_format`                   | `string`      | The format for incoming messages. See [supported formats](#supported-formats).                                                                       | `"rfc5424"` | no       |
+| `udp_host_cache_size`             | `int`         | The capacity of the LRU cache for reverse-DNS hostname lookups. Only applies when `protocol` is `udp`.                                              | `128`       | no       |
+| `udp_queue_size`                  | `int`         | The maximum number of UDP datagrams that can wait in the internal processing queue before the listener blocks. Only applies when `protocol` is `udp`. | `10`        | no       |
 | `use_incoming_timestamp`          | `bool`        | Whether to set the timestamp to the incoming syslog record timestamp.                                                                                | `false`     | no       |
 | `use_rfc5424_message`             | `bool`        | Whether to forward the full RFC5424-formatted syslog message.                                                                                        | `false`     | no       |
 
 By default, the component uses the time it processes the log entry as the timestamp.
 
 The `labels` map is applied to every message that the component reads.
+
+When `protocol` is `udp`, `udp_queue_size` sets how many datagrams can wait for processing.
+The UDP listener waits to read more datagrams when the queue is full.
+
+When `protocol` is `udp`, `udp_host_cache_size` sets the capacity of the LRU cache for reverse-DNS hostname lookups.
+Caching reduces DNS query overhead when many datagrams arrive from the same source addresses.
 
 All header fields from parsed RFC5424 and RFC3164 messages become internal labels, prefixed with `__syslog_`.
 
@@ -164,7 +174,7 @@ You can't use the `rfc3164_default_to_current_year`, `use_incoming_timestamp`, a
   `loki.source.syslog` increments the `loki_source_syslog_empty_messages_total` counter in both cases for debugging.
 - **`raw`**
   Disables log line parsing. This format allows receiving non-RFC5424 compliant logs, such as [CEF][cef].
-  Raw logs can be forwarded to [`loki.process`](./loki.process.md) component for parsing.
+  Raw logs can be forwarded to [`loki.process`](../loki.process/) component for parsing.
   `loki.source.syslog` drops messages with nil or empty body and increments the `loki_source_syslog_empty_messages_total` counter.
 
 [cef]: https://www.splunk.com/en_us/blog/learn/common-event-format-cef.html
@@ -303,7 +313,7 @@ loki.source.syslog "local" {
 
 loki.write "local" {
   endpoint {
-    url = "loki:3100/api/v1/push"
+    url = "http://loki:3100/loki/api/v1/push"
   }
 }
 ```

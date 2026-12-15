@@ -3,10 +3,10 @@
 package file_stats
 
 import (
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/grafana/alloy/internal/component/otelcol"
 	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
 	"github.com/grafana/alloy/internal/component/otelcol/receiver"
-	"github.com/mitchellh/mapstructure"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filestatsreceiver"
 	otelcomponent "go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/pipeline"
@@ -16,7 +16,7 @@ var _ receiver.Arguments = Arguments{}
 
 // Convert implements receiver.Arguments.
 func (args Arguments) Convert() (otelcomponent.Config, error) {
-	var out filestatsreceiver.Config
+	out := *filestatsreceiver.NewFactory().CreateDefaultConfig().(*filestatsreceiver.Config)
 
 	out.ControllerConfig = *args.Controller.Convert()
 	out.Include = args.Include

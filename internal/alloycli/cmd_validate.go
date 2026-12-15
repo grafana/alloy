@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/grafana/alloy/internal/alloycli/clifeature"
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service"
@@ -13,6 +14,7 @@ import (
 	"github.com/grafana/alloy/internal/service/http"
 	"github.com/grafana/alloy/internal/service/labelstore"
 	"github.com/grafana/alloy/internal/service/livedebugging"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 	"github.com/grafana/alloy/internal/service/otel"
 	"github.com/grafana/alloy/internal/service/remotecfg"
 	"github.com/grafana/alloy/internal/service/ui"
@@ -20,10 +22,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func validateCommand() *cobra.Command {
+func validateCommand(converter *clifeature.Converter) *cobra.Command {
 	v := &alloyValidate{
+		converter:    converter,
 		configFormat: "alloy",
 		minStability: featuregate.StabilityGenerallyAvailable,
+		mode:         validator.ModeFull,
 	}
 
 	cmd := &cobra.Command{
@@ -38,11 +42,15 @@ func validateCommand() *cobra.Command {
 	}
 
 	// Config flags
-	cmd.Flags().StringVar(&v.configFormat, "config.format", v.configFormat, fmt.Sprintf("The format of the source file. Supported formats: %s.", supportedFormatsList()))
-	cmd.Flags().BoolVar(&v.configBypassConversionErrors, "config.bypass-conversion-errors", v.configBypassConversionErrors, "Enable bypassing errors when converting")
-	cmd.Flags().StringVar(&v.configExtraArgs, "config.extra-args", v.configExtraArgs, "Extra arguments from the original format used by the converter. Multiple arguments can be passed by separating them with a space.")
+	mountConfigFormatFlags(cmd.Flags(), converter, &v.configFormat, &v.configBypassConversionErrors, &v.configExtraArgs)
 
 	// Misc flags
+	modeUsage := fmt.Sprintf(
+		"Validation mode. %q checks the whole configuration, %q only checks that it can be parsed.",
+		validator.ModeFull,
+		validator.ModeSyntax,
+	)
+	cmd.Flags().Var(&v.mode, "mode", modeUsage)
 	cmd.Flags().Var(&v.minStability, "stability.level", fmt.Sprintf("Minimum stability level of features to enable. Supported values: %s", strings.Join(featuregate.AllowedValues(), ", ")))
 	cmd.Flags().BoolVar(&v.enableCommunityComps, "feature.community-components.enabled", v.enableCommunityComps, "Enable community components.")
 
@@ -50,16 +58,19 @@ func validateCommand() *cobra.Command {
 }
 
 type alloyValidate struct {
+	converter *clifeature.Converter
+
 	configFormat                 string
 	configBypassConversionErrors bool
 	configExtraArgs              string
 
 	minStability         featuregate.Stability
 	enableCommunityComps bool
+	mode                 validator.Mode
 }
 
 func (v *alloyValidate) Run(configFile string) error {
-	sources, err := loadSourceFiles(configFile, v.configFormat, v.configBypassConversionErrors, v.configExtraArgs)
+	sources, err := loadSourceFiles(configFile, v.converter, v.configFormat, v.configBypassConversionErrors, v.configExtraArgs)
 	if err != nil {
 		return err
 	}
@@ -72,12 +83,14 @@ func (v *alloyValidate) Run(configFile string) error {
 				&http.Service{},
 				&labelstore.Service{},
 				&livedebugging.Service{},
+				&lokipipelinev2.Service{},
 				&otel.Service{},
 				&remotecfg.Service{},
 				&ui.Service{},
 			),
 			ComponentRegistry: component.NewDefaultRegistry(v.minStability, v.enableCommunityComps),
 			MinStability:      v.minStability,
+			Mode:              v.mode,
 		},
 	); err != nil {
 		validator.Report(os.Stderr, err, sources)

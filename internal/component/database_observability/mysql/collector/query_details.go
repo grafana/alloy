@@ -3,25 +3,23 @@ package collector
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/DataDog/go-sqllexer"
-	"github.com/go-kit/log"
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/database_observability"
 	"github.com/grafana/alloy/internal/component/database_observability/mysql/collector/parser"
 	"github.com/grafana/alloy/internal/runtime/logging"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 )
 
 const (
-	QueryDetailsCollector      = "query_details"
-	OP_QUERY_ASSOCIATION       = "query_association"
-	OP_QUERY_PARSED_TABLE_NAME = "query_parsed_table_name"
+	QueryDetailsCollector = "query_details"
 )
 
 const selectQueryTablesSamples = `
@@ -41,9 +39,16 @@ type QueryDetailsArguments struct {
 	CollectInterval time.Duration
 	StatementsLimit int
 	ExcludeSchemas  []string
+	IncludeSchemas  []string
 	EntryHandler    loki.EntryHandler
+	TableRegistry   *TableRegistry
 
-	Logger log.Logger
+	Logger *slog.Logger
+}
+
+type queryDetailsKey struct {
+	schema string
+	digest string
 }
 
 type QueryDetails struct {
@@ -51,11 +56,22 @@ type QueryDetails struct {
 	collectInterval time.Duration
 	statementsLimit int
 	excludeSchemas  []string
+	includeSchemas  []string
 	entryHandler    loki.EntryHandler
 	sqlParser       parser.Parser
 	normalizer      *sqllexer.Normalizer
+	tableRegistry   *TableRegistry
 
-	logger  log.Logger
+	// lastEmittedAt records the wall-clock time at which OP_QUERY_ASSOCIATION
+	// was last emitted for a (schema, digest), used to throttle logging
+	// to at most one emission per EmitInterval per query.
+	lastEmittedAt map[queryDetailsKey]time.Time
+	// unvalidated tracks schemas that were unavailable when a query's parsed
+	// tables were emitted, so the query can be retried once those schemas appear.
+	unvalidated map[queryDetailsKey]map[string]struct{}
+	now         func() time.Time
+
+	logger  *slog.Logger
 	running *atomic.Bool
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -68,10 +84,15 @@ func NewQueryDetails(args QueryDetailsArguments) (*QueryDetails, error) {
 		collectInterval: args.CollectInterval,
 		statementsLimit: args.StatementsLimit,
 		excludeSchemas:  args.ExcludeSchemas,
+		includeSchemas:  args.IncludeSchemas,
 		entryHandler:    args.EntryHandler,
 		sqlParser:       parser.NewTiDBSqlParser(),
 		normalizer:      sqllexer.NewNormalizer(sqllexer.WithCollectTables(true)),
-		logger:          log.With(args.Logger, "collector", QueryDetailsCollector),
+		tableRegistry:   args.TableRegistry,
+		lastEmittedAt:   map[queryDetailsKey]time.Time{},
+		unvalidated:     map[queryDetailsKey]map[string]struct{}{},
+		now:             time.Now,
+		logger:          args.Logger.With("collector", QueryDetailsCollector),
 		running:         &atomic.Bool{},
 	}
 
@@ -83,7 +104,7 @@ func (c *QueryDetails) Name() string {
 }
 
 func (c *QueryDetails) Start(ctx context.Context) error {
-	level.Debug(c.logger).Log("msg", "collector started")
+	c.logger.Debug("collector started")
 
 	c.running.Store(true)
 	ctx, cancel := context.WithCancel(ctx)
@@ -98,7 +119,7 @@ func (c *QueryDetails) Start(ctx context.Context) error {
 
 		for {
 			if err := c.tablesFromEventsStatements(c.ctx); err != nil {
-				level.Error(c.logger).Log("msg", "collector error", "err", err)
+				c.logger.Error("collector error", "err", err)
 			}
 
 			select {
@@ -125,42 +146,36 @@ func (c *QueryDetails) Stop() {
 }
 
 func (c *QueryDetails) tablesFromEventsStatements(ctx context.Context) error {
-	query := fmt.Sprintf(selectQueryTablesSamples, buildExcludedSchemasClause(c.excludeSchemas), c.statementsLimit)
+	// nosemgrep: go.lang.security.audit.database.string-formatted-query.string-formatted-query
+	query := fmt.Sprintf(selectQueryTablesSamples, buildSchemaFilterClause(c.excludeSchemas, c.includeSchemas, "schema_name"), c.statementsLimit) // #nosec G201 -- filter values are quote-escaped before interpolation
 	rs, err := c.dbConnection.QueryContext(ctx, query)
 	if err != nil {
 		return fmt.Errorf("failed to fetch summary table samples: %w", err)
 	}
 	defer rs.Close()
 
+	now := c.now()
 	for rs.Next() {
 		var digest, digestText, schema string
 		var sampleText sql.NullString
 		if err := rs.Scan(&digest, &digestText, &schema, &sampleText); err != nil {
-			level.Error(c.logger).Log("msg", "failed to scan result set from summary table samples", "schema", schema, "err", err)
+			c.logger.Error("failed to scan result set from summary table samples", "schema", schema, "err", err)
 			continue
 		}
 
-		var tables []string
-		var parserErr, lexerErr error
-		if tables, parserErr = c.tryParseTableNames(sampleText.String, digestText); parserErr != nil {
-			if tables, lexerErr = c.tryTokenizeTableNames(sampleText.String, digestText); lexerErr != nil {
-				level.Warn(c.logger).Log("msg", "failed to extract tables from sql text", "schema", schema, "digest", digest, "parser_err", parserErr, "lexer_err", lexerErr)
+		key := queryDetailsKey{schema: schema, digest: digest}
+		if last, ok := c.lastEmittedAt[key]; ok && now.Sub(last) < database_observability.EmitInterval {
+			if missingSchemas, pending := c.unvalidated[key]; !pending || !c.tableRegistryContains(missingSchemas) {
 				continue
 			}
 		}
 
-		c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
-			logging.LevelInfo,
-			OP_QUERY_ASSOCIATION,
-			fmt.Sprintf(`schema="%s" parseable="%t" digest="%s" digest_text="%s"`, schema, parserErr == nil, digest, digestText),
-		)
-
-		for _, table := range tables {
-			c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
-				logging.LevelInfo,
-				OP_QUERY_PARSED_TABLE_NAME,
-				fmt.Sprintf(`schema="%s" digest="%s" table="%s"`, schema, digest, table),
-			)
+		missingSchemas := c.emit(schema, digest, digestText, sampleText.String)
+		c.lastEmittedAt[key] = now
+		if len(missingSchemas) > 0 {
+			c.unvalidated[key] = missingSchemas
+		} else {
+			delete(c.unvalidated, key)
 		}
 	}
 
@@ -168,7 +183,85 @@ func (c *QueryDetails) tablesFromEventsStatements(ctx context.Context) error {
 		return fmt.Errorf("failed to iterate over samples result set: %w", err)
 	}
 
+	c.pruneThrottle(now)
 	return nil
+}
+
+// emit logs the query association and any table names parsed from the query.
+// It returns schemas that were unavailable during validation, so the query can
+// be re-emitted once schema collection populates tableRegistry.
+func (c *QueryDetails) emit(schema, digest, digestText, sampleText string) map[string]struct{} {
+	tables, parserErr := c.tryParseTableNames(sampleText, digestText)
+	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+		logging.LevelInfo,
+		database_observability.OP_QUERY_ASSOCIATION,
+		fmt.Sprintf(`schema=%q parseable="%t" digest=%q digest_text=%q`, schema, parserErr == nil, digest, digestText),
+	)
+
+	if parserErr != nil {
+		var lexerErr error
+		tables, lexerErr = c.tryTokenizeTableNames(sampleText, digestText)
+		if lexerErr != nil {
+			c.logger.Warn("failed to extract tables from sql text", "schema", schema, "digest", digest, "parser_err", parserErr, "lexer_err", lexerErr)
+			return nil
+		}
+	}
+
+	if len(tables) == 0 {
+		return nil
+	}
+
+	missingSchemas := make(map[string]struct{})
+	parsedTables := make([]database_observability.ParsedTable, 0, len(tables))
+	for _, table := range tables {
+		validated := false
+		resolvedTable := table
+		if c.tableRegistry != nil {
+			referencedSchema := schema
+			if qualifiedSchema, _, qualified := splitSchemaQualified(table); qualified {
+				referencedSchema = qualifiedSchema
+			}
+			if !c.tableRegistry.HasSchema(referencedSchema) {
+				missingSchemas[referencedSchema] = struct{}{}
+			}
+			resolvedTable, validated = c.tableRegistry.IsValid(schema, table)
+		}
+		parsedTables = append(parsedTables, database_observability.ParsedTable{Table: resolvedTable, Validated: validated})
+	}
+	tablesJSON, err := json.Marshal(parsedTables)
+	if err != nil {
+		c.logger.Error("failed to encode parsed tables", "err", err)
+		return nil
+	}
+	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
+		logging.LevelInfo,
+		database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2,
+		fmt.Sprintf(`schema=%q digest=%q tables=%q`, schema, digest, tablesJSON),
+	)
+
+	return missingSchemas
+}
+
+func (c *QueryDetails) tableRegistryContains(schemas map[string]struct{}) bool {
+	if c.tableRegistry == nil {
+		return false
+	}
+	for schema := range schemas {
+		if !c.tableRegistry.HasSchema(schema) {
+			return false
+		}
+	}
+	return true
+}
+
+// pruneThrottle drops entries whose last emission was at least EmitInterval ago
+func (c *QueryDetails) pruneThrottle(now time.Time) {
+	for key, last := range c.lastEmittedAt {
+		if now.Sub(last) >= database_observability.EmitInterval {
+			delete(c.lastEmittedAt, key)
+			delete(c.unvalidated, key)
+		}
+	}
 }
 
 func (c *QueryDetails) tryParseTableNames(sqlText, fallbackSqlText string) ([]string, error) {
@@ -202,7 +295,10 @@ func (c *QueryDetails) tryTokenizeTableNames(sqlText, fallbackSqlText string) ([
 	_, metadata, err = c.normalizer.Normalize(sqlText, sqllexer.WithDBMS(sqllexer.DBMSMySQL))
 	if err != nil || len(metadata.Tables) == 0 {
 		if fallbackSqlText == sqlText {
-			return nil, fmt.Errorf("failed to tokenize sql text (without fallback): %w", err)
+			if err != nil {
+				return nil, fmt.Errorf("failed to tokenize sql text (without fallback): %w", err)
+			}
+			return nil, nil
 		}
 
 		if _, metadata, err = c.normalizer.Normalize(fallbackSqlText, sqllexer.WithDBMS(sqllexer.DBMSMySQL)); err != nil {

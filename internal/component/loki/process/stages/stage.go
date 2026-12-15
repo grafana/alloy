@@ -2,203 +2,131 @@ package stages
 
 import (
 	"fmt"
-	"time"
+	"log/slog"
 
-	"github.com/go-kit/log"
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/featuregate"
+	"github.com/grafana/alloy/internal/util"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/common/model"
 )
-
-// Processor takes an existing set of labels, timestamp and log entry and returns either a possibly mutated
-// timestamp and log entry
-type Processor interface {
-	Process(labels model.LabelSet, extracted map[string]any, time *time.Time, entry *string)
-}
 
 type Entry struct {
 	Extracted map[string]any
 	loki.Entry
 }
 
-// Stage can receive entries via an inbound channel and forward mutated entries to an outbound channel.
-type Stage interface {
-	Run(chan Entry) chan Entry
-	Cleanup()
+type stageOpts struct {
+	slogger      *slog.Logger
+	registerer   prometheus.Registerer
+	minStability featuregate.Stability
+	metrics      *stageMetrics
+	next         nextFn
 }
 
-// stageProcessor Allow to transform a Processor (old synchronous pipeline stage) into an async Stage
-type stageProcessor struct {
-	Processor
+// stageMetrics holds metrics shared by multiple stages.
+type stageMetrics struct {
+	// linesDropped counts lines dropped by any stage, by reason.
+	linesDropped *prometheus.CounterVec
 }
 
-func (s stageProcessor) Run(in chan Entry) chan Entry {
-	return RunWith(in, func(e Entry) Entry {
-		s.Process(e.Labels, e.Extracted, &e.Timestamp, &e.Line)
-		return e
-	})
-}
+func newStageMetrics(reg prometheus.Registerer) *stageMetrics {
+	linesDropped := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "loki_process_dropped_lines_total",
+		Help: "A count of all log lines dropped as a result of a pipeline stage",
+	}, []string{"reason"})
 
-func toStage(p Processor) Stage {
-	return &stageProcessor{
-		Processor: p,
+	return &stageMetrics{
+		linesDropped: util.MustRegisterOrGet(reg, linesDropped).(*prometheus.CounterVec),
 	}
 }
 
-// New creates a new stage for the given type and configuration.
-func New(logger log.Logger, cfg StageConfig, registerer prometheus.Registerer, minStability featuregate.Stability) (Stage, error) {
+func newStageWithOpts(
+	cfg StageConfig,
+	opts stageOpts,
+) (entryProcessor, error) {
+
 	var (
-		s   Stage
 		err error
+		s   entryProcessor
 	)
 	switch {
 	case cfg.DockerConfig != nil:
-		s, err = NewDocker(logger, registerer, minStability)
-		if err != nil {
-			return nil, err
-		}
+		s = newDockerStage(opts)
 	case cfg.CRIConfig != nil:
-		s, err = NewCRI(logger, *cfg.CRIConfig, registerer, minStability)
-		if err != nil {
-			return nil, err
-		}
+		s = newCRIStage(*cfg.CRIConfig, opts)
 	case cfg.JSONConfig != nil:
-		s, err = newJSONStage(logger, *cfg.JSONConfig)
+		s, err = newJSONStage(*cfg.JSONConfig, opts)
 		if err != nil {
 			return nil, err
 		}
 	case cfg.LogfmtConfig != nil:
-		s, err = newLogfmtStage(logger, *cfg.LogfmtConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newLogfmtStage(*cfg.LogfmtConfig, opts)
 	case cfg.LuhnFilterConfig != nil:
-		s, err = newLuhnFilterStage(*cfg.LuhnFilterConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newLuhnFilterStage(*cfg.LuhnFilterConfig, opts)
 	case cfg.MetricsConfig != nil:
-		s, err = newMetricStage(logger, *cfg.MetricsConfig, registerer)
-		if err != nil {
-			return nil, err
-		}
+		s = newMetricStage(*cfg.MetricsConfig, opts)
 	case cfg.LabelsConfig != nil:
-		s, err = newLabelStage(logger, *cfg.LabelsConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newLabelStage(*cfg.LabelsConfig, opts)
 	case cfg.StructuredMetadata != nil:
-		s, err = newStructuredMetadataStage(logger, *cfg.StructuredMetadata)
-		if err != nil {
-			return nil, err
-		}
+		s = newStructuredMetadataStage(*cfg.StructuredMetadata, opts)
 	case cfg.StructuredMetadataDropConfig != nil:
-		s, err = newStructuredMetadataDropStage(logger, *cfg.StructuredMetadataDropConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newStructuredMetadataDropStage(*cfg.StructuredMetadataDropConfig, opts)
 	case cfg.RegexConfig != nil:
-		s, err = newRegexStage(logger, *cfg.RegexConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newRegexStage(*cfg.RegexConfig, opts)
 	case cfg.TimestampConfig != nil:
-		s, err = newTimestampStage(logger, *cfg.TimestampConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newTimestampStage(*cfg.TimestampConfig, opts)
 	case cfg.OutputConfig != nil:
-		s, err = newOutputStage(logger, *cfg.OutputConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newOutputStage(*cfg.OutputConfig, opts)
 	case cfg.MatchConfig != nil:
-		s, err = newMatcherStage(logger, *cfg.MatchConfig, registerer, minStability)
+		s, err = newMatchStage(*cfg.MatchConfig, opts)
 		if err != nil {
 			return nil, err
 		}
 	case cfg.TemplateConfig != nil:
-		s, err = newTemplateStage(logger, *cfg.TemplateConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newTemplateStage(*cfg.TemplateConfig, opts)
 	case cfg.TenantConfig != nil:
-		s, err = newTenantStage(logger, *cfg.TenantConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newTenantStage(*cfg.TenantConfig, opts)
 	case cfg.ReplaceConfig != nil:
-		s, err = newReplaceStage(logger, *cfg.ReplaceConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newReplaceStage(*cfg.ReplaceConfig, opts)
 	case cfg.LimitConfig != nil:
-		s, err = newLimitStage(logger, *cfg.LimitConfig, registerer)
-		if err != nil {
-			return nil, err
-		}
+		s = newLimitStage(*cfg.LimitConfig, opts)
 	case cfg.DropConfig != nil:
-		s, err = newDropStage(logger, *cfg.DropConfig, registerer)
-		if err != nil {
-			return nil, err
-		}
+		s = newDropStage(*cfg.DropConfig, opts)
 	case cfg.MultilineConfig != nil:
-		s, err = newMultilineStage(logger, *cfg.MultilineConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newMultilineStage(*cfg.MultilineConfig, opts)
 	case cfg.PackConfig != nil:
-		s = newPackStage(logger, *cfg.PackConfig, registerer)
-	case cfg.LabelAllowConfig != nil:
-		s, err = newLabelAllowStage(*cfg.LabelAllowConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newPackStage(*cfg.PackConfig, opts)
+	case cfg.LabelKeepConfig != nil:
+		s = newLabelKeepStage(*cfg.LabelKeepConfig, opts)
 	case cfg.LabelDropConfig != nil:
-		s, err = newLabelDropStage(*cfg.LabelDropConfig)
+		s, err = newLabelDropStage(*cfg.LabelDropConfig, opts)
 		if err != nil {
 			return nil, err
 		}
 	case cfg.StaticLabelsConfig != nil:
-		s, err = newStaticLabelsStage(logger, *cfg.StaticLabelsConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newStaticLabelsStage(*cfg.StaticLabelsConfig, opts)
 	case cfg.GeoIPConfig != nil:
-		s, err = newGeoIPStage(logger, *cfg.GeoIPConfig)
+		s, err = newGeoIPStage(*cfg.GeoIPConfig, opts)
 		if err != nil {
 			return nil, err
 		}
 	case cfg.DecolorizeConfig != nil:
-		s, err = newDecolorizeStage(*cfg.DecolorizeConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newDecolorizeStage(*cfg.DecolorizeConfig, opts)
 	case cfg.SamplingConfig != nil:
-		s = newSamplingStage(logger, *cfg.SamplingConfig, registerer)
+		s = newSamplingStage(*cfg.SamplingConfig, opts)
 	case cfg.EventLogMessageConfig != nil:
-		s = newEventLogMessageStage(logger, cfg.EventLogMessageConfig)
+		s = newEventLogMessageStage(cfg.EventLogMessageConfig, opts)
 	case cfg.WindowsEventConfig != nil:
-		s = newWindowsEventStage(logger, cfg.WindowsEventConfig)
+		s = newWindowsEventStage(cfg.WindowsEventConfig, opts)
 	case cfg.PatternConfig != nil:
-		s, err = newPatternStage(logger, *cfg.PatternConfig)
-		if err != nil {
-			return nil, err
-		}
+		s = newPatternStage(*cfg.PatternConfig, opts)
 	case cfg.TruncateConfig != nil:
-		s, err = newTruncateStage(logger, *cfg.TruncateConfig, registerer)
-		if err != nil {
-			return nil, err
-		}
+		s = newTruncateStage(*cfg.TruncateConfig, opts)
+	case cfg.SplitJSONConfig != nil:
+		s = newSplitJSONStage(*cfg.SplitJSONConfig, opts)
 	default:
 		panic(fmt.Sprintf("unreachable; should have decoded into one of the StageConfig fields: %+v", cfg))
 	}
 
 	return s, nil
-}
-
-// Cleanup implements Stage.
-func (*stageProcessor) Cleanup() {
-	// no-op
 }

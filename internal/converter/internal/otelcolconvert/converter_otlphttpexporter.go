@@ -3,6 +3,7 @@ package otelcolconvert
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/alecthomas/units"
 	"github.com/grafana/alloy/internal/component/otelcol"
@@ -42,7 +43,7 @@ func (otlpHTTPExporterConverter) ConvertAndAppend(state *State, id componentstat
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		case extension.ExtensionHandler:
 			queue := cfg.(*otlphttpexporter.Config).QueueConfig.GetOrInsertDefault()
-			ext := state.LookupExtension(*queue.StorageID)
+			ext := state.LookupExtension(queue.StorageID.Get().ComponentID())
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		}
 		return common.GetAlloyTypesOverrideHook()(val)
@@ -70,7 +71,30 @@ func toOtelcolExporterOTLPHTTP(cfg *otlphttpexporter.Config) *otlphttp.Arguments
 	}
 }
 
+// clientKeepalive holds the effective HTTP client keep-alive settings.
+type clientKeepalive struct {
+	Disabled            bool
+	IdleConnTimeout     time.Duration
+	MaxIdleConns        int
+	MaxIdleConnsPerHost int
+}
+
+// effectiveClientKeepalive returns the keep-alive settings of cfg. Upstream
+// disables keep-alives when the keepalive section is None.
+func effectiveClientKeepalive(cfg confighttp.ClientConfig) clientKeepalive {
+	ka := cfg.Keepalive.Get()
+	if ka == nil {
+		return clientKeepalive{Disabled: true}
+	}
+	return clientKeepalive{
+		IdleConnTimeout:     ka.IdleConnTimeout,
+		MaxIdleConns:        ka.MaxIdleConns,
+		MaxIdleConnsPerHost: ka.MaxIdleConnsPerHost,
+	}
+}
+
 func toHTTPClientArguments(cfg confighttp.ClientConfig) otelcol.HTTPClientArguments {
+	keepalive := effectiveClientKeepalive(cfg)
 	var a *auth.Handler
 	if cfg.Auth.HasValue() {
 		a = &auth.Handler{}
@@ -86,11 +110,11 @@ func toHTTPClientArguments(cfg confighttp.ClientConfig) otelcol.HTTPClientArgume
 
 		Timeout:              cfg.Timeout,
 		Headers:              toHeadersMap(cfg.Headers),
-		MaxIdleConns:         cfg.MaxIdleConns,
-		MaxIdleConnsPerHost:  cfg.MaxIdleConnsPerHost,
+		MaxIdleConns:         keepalive.MaxIdleConns,
+		MaxIdleConnsPerHost:  keepalive.MaxIdleConnsPerHost,
 		MaxConnsPerHost:      cfg.MaxConnsPerHost,
-		IdleConnTimeout:      cfg.IdleConnTimeout,
-		DisableKeepAlives:    cfg.DisableKeepAlives,
+		IdleConnTimeout:      keepalive.IdleConnTimeout,
+		DisableKeepAlives:    keepalive.Disabled,
 		HTTP2PingTimeout:     cfg.HTTP2PingTimeout,
 		HTTP2ReadIdleTimeout: cfg.HTTP2ReadIdleTimeout,
 		ForceAttemptHTTP2:    cfg.ForceAttemptHTTP2,

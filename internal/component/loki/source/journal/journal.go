@@ -7,18 +7,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
-
-	"github.com/grafana/alloy/internal/loki/promtail/scrapeconfig"
-	"github.com/prometheus/common/model"
 
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
 	alloy_relabel "github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/component/loki/source/internal/positions"
+	"github.com/grafana/alloy/internal/component/loki/source/journal/internal/sdjournal"
 	"github.com/grafana/alloy/internal/featuregate"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 )
 
 func init() {
@@ -39,11 +38,12 @@ var _ component.Component = (*Component)(nil)
 type Component struct {
 	opts           component.Options
 	metrics        *metrics
-	recv           loki.LogsReceiver
 	positions      positions.Positions
 	targetsUpdated chan struct{}
 
-	fanout *loki.Fanout
+	pipelineV2 bool
+	fanout     *loki.Fanout
+	fanoutV2   *loki.FanoutV2
 
 	mut       sync.RWMutex
 	tailer    *tailer
@@ -53,21 +53,25 @@ type Component struct {
 
 // New creates a new  component.
 func New(o component.Options, args Arguments) (*Component, error) {
-	err := os.MkdirAll(o.DataPath, 0750)
+	svc, err := o.GetServiceData(lokipipelinev2.ServiceName)
 	if err != nil {
 		return nil, err
 	}
 
-	positionFile := filepath.Join(o.DataPath, "positions.yml")
+	err = os.MkdirAll(o.DataPath, 0750)
+	if err != nil {
+		return nil, err
+	}
+
+	positionPath := filepath.Join(o.DataPath, "positions.yml")
 	if args.LegacyPosition != nil {
-		positions.ConvertLegacyPositionsFileJournal(args.LegacyPosition.File, args.LegacyPosition.Name, positionFile, o.ID, o.Logger)
+		if err := positions.ConvertLegacyPositionsFileJournal(args.LegacyPosition.File, args.LegacyPosition.Name, positionPath, o.ID, o.Logger); err != nil {
+			return nil, err
+		}
 	}
 
 	positionsFile, err := positions.New(o.Logger, positions.Config{
-		SyncPeriod:        10 * time.Second,
-		PositionsFile:     positionFile,
-		IgnoreInvalidYaml: false,
-		ReadOnly:          false,
+		Path: positionPath,
 	})
 	if err != nil {
 		return nil, err
@@ -76,11 +80,16 @@ func New(o component.Options, args Arguments) (*Component, error) {
 	c := &Component{
 		metrics:        newMetrics(o.Registerer),
 		opts:           o,
-		recv:           loki.NewLogsReceiver(),
 		positions:      positionsFile,
-		fanout:         loki.NewFanout(args.ForwardTo),
+		pipelineV2:     svc.(lokipipelinev2.Data).PipelineV2Enabled(),
 		targetsUpdated: make(chan struct{}, 1),
 		args:           args,
+	}
+
+	if c.pipelineV2 {
+		c.fanoutV2 = loki.NewFanoutV2(args.ForwardTo)
+	} else {
+		c.fanout = loki.NewFanout(args.ForwardTo)
 	}
 	err = c.Update(args)
 	return c, err
@@ -89,37 +98,24 @@ func New(o component.Options, args Arguments) (*Component, error) {
 // Run starts the component.
 func (c *Component) Run(ctx context.Context) error {
 	defer func() {
-		level.Info(c.opts.Logger).Log("msg", "loki.source.journal component shutting down")
-		// We need to stop posFile first so we don't record entries we are draining
-		c.positions.Stop()
+		c.opts.Logger.Info("loki.source.journal component shutting down")
+		c.mut.Lock()
+		defer c.mut.Unlock()
 
-		loki.Drain(c.recv, c.fanout, loki.DefaultDrainTimeout, func() {
-			c.mut.Lock()
-			defer c.mut.Unlock()
-			if c.tailer != nil {
-				if err := c.tailer.Stop(); err != nil {
-					level.Warn(c.opts.Logger).Log("msg", "error stopping journal tailer", "err", err)
-				}
-			}
-		})
+		if c.tailer != nil {
+			c.tailer.Stop()
+		}
+		c.positions.Stop()
 	}()
 
-	var wg sync.WaitGroup
-	wg.Go(func() { loki.Consume(ctx, c.recv, c.fanout) })
-	wg.Go(func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-c.targetsUpdated:
-				c.reloadTailer()
-			}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-c.targetsUpdated:
+			c.reloadTailer()
 		}
-
-	})
-
-	wg.Wait()
-	return nil
+	}
 }
 
 // Update updates the fields of the component.
@@ -128,7 +124,11 @@ func (c *Component) Update(args component.Arguments) error {
 	c.mut.Lock()
 	defer c.mut.Unlock()
 
-	c.fanout.UpdateChildren(newArgs.ForwardTo)
+	if c.pipelineV2 {
+		c.fanoutV2.UpdateChildren(newArgs.ForwardTo)
+	} else {
+		c.fanout.UpdateChildren(newArgs.ForwardTo)
+	}
 
 	c.args = newArgs
 	select {
@@ -158,52 +158,65 @@ func (c *Component) CurrentHealth() component.Health {
 }
 
 func (c *Component) reloadTailer() {
-	// Grab current state
 	c.mut.RLock()
-	var tailerToStop *tailer
-	if c.tailer != nil {
-		tailerToStop = c.tailer
-	}
-	rcs := alloy_relabel.ComponentToPromRelabelConfigs(c.args.RelabelRules)
+	tailer := c.tailer
 	c.mut.RUnlock()
 
-	// Stop existing tailer
-	if tailerToStop != nil {
-		err := tailerToStop.Stop()
-		if err != nil {
-			level.Error(c.opts.Logger).Log("msg", "error stopping journal tailer", "err", err)
-		}
+	if tailer != nil {
+		tailer.Stop()
 	}
 
-	// Create new tailer
 	c.mut.Lock()
 	defer c.mut.Unlock()
-	c.tailer = nil
 
-	tailer, err := newTailer(c.metrics, c.opts.Logger, c.recv, c.positions, c.opts.ID, rcs, convertArgs(c.opts.ID, c.args))
+	tailer, err := newTailer(
+		c.args.Path,
+		c.args.Matches,
+		c.args.MaxAge,
+		tailerOptions{
+			logger:  c.opts.Logger,
+			metrics: c.metrics,
+			batcher: c.newBatcher(),
+			id:      c.opts.ID,
+			pos:     c.positions,
+			rcs:     alloy_relabel.ComponentToPromRelabelConfigs(c.args.RelabelRules),
+			labels:  c.args.Labels,
+			asJSON:  c.args.FormatAsJson,
+		})
+
 	if err != nil {
-		level.Error(c.opts.Logger).Log("msg", "error creating journal tailer", "err", err, "path", c.args.Path)
+		c.tailer = nil
+		c.opts.Logger.Error("error creating journal tailer", "err", err, "path", c.args.Path)
 		c.healthErr = fmt.Errorf("error creating journal tailer: %w", err)
 	} else {
 		c.tailer = tailer
+		c.tailer.Start()
 		c.healthErr = nil
 	}
 }
 
-func convertArgs(job string, a Arguments) *scrapeconfig.JournalTargetConfig {
-	labels := model.LabelSet{
-		model.LabelName("job"): model.LabelValue(job),
+func (c *Component) newBatcher() loki.Batcher {
+	if c.pipelineV2 {
+		// FIXME(kalleep): This should be configurable https://github.com/grafana/alloy/issues/7630
+		const maxBatchSize = 100
+		return loki.NewBatcherV2(c.opts.Logger, c.fanoutV2, maxBatchSize)
+	}
+	return loki.NewBatcherV1(c.fanout)
+}
+
+func newTailer(path, matches string, maxAge time.Duration, opts tailerOptions) (*tailer, error) {
+	key := positions.CursorKey(opts.id)
+	cursor := opts.pos.GetString(key, "")
+
+	journal, err := sdjournal.New(sdjournal.Options{
+		Path:    path,
+		Cursor:  cursor,
+		MaxAge:  maxAge,
+		Matches: strings.Fields(matches),
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	for k, v := range a.Labels {
-		labels[model.LabelName(k)] = model.LabelValue(v)
-	}
-
-	return &scrapeconfig.JournalTargetConfig{
-		MaxAge:  a.MaxAge.String(),
-		JSON:    a.FormatAsJson,
-		Labels:  labels,
-		Path:    a.Path,
-		Matches: a.Matches,
-	}
+	return newTailerWithJournal(opts, journal), nil
 }

@@ -80,7 +80,9 @@ func (c *Config) ToWindowsExporterConfig() (collector.Config, error) {
 	cfg.SMTP.ServerExclude, err = regexp.Compile(coalesceString(c.SMTP.Exclude, c.SMTP.BlackList))
 	errs = append(errs, err)
 
-	cfg.Textfile.TextFileDirectories = strings.Split(c.TextFile.TextFileDirectory, ",")
+	if c.TextFile.TextFileDirectory != "" {
+		cfg.Textfile.TextFileDirectories = strings.Split(c.TextFile.TextFileDirectory, ",")
+	}
 
 	cfg.PhysicalDisk.DiskInclude, err = regexp.Compile(c.PhysicalDisk.Include)
 	errs = append(errs, err)
@@ -138,6 +140,13 @@ func (c *Config) ToWindowsExporterConfig() (collector.Config, error) {
 	errs = append(errs, err)
 	cfg.Net.NicInclude, err = regexp.Compile(c.Net.Include)
 	errs = append(errs, err)
+
+	cfg.Time.CollectorsEnabled = strings.Split(c.Time.EnabledList, ",")
+
+	cfg.Update.Online = c.Update.Online
+	if c.Update.ScrapeInterval > 0 {
+		cfg.Update.ScrapeInterval = c.Update.ScrapeInterval
+	}
 
 	return cfg, errors.Join(errs...)
 }
@@ -251,6 +260,9 @@ var DefaultConfig = Config{
 		EnabledList: strings.Join(collector.ConfigDefaults.Net.CollectorsEnabled, ","),
 		Exclude:     collector.ConfigDefaults.Net.NicExclude.String(),
 		Include:     collector.ConfigDefaults.Net.NicInclude.String(),
+	},
+	Time: TimeConfig{
+		EnabledList: strings.Join(collector.ConfigDefaults.Time.CollectorsEnabled, ","),
 	},
 }
 

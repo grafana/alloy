@@ -2,6 +2,7 @@ package wal
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,28 +11,31 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/metadata"
+	"github.com/prometheus/prometheus/model/value"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/tsdb"
 	"github.com/prometheus/prometheus/tsdb/chunks"
 	"github.com/prometheus/prometheus/tsdb/record"
 	"github.com/prometheus/prometheus/tsdb/tsdbutil"
+	"github.com/prometheus/prometheus/tsdb/wlog"
+	"github.com/prometheus/prometheus/util/compression"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/alloy/internal/runtime/logging"
 	"github.com/grafana/alloy/internal/util"
 )
 
 func TestStorage_InvalidSeries(t *testing.T) {
 	walDir := t.TempDir()
 
-	s, err := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, s.Close())
@@ -74,7 +78,7 @@ func TestStorage(t *testing.T) {
 	onNotify := util.NewWaitTrigger()
 	notifier := &fakeNotifier{NotitfyFunc: onNotify.Trigger}
 
-	s, err := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, s.Close())
@@ -127,7 +131,7 @@ func TestStorage_RepeatedCommitWithMetadata(t *testing.T) {
 	notifier := &fakeNotifier{NotitfyFunc: onNotify.Trigger}
 
 	reg := prometheus.NewRegistry()
-	s, err := NewStorage(log.NewNopLogger(), reg, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), reg, walDir)
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, s.Close())
@@ -236,7 +240,7 @@ prometheus_remote_write_wal_samples_appended_total 40
 
 func TestStorage_Rollback(t *testing.T) {
 	walDir := t.TempDir()
-	s, err := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, s.Close())
@@ -263,10 +267,75 @@ func TestStorage_Rollback(t *testing.T) {
 	require.Len(t, collector.floatHistograms, 0, "Native histograms should not be written on rollback")
 }
 
+// TestAppenderBufferResetAfterWALWriteError verifies that a failed wal.Log
+// call does not return a dirty buffer to the pool, which would splice the
+// next commit's record onto the tail of the failed one. It forces the
+// failure by closing the underlying WAL directly (bypassing Storage.Close,
+// which would set walClosed and make log/logSeries return early).
+func TestAppenderBufferResetAfterWALWriteError(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(*appender)
+		log     func(*appender) error
+	}{
+		{
+			name: "log",
+			prepare: func(a *appender) {
+				a.pendingSamples = append(a.pendingSamples, record.RefSample{Ref: 1, T: 1, V: 1})
+			},
+			log: func(a *appender) error {
+				return a.log()
+			},
+		},
+		{
+			name: "logSeries",
+			prepare: func(a *appender) {
+				a.pendingSeries = append(a.pendingSeries, record.RefSeries{
+					Ref:    1,
+					Labels: labels.FromStrings("__name__", "test_metric"),
+				})
+			},
+			log: func(a *appender) error {
+				return a.logSeries()
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			s, err := NewStorage(logging.NewSlogNop(), nil, t.TempDir())
+			require.NoError(t, err)
+
+			app := s.Appender(t.Context()).(*appender)
+			test.prepare(app)
+
+			require.NoError(t, s.wal.Close())
+
+			for range 100 {
+				s.bufPool.New = func() any {
+					return make([]byte, 0, 1024)
+				}
+				require.Error(t, test.log(app))
+
+				// A pool may discard buffers, especially under -race. Disable New so
+				// a fresh buffer cannot satisfy the assertion.
+				s.bufPool.New = nil
+				buf := s.bufPool.Get()
+				if buf == nil {
+					continue
+				}
+				require.Empty(t, buf.([]byte))
+				return
+			}
+			t.Fatal("no buffer returned from pool after 100 attempts")
+		})
+	}
+}
+
 func TestStorage_DuplicateExemplarsIgnored(t *testing.T) {
 	walDir := t.TempDir()
 
-	s, err := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, s.Close())
@@ -312,7 +381,7 @@ func TestStorage_DuplicateExemplarsIgnored(t *testing.T) {
 func TestStorage_ExistingWAL(t *testing.T) {
 	walDir := t.TempDir()
 
-	s, err := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 
 	app := s.Appender(t.Context())
@@ -331,7 +400,7 @@ func TestStorage_ExistingWAL(t *testing.T) {
 	time.Sleep(time.Millisecond * 150)
 
 	// Create a new storage, write the other half of samples.
-	s, err = NewStorage(log.NewNopLogger(), nil, walDir)
+	s, err = NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, s.Close())
@@ -372,33 +441,146 @@ func TestStorage_ExistingWAL(t *testing.T) {
 	require.Equal(t, expectedExemplars, actualExemplars)
 }
 
-func TestStorage_ExistingWAL_RefID(t *testing.T) {
-	l := util.TestLogger(t)
+// TestStorage_ExistingWAL_Replay covers what a reopened Storage recovers from
+// the WAL. Every case goes through NewStorage rather than the test-only
+// walReplayer, which decodes record types loadWAL does not and so hides gaps
+// between what the appender writes and what replay accepts.
+func TestStorage_ExistingWAL_Replay(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload func() seriesList
+		// checkpoint forces enough segments that Truncate writes a checkpoint,
+		// which carries series and metadata records forward.
+		checkpoint bool
+		// extraCommit runs against the same Storage after the payload commit.
+		extraCommit func(t *testing.T, s *Storage, payload seriesList)
+		// injectAfterClose writes directly to the WAL once the Storage is closed,
+		// for records the appender cannot produce.
+		injectAfterClose func(t *testing.T, walDir string, payload seriesList)
+		verify           func(t *testing.T, s *Storage, payload seriesList)
+	}{
+		{
+			name:       "plain samples",
+			payload:    func() seriesList { return buildSeries([]string{"foo", "bar", "baz", "blerg"}) },
+			checkpoint: true,
+			verify: func(t *testing.T, s *Storage, payload seriesList) {
+				require.Equal(t, uint64(len(payload)), s.nextRef.Load(), "cached ref ID should be equal to the number of series written")
+			},
+		},
+		{
+			name:    "mixed types with metadata",
+			payload: func() seriesList { return buildMixedTypeSeries(0) },
+			verify:  requireMetadataReplayed,
+		},
+		{
+			name:       "mixed types with metadata, after checkpoint",
+			payload:    func() seriesList { return buildMixedTypeSeries(0) },
+			checkpoint: true,
+			verify:     requireMetadataReplayed,
+		},
+		{
+			name:    "custom buckets histograms only",
+			payload: func() seriesList { return buildCustomBucketsSeries(0) },
+			extraCommit: func(t *testing.T, s *Storage, payload seriesList) {
+				// A plain sample in its own commit after the custom-buckets-only
+				// one, which is the commit that used to write an empty record.
+				app := s.Appender(t.Context())
+				lbls := labels.FromStrings("__name__", payload[0].name)
+				_, err := app.Append(*payload[0].ref, lbls, 500, 5)
+				require.NoError(t, err)
+				require.NoError(t, app.Commit())
+			},
+			verify: func(t *testing.T, s *Storage, payload seriesList) {
+				series := s.series.GetByID(chunks.HeadSeriesRef(*payload[0].ref))
+				require.NotNil(t, series, "series should have survived replay")
+				require.Equal(t, int64(500), series.lastTs, "sample committed after the custom-buckets-only commit should have survived replay")
+			},
+		},
+		{
+			// A record type loadWAL does not know must not cost us the records
+			// that follow it. Alloy v1.11.0 through v1.19.2 wrote such records.
+			name:    "unknown record type",
+			payload: func() seriesList { return buildSeries([]string{"foo"}) },
+			injectAfterClose: func(t *testing.T, walDir string, payload seriesList) {
+				w, err := wlog.New(nil, nil, SubDirectory(walDir), compression.Snappy)
+				require.NoError(t, err)
 
-	walDir := t.TempDir()
-
-	s, err := NewStorage(l, nil, walDir)
-	require.NoError(t, err)
-
-	app := s.Appender(t.Context())
-	payload := buildSeries([]string{"foo", "bar", "baz", "blerg"})
-
-	// Write all the samples
-	for _, metric := range payload {
-		metric.Write(t, app)
+				var enc record.Encoder
+				ref := chunks.HeadSeriesRef(*payload[0].ref)
+				// The unknown record has to precede a real one, or there is
+				// nothing left for replay to lose.
+				require.NoError(t, w.Log([]byte{99}))
+				require.NoError(t, w.Log(enc.Samples([]record.RefSample{{Ref: ref, T: 900, V: 9}}, nil)))
+				require.NoError(t, w.Close())
+			},
+			verify: func(t *testing.T, s *Storage, payload seriesList) {
+				series := s.series.GetByID(chunks.HeadSeriesRef(*payload[0].ref))
+				require.NotNil(t, series, "series %q missing after replay", payload[0].name)
+				require.Equal(t, int64(900), series.lastTs, "sample written after the unknown record should have survived replay")
+			},
+		},
 	}
-	require.NoError(t, app.Commit())
 
-	// Truncate the WAL to force creation of a new segment.
-	require.NoError(t, s.Truncate(0))
-	require.NoError(t, s.Close())
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			walDir := t.TempDir()
+			payload := tc.payload()
 
-	// Create a new storage and see what the ref ID is initialized to.
-	s, err = NewStorage(l, nil, walDir)
-	require.NoError(t, err)
-	defer require.NoError(t, s.Close())
+			s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
+			require.NoError(t, err)
 
-	require.Equal(t, uint64(len(payload)), s.nextRef.Load(), "cached ref ID should be equal to the number of series written")
+			app := s.Appender(t.Context())
+			for _, metric := range payload {
+				metric.Write(t, app)
+			}
+			require.NoError(t, app.Commit())
+
+			if tc.extraCommit != nil {
+				tc.extraCommit(t, s, payload)
+			}
+
+			if tc.checkpoint {
+				for i := 0; i < 5; i++ {
+					_, err := s.wal.NextSegmentSync()
+					require.NoError(t, err)
+				}
+				// A mint of 0 keeps every series active so it lands in the checkpoint.
+				require.NoError(t, s.Truncate(0))
+			}
+
+			require.NoError(t, s.Close())
+			// We need to wait a little bit for the previous store to finish flushing.
+			time.Sleep(time.Millisecond * 150)
+
+			if tc.injectAfterClose != nil {
+				tc.injectAfterClose(t, walDir, payload)
+			}
+
+			s, err = NewStorage(logging.NewSlogNop(), nil, walDir)
+			require.NoError(t, err)
+			defer func() {
+				require.NoError(t, s.Close())
+			}()
+
+			tc.verify(t, s, payload)
+		})
+	}
+}
+
+// requireMetadataReplayed asserts every series in the payload came back from
+// replay with the metadata it was written with.
+func requireMetadataReplayed(t *testing.T, s *Storage, payload seriesList) {
+	t.Helper()
+
+	for _, p := range payload {
+		expected := p.samples[len(p.samples)-1].meta
+		require.NotNil(t, expected, "fixture series %q carries no metadata", p.name)
+
+		series := s.series.GetByID(chunks.HeadSeriesRef(*p.ref))
+		require.NotNil(t, series, "series %q missing after replay", p.name)
+		require.NotNil(t, series.meta, "series %q lost its metadata on replay", p.name)
+		require.Equal(t, *expected, *series.meta, "series %q", p.name)
+	}
 }
 
 func TestStorage_Truncate(t *testing.T) {
@@ -408,7 +590,7 @@ func TestStorage_Truncate(t *testing.T) {
 	// then read data back in. Expect to only get the latter half of data.
 	walDir := t.TempDir()
 
-	s, err := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, s.Close())
@@ -469,7 +651,7 @@ func TestStorage_HandlesDuplicateSeriesRefsByHash(t *testing.T) {
 	// Ensure the WAL can handle duplicate SeriesRefs by hash when being loaded.
 	walDir := t.TempDir()
 
-	s, err := NewStorage(log.NewLogfmtLogger(os.Stdout), nil, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 
 	app := s.Appender(t.Context())
@@ -524,7 +706,7 @@ func TestStorage_HandlesDuplicateSeriesRefsByHash(t *testing.T) {
 	// Close the WAL before we have a chance to remove the first RefIDs
 	require.NoError(t, s.Close())
 
-	s, err = NewStorage(log.NewLogfmtLogger(os.Stdout), nil, walDir)
+	s, err = NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 
 	// There should only be 4 active series after we reload the WAL
@@ -545,7 +727,7 @@ func TestStorage_HandlesDuplicateSeriesRefsByHash(t *testing.T) {
 func TestStorage_TruncateAfterClose(t *testing.T) {
 	walDir := t.TempDir()
 
-	s, err := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 
 	require.NoError(t, s.Close())
@@ -562,7 +744,7 @@ func TestStorage_Corruption(t *testing.T) {
 	require.NoError(t, err)
 
 	// The storage should be initialized correctly anyway.
-	s, err := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 	require.NotNil(t, s)
 
@@ -572,7 +754,7 @@ func TestStorage_Corruption(t *testing.T) {
 func TestGlobalReferenceID_Normal(t *testing.T) {
 	walDir := t.TempDir()
 
-	s, _ := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, _ := NewStorage(logging.NewSlogNop(), nil, walDir)
 	defer s.Close()
 	app := s.Appender(t.Context())
 	l := labels.New(labels.Label{
@@ -599,7 +781,7 @@ func TestGlobalReferenceID_Normal(t *testing.T) {
 func TestDBAllowOOOSamples(t *testing.T) {
 	walDir := t.TempDir()
 
-	s, err := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, err := NewStorage(logging.NewSlogNop(), nil, walDir)
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, s.Close())
@@ -622,10 +804,97 @@ func TestDBAllowOOOSamples(t *testing.T) {
 	}
 }
 
+func TestStorage_DiscardOutOfOrder(t *testing.T) {
+	discard := &storage.AppendOptions{DiscardOutOfOrder: true}
+
+	tests := []struct {
+		name     string
+		opts     *storage.AppendOptions
+		ts       int64
+		rejected bool
+	}{
+		{name: "older sample is rejected", opts: discard, ts: 50, rejected: true},
+		{name: "sample at the last timestamp is rejected", opts: discard, ts: 100, rejected: true},
+		{name: "newer sample is accepted", opts: discard, ts: 150},
+		{name: "older sample is accepted without the option", opts: &storage.AppendOptions{}, ts: 50},
+		{name: "older sample is accepted with nil options", opts: nil, ts: 50},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := NewStorage(logging.NewSlogNop(), nil, t.TempDir())
+			require.NoError(t, err)
+			defer func() {
+				require.NoError(t, s.Close())
+			}()
+
+			floatLset := labels.FromStrings("__name__", "test_total")
+			histLset := labels.FromStrings("__name__", "test_hist")
+			fhLset := labels.FromStrings("__name__", "test_float_hist")
+
+			app := s.Appender(t.Context())
+			floatRef, err := app.Append(0, floatLset, 100, 1)
+			require.NoError(t, err)
+			histRef, err := app.AppendHistogram(0, histLset, 100, tsdbutil.GenerateTestHistogram(1), nil)
+			require.NoError(t, err)
+			fhRef, err := app.AppendHistogram(0, fhLset, 100, nil, tsdbutil.GenerateTestFloatHistogram(1))
+			require.NoError(t, err)
+			require.NoError(t, app.Commit())
+
+			// The scrape loop sets the option around staleness markers. The
+			// option is deliberately left set at Commit, as the V1-to-V2 adapter
+			// does, so that the reset in Commit is what clears it.
+			app = s.Appender(t.Context())
+			app.SetOptions(tc.opts)
+			_, floatErr := app.Append(floatRef, floatLset, tc.ts, math.Float64frombits(value.StaleNaN))
+			_, histErr := app.AppendHistogram(histRef, histLset, tc.ts, &histogram.Histogram{Sum: math.Float64frombits(value.StaleNaN)}, nil)
+			_, fhErr := app.AppendHistogram(fhRef, fhLset, tc.ts, nil, &histogram.FloatHistogram{Sum: math.Float64frombits(value.StaleNaN)})
+			require.NoError(t, app.Commit())
+
+			if tc.rejected {
+				require.ErrorIs(t, floatErr, storage.ErrOutOfOrderSample)
+				require.ErrorIs(t, histErr, storage.ErrOutOfOrderSample)
+				require.ErrorIs(t, fhErr, storage.ErrOutOfOrderSample)
+			} else {
+				require.NoError(t, floatErr)
+				require.NoError(t, histErr)
+				require.NoError(t, fhErr)
+			}
+
+			// The option must not carry over to the next appender from the pool.
+			// sync.Pool may hand back a different appender, so check the flag on
+			// the appender itself after Commit and after Rollback, and then check
+			// the behaviour on whatever appender comes next.
+			require.False(t, app.(*appender).discardOutOfOrder, "option still set after Commit")
+			app = s.Appender(t.Context())
+			app.SetOptions(&storage.AppendOptions{DiscardOutOfOrder: true})
+			require.True(t, app.(*appender).discardOutOfOrder)
+			require.NoError(t, app.Rollback())
+			require.False(t, app.(*appender).discardOutOfOrder, "option still set after Rollback")
+			app = s.Appender(t.Context())
+			_, err = app.Append(floatRef, floatLset, 10, 2)
+			require.NoError(t, err)
+			require.NoError(t, app.Commit())
+
+			collector := walDataCollector{}
+			replayer := walReplayer{w: &collector}
+			require.NoError(t, replayer.Replay(s.wal.Dir()))
+
+			wantFloats, wantHists, wantFloatHists := 3, 2, 2
+			if tc.rejected {
+				wantFloats, wantHists, wantFloatHists = 2, 1, 1
+			}
+			require.Len(t, collector.samples, wantFloats)
+			require.Len(t, collector.histograms, wantHists)
+			require.Len(t, collector.floatHistograms, wantFloatHists)
+		})
+	}
+}
+
 func BenchmarkAppendExemplar(b *testing.B) {
 	walDir := b.TempDir()
 
-	s, _ := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, _ := NewStorage(logging.NewSlogNop(), nil, walDir)
 	defer s.Close()
 	app := s.Appender(b.Context())
 	sRef, _ := app.Append(0, labels.FromStrings("a", "1"), 0, 0)
@@ -645,7 +914,7 @@ func BenchmarkAppendExemplar(b *testing.B) {
 func BenchmarkCreateSeries(b *testing.B) {
 	walDir := b.TempDir()
 
-	s, _ := NewStorage(log.NewNopLogger(), nil, walDir)
+	s, _ := NewStorage(logging.NewSlogNop(), nil, walDir)
 	defer s.Close()
 
 	app := s.Appender(b.Context()).(*appender)
@@ -950,6 +1219,19 @@ func buildMixedTypeSeries(baseTs int64) seriesList {
 	}
 }
 
+// buildCustomBucketsSeries returns a payload whose histograms all use custom
+// buckets, so committing it encodes no plain histogram record at all.
+func buildCustomBucketsSeries(baseTs int64) seriesList {
+	return seriesList{
+		{
+			name: "custom_buckets_series",
+			samples: []sample{
+				{baseTs + 1, -1, tsdbutil.GenerateTestCustomBucketsHistogram(1), nil, nil},
+				{baseTs + 10, -1, tsdbutil.GenerateTestCustomBucketsHistogram(100), nil, nil}},
+		},
+	}
+}
+
 type byRefSample []record.RefSample
 
 func (b byRefSample) Len() int      { return len(b) }
@@ -1002,4 +1284,103 @@ func (fn *fakeNotifier) Notify() {
 	if fn.NotitfyFunc != nil {
 		fn.NotitfyFunc()
 	}
+}
+
+func TestStorage_AppendSTZeroSample(t *testing.T) {
+	s, err := NewStorage(logging.NewSlogNop(), nil, t.TempDir())
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, s.Close())
+	}()
+
+	lset := labels.FromStrings("__name__", "test_total")
+
+	// Batch 1: first appearance - the zero sample at the start timestamp is emitted.
+	app := s.Appender(t.Context())
+	ref, err := app.AppendSTZeroSample(0, lset, 100, 50)
+	require.NoError(t, err)
+	_, err = app.Append(ref, lset, 100, 5)
+	require.NoError(t, err)
+	require.NoError(t, app.Commit())
+
+	// Batch 2: same start timestamp - the zero sample is out of order and skipped.
+	app = s.Appender(t.Context())
+	_, err = app.AppendSTZeroSample(ref, lset, 200, 50)
+	require.ErrorIs(t, err, storage.ErrOutOfOrderST)
+	_, err = app.Append(ref, lset, 200, 6)
+	require.NoError(t, err)
+	require.NoError(t, app.Commit())
+
+	// Batch 3: the start timestamp advances (a counter reset) - a new zero sample is emitted.
+	app = s.Appender(t.Context())
+	_, err = app.AppendSTZeroSample(ref, lset, 300, 250)
+	require.NoError(t, err)
+	_, err = app.Append(ref, lset, 300, 7)
+	require.NoError(t, err)
+	require.NoError(t, app.Commit())
+
+	// A start timestamp at or after the sample's timestamp is rejected.
+	app = s.Appender(t.Context())
+	_, err = app.AppendSTZeroSample(ref, lset, 400, 400)
+	require.ErrorIs(t, err, storage.ErrSTNewerThanSample)
+	require.NoError(t, app.Rollback())
+
+	collector := walDataCollector{}
+	replayer := walReplayer{w: &collector}
+	require.NoError(t, replayer.Replay(s.wal.Dir()))
+
+	type sample struct {
+		T int64
+		V float64
+	}
+	got := make([]sample, 0, len(collector.samples))
+	for _, smpl := range collector.samples {
+		got = append(got, sample{smpl.T, smpl.V})
+	}
+	sort.Slice(got, func(i, j int) bool { return got[i].T < got[j].T })
+	require.Equal(t, []sample{
+		{50, 0}, // injected zero at the initial start timestamp
+		{100, 5},
+		{200, 6},
+		{250, 0}, // injected zero at the reset start timestamp
+		{300, 7},
+	}, got)
+}
+
+func TestStorage_AppendHistogramSTZeroSample(t *testing.T) {
+	s, err := NewStorage(logging.NewSlogNop(), nil, t.TempDir())
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, s.Close())
+	}()
+
+	lset := labels.FromStrings("__name__", "test_histogram")
+
+	// First appearance - the zero histogram at the start timestamp is emitted.
+	app := s.Appender(t.Context())
+	ref, err := app.AppendHistogramSTZeroSample(0, lset, 100, 50, tsdbutil.GenerateTestHistogram(1), nil)
+	require.NoError(t, err)
+	_, err = app.AppendHistogram(ref, lset, 100, tsdbutil.GenerateTestHistogram(1), nil)
+	require.NoError(t, err)
+	require.NoError(t, app.Commit())
+
+	// Same start timestamp on the next batch is out of order and skipped.
+	app = s.Appender(t.Context())
+	_, err = app.AppendHistogramSTZeroSample(ref, lset, 200, 50, tsdbutil.GenerateTestHistogram(2), nil)
+	require.ErrorIs(t, err, storage.ErrOutOfOrderST)
+	require.NoError(t, app.Commit())
+
+	collector := walDataCollector{}
+	replayer := walReplayer{w: &collector}
+	require.NoError(t, replayer.Replay(s.wal.Dir()))
+
+	require.Len(t, collector.histograms, 2)
+	sort.Sort(byRefHistogramSample(collector.histograms))
+
+	// The injected histogram is an empty counter-reset marker at the start timestamp.
+	zero := collector.histograms[0]
+	require.Equal(t, int64(50), zero.T)
+	require.Equal(t, histogram.CounterReset, zero.H.CounterResetHint)
+	require.Zero(t, zero.H.Count)
+	require.Equal(t, int64(100), collector.histograms[1].T)
 }

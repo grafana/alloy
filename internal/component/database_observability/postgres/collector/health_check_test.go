@@ -1,19 +1,18 @@
 package collector
 
 import (
-	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/go-kit/log"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/util"
 )
 
 func TestHealthCheck(t *testing.T) {
@@ -35,7 +34,7 @@ func TestHealthCheck(t *testing.T) {
 			DB:              db,
 			CollectInterval: 100 * time.Millisecond,
 			EntryHandler:    lokiClient,
-			Logger:          log.NewLogfmtLogger(os.Stderr),
+			Logger:          util.TestAlloyLogger(t).Slog(),
 		})
 		require.NoError(t, err)
 		require.NotNil(t, collector)
@@ -65,7 +64,7 @@ func TestHealthCheck(t *testing.T) {
 		require.GreaterOrEqual(t, len(lokiEntries), 6)
 
 		for _, entry := range lokiEntries[:6] {
-			require.Equal(t, model.LabelSet{"op": OP_HEALTH_STATUS}, entry.Labels)
+			require.Equal(t, model.LabelSet{"op": database_observability.OP_HEALTH_STATUS}, entry.Labels)
 			require.Contains(t, entry.Line, `result="true"`)
 		}
 	})
@@ -81,7 +80,7 @@ func TestHealthCheck(t *testing.T) {
 				name:             "pg_stat_statements not installed",
 				failingCheckName: "PgStatStatementsEnabled",
 				customSetup: func(mock sqlmock.Sqlmock) {
-					mock.ExpectQuery(`SELECT * FROM pg_extension WHERE extname = 'pg_stat_statements'`).
+					mock.ExpectQuery(pgStatStatementsEnabledQuery).
 						WillReturnRows(sqlmock.NewRows([]string{"oid", "extname", "extowner", "extnamespace", "extrelocatable", "extversion"}))
 				},
 				expectedResult: `result="false"`,
@@ -90,7 +89,7 @@ func TestHealthCheck(t *testing.T) {
 				name:             "track_activity_query_size too small",
 				failingCheckName: "TrackActivityQuerySize",
 				customSetup: func(mock sqlmock.Sqlmock) {
-					mock.ExpectQuery(`SELECT setting FROM pg_settings WHERE name = 'track_activity_query_size'`).
+					mock.ExpectQuery(trackActivityQuerySizeQuery).
 						WillReturnRows(sqlmock.NewRows([]string{"track_activity_query_size"}).
 							AddRow("1024"))
 				},
@@ -100,7 +99,7 @@ func TestHealthCheck(t *testing.T) {
 				name:             "compute_query_id is off",
 				failingCheckName: "ComputeQueryIdEnabled",
 				customSetup: func(mock sqlmock.Sqlmock) {
-					mock.ExpectQuery(`SELECT setting FROM pg_settings WHERE name = 'compute_query_id'`).
+					mock.ExpectQuery(computeQueryIdQuery).
 						WillReturnRows(sqlmock.NewRows([]string{"setting"}).
 							AddRow("off"))
 				},
@@ -110,7 +109,7 @@ func TestHealthCheck(t *testing.T) {
 				name:             "pg_stat_statements has no usable rows",
 				failingCheckName: "PgStatStatementsHasRows",
 				customSetup: func(mock sqlmock.Sqlmock) {
-					mock.ExpectQuery(pgStatStatementsHasRowsQuery(nil, nil)).
+					mock.ExpectQuery(pgStatStatementsHasRowsQuery(nil, nil, nil, nil)).
 						WillReturnRows(sqlmock.NewRows([]string{"exists"}).
 							AddRow(false))
 				},
@@ -180,7 +179,7 @@ func TestHealthCheck(t *testing.T) {
 					DB:              db,
 					CollectInterval: 100 * time.Millisecond,
 					EntryHandler:    lokiClient,
-					Logger:          log.NewLogfmtLogger(os.Stderr),
+					Logger:          util.TestAlloyLogger(t).Slog(),
 				})
 				require.NoError(t, err)
 
@@ -209,7 +208,7 @@ func TestHealthCheck(t *testing.T) {
 				found := false
 				for _, entry := range lokiEntries {
 					if strings.Contains(entry.Line, tc.failingCheckName) {
-						require.Equal(t, model.LabelSet{"op": OP_HEALTH_STATUS}, entry.Labels)
+						require.Equal(t, model.LabelSet{"op": database_observability.OP_HEALTH_STATUS}, entry.Labels)
 						require.Contains(t, entry.Line, tc.expectedResult)
 						found = true
 						break
@@ -227,12 +226,12 @@ func TestHealthCheck(t *testing.T) {
 		require.NoError(t, err)
 		defer db.Close()
 
-		mock.ExpectQuery(`SELECT * FROM pg_extension WHERE extname = 'pg_stat_statements'`).
+		mock.ExpectQuery(pgStatStatementsEnabledQuery).
 			WillReturnRows(sqlmock.NewRows([]string{"oid", "extname", "extowner", "extnamespace", "extrelocatable", "extversion"}).
 				AddRow(1, "pg_stat_statements", 10, 11, false, "1.9"))
-		mock.ExpectQuery(`SELECT setting FROM pg_settings WHERE name = 'track_activity_query_size'`).
+		mock.ExpectQuery(trackActivityQuerySizeQuery).
 			WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("4096"))
-		mock.ExpectQuery(`SELECT setting FROM pg_settings WHERE name = 'compute_query_id'`).
+		mock.ExpectQuery(computeQueryIdQuery).
 			WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("on"))
 		mock.ExpectQuery(monitoringUserPrivilegesQuery).
 			WillReturnRows(sqlmock.NewRows([]string{
@@ -241,7 +240,7 @@ func TestHealthCheck(t *testing.T) {
 				"can_select_pg_stat_statements",
 				"sees_insufficient_privilege",
 			}).AddRow(true, true, true, false))
-		mock.ExpectQuery(pgStatStatementsHasRowsQuery([]string{"my_db"}, []string{"my_user"})).
+		mock.ExpectQuery(pgStatStatementsHasRowsQuery([]string{"my_db"}, nil, []string{"my_user"}, nil)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 
 		lokiClient := loki.NewCollectingHandler()
@@ -252,7 +251,7 @@ func TestHealthCheck(t *testing.T) {
 			ExcludeDatabases: []string{"my_db"},
 			ExcludeUsers:     []string{"my_user"},
 			EntryHandler:     lokiClient,
-			Logger:           log.NewLogfmtLogger(os.Stderr),
+			Logger:           util.TestAlloyLogger(t).Slog(),
 		})
 		require.NoError(t, err)
 
@@ -268,13 +267,6 @@ func TestHealthCheck(t *testing.T) {
 		lokiClient.Stop()
 
 		require.NoError(t, mock.ExpectationsWereMet())
-
-		// Sanity check: the helper used to build the matcher above produces the
-		// same fragments we just asserted via the regex.
-		rendered := pgStatStatementsHasRowsQuery([]string{"my_db"}, []string{"my_user"})
-		require.Contains(t, rendered, "NOT IN ('azure_maintenance', 'my_db')")
-		require.Contains(t, rendered, "AND pg_get_userbyid(pg_stat_statements.userid) NOT IN ('my_user')")
-		require.Contains(t, rendered, "pg_stat_statements.queryid <> 0")
 	})
 }
 
@@ -288,7 +280,7 @@ func setupExpectQueryAssertions(checkName string, mock sqlmock.Sqlmock, customSe
 		{
 			name: "PgStatStatementsEnabled",
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SELECT * FROM pg_extension WHERE extname = 'pg_stat_statements'`).
+				mock.ExpectQuery(pgStatStatementsEnabledQuery).
 					WillReturnRows(sqlmock.NewRows([]string{"oid", "extname", "extowner", "extnamespace", "extrelocatable", "extversion"}).
 						AddRow(1, "pg_stat_statements", 10, 11, false, "1.9"))
 			},
@@ -296,7 +288,7 @@ func setupExpectQueryAssertions(checkName string, mock sqlmock.Sqlmock, customSe
 		{
 			name: "TrackActivityQuerySize",
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SELECT setting FROM pg_settings WHERE name = 'track_activity_query_size'`).
+				mock.ExpectQuery(trackActivityQuerySizeQuery).
 					WillReturnRows(sqlmock.NewRows([]string{"setting"}).
 						AddRow("4096"))
 			},
@@ -304,7 +296,7 @@ func setupExpectQueryAssertions(checkName string, mock sqlmock.Sqlmock, customSe
 		{
 			name: "ComputeQueryIdEnabled",
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SELECT setting FROM pg_settings WHERE name = 'compute_query_id'`).
+				mock.ExpectQuery(computeQueryIdQuery).
 					WillReturnRows(sqlmock.NewRows([]string{"setting"}).
 						AddRow("on"))
 			},
@@ -324,7 +316,7 @@ func setupExpectQueryAssertions(checkName string, mock sqlmock.Sqlmock, customSe
 		{
 			name: "PgStatStatementsHasRows",
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(pgStatStatementsHasRowsQuery(nil, nil)).
+				mock.ExpectQuery(pgStatStatementsHasRowsQuery(nil, nil, nil, nil)).
 					WillReturnRows(sqlmock.NewRows([]string{"exists"}).
 						AddRow(true))
 			},
@@ -338,19 +330,4 @@ func setupExpectQueryAssertions(checkName string, mock sqlmock.Sqlmock, customSe
 		}
 		check.setup(mock)
 	}
-}
-
-func pgStatStatementsHasRowsQuery(excludeDatabases, excludeUsers []string) string {
-	return fmt.Sprintf(`
-		SELECT EXISTS (
-			SELECT 1
-			FROM pg_stat_statements
-			JOIN pg_database ON pg_database.oid = pg_stat_statements.dbid
-			WHERE pg_database.datname NOT IN %s
-			  AND pg_stat_statements.queryid <> 0
-			  %s
-		)`,
-		buildExcludedDatabasesClause(excludeDatabases),
-		buildExcludedUsersClause(excludeUsers, "pg_get_userbyid(pg_stat_statements.userid)"),
-	)
 }

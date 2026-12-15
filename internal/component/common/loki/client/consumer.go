@@ -1,11 +1,34 @@
 package client
 
-import "github.com/grafana/alloy/internal/component/common/loki"
+import (
+	"context"
+	"errors"
 
-// Consumer is an interface for consuming Loki log entries. It provides a channel
-// to send entries to and a method to stop the consumer.
+	"github.com/grafana/alloy/internal/component/common/loki"
+)
+
+// ErrWALWrite is returned by WALConsumer when an entry could not be written to the WAL.
+var ErrWALWrite = errors.New("wal write failed")
+
+// IsRetryableErr reports whether a failed ConsumeV1 or ConsumeV2 is worth retrying.
+func IsRetryableErr(err error) bool {
+	return errors.Is(err, loki.ErrConsumerStopped) || errors.Is(err, ErrWALWrite)
+}
+
+// Consumer is an interface for consuming Loki log entries.
 type Consumer interface {
-	Chan() chan<- loki.Entry
+	// Start prepares the consumer to accept entries. It must be called once before
+	// the first ConsumeV1 or ConsumeV2.
+	Start()
+
+	// ConsumeV1 hands an entry to the consumer on the V1 pipeline. It returns
+	// loki.ErrConsumerStopped once Stop has been called.
+	ConsumeV1(ctx context.Context, entry loki.Entry) error
+
+	// ConsumeV2 hands a batch to the consumer on the V2 pipeline. It returns
+	// loki.ErrConsumerStopped once Stop has been called.
+	ConsumeV2(ctx context.Context, batch loki.Batch) error
+
 	Stop()
 }
 

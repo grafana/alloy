@@ -1,7 +1,9 @@
 package stages
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -10,17 +12,13 @@ import (
 	"github.com/grafana/alloy/internal/util"
 )
 
-var (
-	// Debug is used to wrap debug log statements, the go-kit logger won't let us introspect the current log level
-	// so this global is used for that purpose. This allows us to skip allocations of log messages at the
-	// debug level when debug level logging is not enabled. Log level allocations can become very expensive
-	// as we log numerous log entries per log line at debug level.
-	Debug = false
-)
-
 const (
 	ErrTimestampContainsYear = "timestamp '%s' is expected to not contain the year date component"
 )
+
+func debugEnabled(logger *slog.Logger) bool {
+	return logger.Enabled(context.Background(), slog.LevelDebug)
+}
 
 // convertDateLayout converts pre-defined date format layout into date format
 func convertDateLayout(predef string, location *time.Location) parser {
@@ -183,4 +181,20 @@ func getString(unk any) (string, error) {
 	default:
 		return "", fmt.Errorf("can't convert %v to string", unk)
 	}
+}
+
+// resolveLabelSources converts a stage's label config into a map of label name
+// to extracted data key. A nil or empty source means the extracted data key
+// has the same name as the label.
+func resolveLabelSources(m map[string]*string) map[string]string {
+	ret := make(map[string]string, len(m))
+	for labelName, labelSrc := range m {
+		// If no label source was specified, use the key name
+		if labelSrc == nil || *labelSrc == "" {
+			ret[labelName] = labelName
+		} else {
+			ret[labelName] = *labelSrc
+		}
+	}
+	return ret
 }

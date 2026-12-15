@@ -7,19 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/golang/snappy"
 	"github.com/grafana/dskit/backoff"
 	"github.com/prometheus/common/config"
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 	"github.com/grafana/alloy/internal/useragent"
 )
 
@@ -35,7 +34,7 @@ type queuedBatch struct {
 	Batch    *batch
 }
 
-func newQueue(metrics *metrics, logger log.Logger, cfg Config) *queue {
+func newQueue(metrics *metrics, logger *slog.Logger, cfg Config) *queue {
 	// Capacity is the worst case size in bytes desired for the send queue. This value is used to calculate the size of
 	// the buffered channel. The worst case scenario assumed is that every batch buffered in full, hence
 	// the channel capacity would be calculated as: bufferChannelSize = Capacity / BatchSize.
@@ -59,7 +58,7 @@ func newQueue(metrics *metrics, logger log.Logger, cfg Config) *queue {
 type queue struct {
 	cfg     Config
 	metrics *metrics
-	logger  log.Logger
+	logger  *slog.Logger
 	c       chan queuedBatch
 
 	mu sync.Mutex
@@ -106,13 +105,13 @@ func (q *queue) append(tenantID string, entry loki.Entry, segmentNum int) bool {
 
 		// If we could not add entry to batch that means that the configured maxStreams was reached and
 		// we should drop the entry.
-		level.Error(q.logger).Log("msg", "batch add err", "tenant", tenantID, "error", err)
+		q.logger.Error("batch add err", "tenant", tenantID, "error", err)
 		reason := reasonGeneric
 		if errors.Is(err, errMaxStreamsLimitExceeded) {
 			reason = reasonStreamLimited
 		}
-		q.metrics.droppedBytes.WithLabelValues(q.cfg.URL.Host, tenantID, reason).Add(float64(entry.Size()))
-		q.metrics.droppedEntries.WithLabelValues(q.cfg.URL.Host, tenantID, reason).Inc()
+		q.metrics.droppedBytes.WithLabelValues(q.cfg.URL.Host, reason).Add(float64(entry.Size()))
+		q.metrics.droppedEntries.WithLabelValues(q.cfg.URL.Host, reason).Inc()
 	}
 
 	return true
@@ -206,7 +205,7 @@ func (q *queue) tryEnqueueingBatch(done <-chan struct{}) bool {
 
 // newShards creates a new shards instance for parallel processing of log entries.
 // It validates the configuration and creates an HTTP client for sending batches to Loki.
-func newShards(metrics *metrics, logger log.Logger, tracker sentDataTracker, cfg Config) (*shards, error) {
+func newShards(metrics *metrics, logger *slog.Logger, tracker sentDataTracker, cfg Config) (*shards, error) {
 	if cfg.URL.URL == nil {
 		return nil, errors.New("endpoint needs target URL")
 	}
@@ -229,9 +228,17 @@ func newShards(metrics *metrics, logger log.Logger, tracker sentDataTracker, cfg
 		metrics: metrics,
 		client:  client,
 		tracker: tracker,
-		tenants: make(map[string]struct{}),
 	}, nil
 }
+
+var (
+	// errHardShutdown is used as a signal so that we don't mark data as sent
+	// when we force stop all requests during shutdown.
+	errHardShutdown = errors.New("shutdown")
+	// errQueueIsFull signals that the entry was not accepted, leaving it to the
+	// caller to retry it or drop it.
+	errQueueIsFull = errors.New("queue is full")
+)
 
 // shards manages multiple parallel queues for processing and sending log entries to Loki.
 // It uses sharding to distribute entries across multiple worker goroutines based on label fingerprints,
@@ -239,14 +246,13 @@ func newShards(metrics *metrics, logger log.Logger, tracker sentDataTracker, cfg
 // Entries are routed to shards using a hash of their label fingerprint.
 type shards struct {
 	cfg     Config
-	logger  log.Logger
+	logger  *slog.Logger
 	metrics *metrics
 	client  *http.Client
 	tracker sentDataTracker
 
-	mut     sync.Mutex
-	tenants map[string]struct{}
-	queues  []*queue
+	mut    sync.Mutex
+	queues []*queue
 
 	// running is used to track the number of running shards.
 	running  atomic.Int32
@@ -258,7 +264,7 @@ type shards struct {
 	softShutdown chan struct{}
 	ctx          context.Context
 	// cancel is used to cancel the context when a hard shutdown is initiated.
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 }
 
 // start initializes n shards and starts worker goroutines for each one.
@@ -277,14 +283,29 @@ func (s *shards) start(n int) {
 	}
 
 	s.queues = queues
-	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.ctx, s.cancel = context.WithCancelCause(context.Background())
 	s.running.Store(int32(n))
 	s.onceDone = sync.Once{}
 	s.done = make(chan struct{})
 	s.softShutdown = make(chan struct{})
+	s.initMetrics()
 
 	for i := range n {
 		go s.runShard(s.queues[i])
+	}
+}
+
+func (s *shards) initMetrics() {
+	// Initialize counters to 0 so the metrics are exported before the first
+	// occurrence of incrementing to avoid missing metrics.
+	for _, counter := range s.metrics.countersWithHostReason {
+		for _, reason := range reasons {
+			counter.WithLabelValues(s.cfg.URL.Host, reason).Add(0)
+		}
+	}
+
+	for _, counter := range s.metrics.countersWithHost {
+		counter.WithLabelValues(s.cfg.URL.Host).Add(0)
 	}
 }
 
@@ -309,10 +330,10 @@ func (s *shards) stop() {
 	case <-time.After(s.cfg.QueueConfig.DrainTimeout):
 	}
 
-	level.Warn(s.logger).Log("msg", "failed to flush all queues during shutdown")
+	s.logger.Warn("failed to flush all queues during shutdown")
 
 	// Perform hard shutdown
-	s.cancel()
+	s.cancel(errHardShutdown)
 	<-s.done
 }
 
@@ -363,46 +384,42 @@ func (s *shards) runShard(q *queue) {
 }
 
 // enqueue routes a log entry to the appropriate shard based on its label fingerprint.
-// Returns false if we could not enqueue the entry, either because the shard is shutting down or the queue is full.
-// It is up to the caller to retry or drop the entry.
-func (s *shards) enqueue(tenantID string, entry loki.Entry, segmentNum int) bool {
+// Returns loki.ErrConsumerStopped if the shard is shutting down, in which case retrying will never
+// succeed, and errQueueIsFull if the queue is full, which the caller may retry or drop the entry.
+func (s *shards) enqueue(tenantID string, entry loki.Entry, segmentNum int) error {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 
-	if _, ok := s.tenants[tenantID]; !ok {
-		s.tenants[tenantID] = struct{}{}
-		s.initBatchMetrics(tenantID)
+	select {
+	case <-s.softShutdown:
+		return loki.ErrConsumerStopped
+	default:
 	}
 
 	fingerprint := entry.Labels.FastFingerprint()
 	shard := uint64(fingerprint) % uint64(len(s.queues))
 
-	select {
-	case <-s.softShutdown:
-		return false
-	default:
-		return s.queues[shard].append(tenantID, entry, segmentNum)
+	if !s.queues[shard].append(tenantID, entry, segmentNum) {
+		return errQueueIsFull
 	}
-}
-
-func (s *shards) initBatchMetrics(tenantID string) {
-	// Initialize counters to 0 so the metrics are exported before the first
-	// occurrence of incrementing to avoid missing metrics.
-	for _, counter := range s.metrics.countersWithHostTenantReason {
-		for _, reason := range reasons {
-			counter.WithLabelValues(s.cfg.URL.Host, tenantID, reason).Add(0)
-		}
-	}
-
-	for _, counter := range s.metrics.countersWithHostTenant {
-		counter.WithLabelValues(s.cfg.URL.Host, tenantID).Add(0)
-	}
+	return nil
 }
 
 // sendBatch encodes a batch and sends it to Loki with retry logic.
 func (s *shards) sendBatch(tenantID string, batch *batch, protoBuf, snappyBuf *[]byte) {
-	obs := s.metrics.entryLatency.WithLabelValues(s.cfg.URL.Host, tenantID)
-	defer batch.reportAsSentData(s.tracker, obs)
+	var shutdown bool
+	defer func() {
+		// If request was canceled due to shutdown we don't want to report data as sent.
+		if !shutdown {
+			batch.reportAsSentData(
+				s.tracker,
+				s.metrics.entryLatency.WithLabelValues(s.cfg.URL.Host),
+			)
+		}
+	}()
+
+	// batch.size is the uncompressed size of all stream labels and entries.
+	s.metrics.batchSize.WithLabelValues(s.cfg.URL.Host).Observe(float64(batch.size))
 
 	r, entriesCount := batch.request()
 
@@ -415,12 +432,19 @@ func (s *shards) sendBatch(tenantID string, batch *batch, protoBuf, snappyBuf *[
 
 	buf, err := encode(r, size, *protoBuf, *snappyBuf)
 	if err != nil {
-		level.Error(s.logger).Log("msg", "error encoding batch", "error", err)
+		s.logger.Error("error encoding batch", "error", err)
+		s.metrics.droppedBytes.WithLabelValues(s.cfg.URL.Host, reasonEncodingFailed).Add(float64(batch.entriesSize))
+		s.metrics.droppedEntries.WithLabelValues(s.cfg.URL.Host, reasonEncodingFailed).Add(float64(entriesCount))
 		return
 	}
 
 	bufBytes := float64(len(buf))
-	s.metrics.requestSize.WithLabelValues(s.cfg.URL.Host, tenantID).Observe(bufBytes)
+	s.metrics.requestSize.WithLabelValues(s.cfg.URL.Host).Observe(bufBytes)
+
+	// entriesBytes is the uncompressed size of all entries in the batch. It is
+	// different from bufBytes which is the compressed size of the encoded
+	// protobuf request.
+	entriesBytes := float64(batch.entriesSize)
 
 	backoff := backoff.New(s.ctx, s.cfg.BackoffConfig)
 	var status int
@@ -429,19 +453,19 @@ func (s *shards) sendBatch(tenantID string, batch *batch, protoBuf, snappyBuf *[
 		// We pass s.ctx so that all inflight requests are canceled when we are doing a hard shutdown.
 		status, err = s.send(s.ctx, tenantID, buf)
 
-		s.metrics.requestDuration.WithLabelValues(strconv.Itoa(status), s.cfg.URL.Host, tenantID).Observe(time.Since(start).Seconds())
+		s.metrics.requestDuration.WithLabelValues(strconv.Itoa(status), s.cfg.URL.Host).Observe(time.Since(start).Seconds())
 
 		// Immediately drop rate limited batches to avoid HOL blocking for other tenants not experiencing throttling
 		if s.cfg.DropRateLimitedBatches && batchIsRateLimited(status) {
-			level.Warn(s.logger).Log("msg", "dropping batch due to rate limiting applied at ingester")
-			s.metrics.droppedBytes.WithLabelValues(s.cfg.URL.Host, tenantID, reasonRateLimited).Add(bufBytes)
-			s.metrics.droppedEntries.WithLabelValues(s.cfg.URL.Host, tenantID, reasonRateLimited).Add(float64(entriesCount))
+			s.logger.Warn("dropping batch due to rate limiting applied at ingester")
+			s.metrics.droppedBytes.WithLabelValues(s.cfg.URL.Host, reasonRateLimited).Add(entriesBytes)
+			s.metrics.droppedEntries.WithLabelValues(s.cfg.URL.Host, reasonRateLimited).Add(float64(entriesCount))
 			return
 		}
 
 		if err == nil {
-			s.metrics.sentBytes.WithLabelValues(s.cfg.URL.Host, tenantID).Add(bufBytes)
-			s.metrics.sentEntries.WithLabelValues(s.cfg.URL.Host, tenantID).Add(float64(entriesCount))
+			s.metrics.sentBytes.WithLabelValues(s.cfg.URL.Host).Add(entriesBytes)
+			s.metrics.sentEntries.WithLabelValues(s.cfg.URL.Host).Add(float64(entriesCount))
 			return
 		}
 
@@ -450,25 +474,28 @@ func (s *shards) sendBatch(tenantID string, batch *batch, protoBuf, snappyBuf *[
 			break
 		}
 
-		level.Debug(s.logger).Log("msg", "error sending batch, will retry", "status", status, "tenant", tenantID, "error", err)
-		s.metrics.batchRetries.WithLabelValues(s.cfg.URL.Host, tenantID).Inc()
+		s.logger.Debug("error sending batch, will retry", "status", status, "tenant", tenantID, "error", err)
+		s.metrics.batchRetries.WithLabelValues(s.cfg.URL.Host).Inc()
 		backoff.Wait()
 
 		// Make sure it sends at least once before checking for retry.
 		if !backoff.Ongoing() {
+			shutdown = errors.Is(context.Cause(s.ctx), errHardShutdown)
 			break
 		}
 	}
 
-	level.Error(s.logger).Log("msg", "final error sending batch, no retries left, dropping data", "status", status, "tenant", tenantID, "error", err)
+	s.logger.Error("final error sending batch, no retries left, dropping data", "status", status, "tenant", tenantID, "error", err)
 	// If the reason for the last retry error was rate limiting, count the drops as such, even if the previous errors
 	// were for a different reason
 	dropReason := reasonGeneric
 	if batchIsRateLimited(status) {
 		dropReason = reasonRateLimited
+	} else if batchIsTooLarge(status) {
+		dropReason = reasonBatchTooLarge
 	}
-	s.metrics.droppedBytes.WithLabelValues(s.cfg.URL.Host, tenantID, dropReason).Add(bufBytes)
-	s.metrics.droppedEntries.WithLabelValues(s.cfg.URL.Host, tenantID, dropReason).Add(float64(entriesCount))
+	s.metrics.droppedBytes.WithLabelValues(s.cfg.URL.Host, dropReason).Add(entriesBytes)
+	s.metrics.droppedEntries.WithLabelValues(s.cfg.URL.Host, dropReason).Add(float64(entriesCount))
 }
 
 var userAgent = useragent.Get()
@@ -503,7 +530,7 @@ func (s *shards) send(ctx context.Context, tenantID string, buf []byte) (int, er
 			if req.Header.Get(k) == "" {
 				req.Header.Add(k, v)
 			} else {
-				level.Warn(s.logger).Log("msg", "custom header key already exists, skipping", "key", k)
+				s.logger.Warn("custom header key already exists, skipping", "key", k)
 			}
 		}
 	}
@@ -539,4 +566,8 @@ func (s *shards) send(ctx context.Context, tenantID string, buf []byte) (int, er
 
 func batchIsRateLimited(status int) bool {
 	return status == 429
+}
+
+func batchIsTooLarge(status int) bool {
+	return status == 413
 }

@@ -5,15 +5,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grafana/dskit/backoff"
+	tsp "github.com/open-telemetry/opentelemetry-collector-contrib/processor/tailsamplingprocessor"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/ptrace"
+
 	"github.com/grafana/alloy/internal/component/otelcol"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/fakeconsumer"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
-	"github.com/grafana/dskit/backoff"
-	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/collector/pdata/ptrace"
 )
 
 func TestBadAlloyConfig(t *testing.T) {
@@ -61,6 +62,26 @@ func TestBadAlloyConfigErrorMode(t *testing.T) {
 
 	var args Arguments
 	require.ErrorContains(t, syntax.Unmarshal([]byte(exampleBadAlloyConfig), &args), "\"\" unknown error mode")
+}
+
+func TestBooleanAttributeInvertMatch(t *testing.T) {
+	cfg := `
+    policy {
+      name = "bool"
+      type = "boolean_attribute"
+      boolean_attribute {
+        key          = "k"
+        value        = true
+        invert_match = true
+      }
+    }
+    output {}
+`
+	var args Arguments
+	require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+	got, err := args.Convert()
+	require.NoError(t, err)
+	require.True(t, got.(*tsp.Config).PolicyCfgs[0].BooleanAttributeCfg.InvertMatch)
 }
 
 func TestBadOtelConfig(t *testing.T) {
@@ -114,6 +135,7 @@ func TestBigConfig(t *testing.T) {
     sample_on_first_match = true
     drop_pending_traces_on_shutdown = true
     maximum_trace_size_bytes = 4096
+    num_shards = 4
     policy {
       name = "test-policy-1"
       type = "always_sample"
@@ -171,6 +193,7 @@ func TestBigConfig(t *testing.T) {
       type = "rate_limiting"
       rate_limiting {
         spans_per_second = 35
+        burst_capacity = 70
       }
     }
     policy {
@@ -481,7 +504,7 @@ func TestTraceProcessing(t *testing.T) {
 		for bo.Ongoing() {
 			err := exports.Input.ConsumeTraces(ctx, createTestTraces())
 			if err != nil {
-				level.Error(l).Log("msg", "failed to send traces", "err", err)
+				l.Error("failed to send traces", "err", err)
 				bo.Wait()
 				continue
 			}

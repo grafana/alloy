@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/confighttp"
 	"go.opentelemetry.io/collector/config/confignet"
+	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 
@@ -197,7 +198,9 @@ func TestUnmarshalDefault(t *testing.T) {
 				Transport: confignet.TransportTypeTCP,
 			},
 			CompressionAlgorithms: slices.Clone(otelcol.DefaultCompressionAlgorithms),
-			KeepAlivesEnabled:     true,
+			Keepalive:             configoptional.Some(confighttp.KeepaliveServerConfig{IdleTimeout: 1 * time.Minute}),
+			ReadHeaderTimeout:     1 * time.Minute,
+			WriteTimeout:          30 * time.Second,
 		},
 		RawPath:    "/services/collector/raw",
 		HealthPath: "/services/collector/health",

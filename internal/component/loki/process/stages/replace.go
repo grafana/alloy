@@ -2,135 +2,125 @@ package stages
 
 import (
 	"bytes"
-	"fmt"
+	"context"
+	"log/slog"
 	"reflect"
-	"regexp"
 	"text/template"
-	"time"
 
-	"github.com/go-kit/log"
-	"github.com/prometheus/common/model"
-
-	"github.com/grafana/alloy/internal/runtime/logging/level"
+	"github.com/grafana/alloy/internal/component/common/regexp"
+	"github.com/grafana/alloy/syntax"
 )
 
-func init() {
-	for k, v := range extraFunctionMap {
-		functionMap[k] = v
-	}
-}
-
-// ReplaceConfig contains a regexStage configuration
+// ReplaceConfig contains a replaceStage configuration
 type ReplaceConfig struct {
-	Expression string `alloy:"expression,attr"`
-	Source     string `alloy:"source,attr,optional"`
-	Replace    string `alloy:"replace,attr,optional"`
+	Expression regexp.Regexp `alloy:"expression,attr"`
+	Source     string        `alloy:"source,attr,optional"`
+	Replace    Template      `alloy:"replace,attr,optional"`
 }
 
-func getExpressionRegex(c ReplaceConfig) (*regexp.Regexp, error) {
-	if c.Expression == "" {
-		return nil, ErrExpressionRequired
-	}
+var _ syntax.Validator = (*ReplaceConfig)(nil)
 
-	expr, err := regexp.Compile(c.Expression)
-	if err != nil {
-		return nil, fmt.Errorf("%v: %w", ErrCouldNotCompileRegex, err)
+func (c *ReplaceConfig) Validate() error {
+	if c.Expression.IsEmpty() {
+		return errExpressionRequired
 	}
-	return expr, nil
+	return nil
+}
+
+var _ entryProcessor = (*replaceStage)(nil)
+
+// newReplaceStage creates a replaceStage
+func newReplaceStage(config ReplaceConfig, opts stageOpts) *replaceStage {
+	// Template is validated during unmarshal.
+	templ, _ := config.Replace.parse()
+
+	return &replaceStage{
+		next:     opts.next,
+		cfg:      config,
+		template: templ,
+		logger:   opts.slogger.With("stage", "replace"),
+	}
 }
 
 // replaceStage sets extracted data using regular expressions
 type replaceStage struct {
-	cfg        ReplaceConfig
-	expression *regexp.Regexp
-	logger     log.Logger
+	next     nextFn
+	cfg      ReplaceConfig
+	logger   *slog.Logger
+	template *template.Template
 }
 
-// newReplaceStage creates a newReplaceStage
-func newReplaceStage(logger log.Logger, config ReplaceConfig) (Stage, error) {
-	expression, err := getExpressionRegex(config)
-	if err != nil {
-		return nil, err
+func (r *replaceStage) process(ctx context.Context, entries []Entry) error {
+	for i := range entries {
+		entries[i] = r.processEntry(entries[i])
 	}
-
-	return toStage(&replaceStage{
-		cfg:        config,
-		expression: expression,
-		logger:     log.With(logger, "component", "stage", "type", "replace"),
-	}), nil
+	return r.next(ctx, entries)
 }
 
-// Process implements Stage
-func (r *replaceStage) Process(labels model.LabelSet, extracted map[string]any, t *time.Time, entry *string) {
+func (r *replaceStage) processEntry(e Entry) Entry {
 	// If a source key is provided, the replace stage should process it
-	// from the extracted map, otherwise should fall back to the entry
-	input := entry
+	// from the extracted map, otherwise should fall back to the line.
+	input := e.Line
 
 	if r.cfg.Source != "" {
-		if _, ok := extracted[r.cfg.Source]; !ok {
-			level.Debug(r.logger).Log("msg", "source does not exist in the set of extracted values", "source", r.cfg.Source)
-			return
+		if _, ok := e.Extracted[r.cfg.Source]; !ok {
+			r.logger.Debug("source does not exist in the set of extracted values", "source", r.cfg.Source)
+			return e
 		}
 
-		value, err := getString(extracted[r.cfg.Source])
+		value, err := getString(e.Extracted[r.cfg.Source])
 		if err != nil {
-			level.Debug(r.logger).Log("msg", "failed to convert source value to string", "source", r.cfg.Source, "err", err, "type", reflect.TypeOf(extracted[r.cfg.Source]))
-			return
+			r.logger.Debug("failed to convert source value to string", "source", r.cfg.Source, "err", err, "type", reflect.TypeOf(e.Extracted[r.cfg.Source]))
+			return e
 		}
 
-		input = &value
+		input = value
 	}
 
-	if input == nil {
-		level.Debug(r.logger).Log("msg", "cannot parse a nil entry")
-		return
-	}
-
-	// Get string of matched captured groups. We will use this to extract all named captured groups
-	match := r.expression.FindStringSubmatch(*input)
-	matchAllIndex := r.expression.FindAllStringSubmatchIndex(*input, -1)
+	matchAllIndex := r.cfg.Expression.FindAllStringSubmatchIndex(input, -1)
 
 	if matchAllIndex == nil {
-		level.Debug(r.logger).Log("msg", "regex did not match", "input", *input, "regex", r.expression)
-		return
+		r.logger.Debug("regex did not match", "input", input, "regex", r.cfg.Expression)
+		return e
 	}
 
 	// All extracted values will be available for templating
-	td := r.getTemplateData(extracted)
+	td := r.getTemplateData(e.Extracted)
 
-	// Initialize the template with the "replace" string defined by user
-	templ, err := template.New("pipeline_template").Funcs(functionMap).Parse(r.cfg.Replace)
+	result, capturedMap, err := r.getReplacedEntry(matchAllIndex, input, td)
 	if err != nil {
-		level.Debug(r.logger).Log("msg", "template initialization error", "err", err)
-		return
-	}
-
-	result, capturedMap, err := r.getReplacedEntry(matchAllIndex, *input, td, templ)
-	if err != nil {
-		level.Debug(r.logger).Log("msg", "failed to execute template on extracted value", "err", err)
-		return
+		r.logger.Debug("failed to execute template on extracted value", "err", err)
+		return e
 	}
 
 	if r.cfg.Source != "" {
-		extracted[r.cfg.Source] = result
+		e.Extracted[r.cfg.Source] = result
 	} else {
-		*entry = result
+		e.Line = result
 	}
 
-	// All the named captured group will be extracted
-	for i, name := range r.expression.SubexpNames() {
-		if i != 0 && name != "" {
-			if v, ok := capturedMap[match[i]]; ok {
-				extracted[name] = v
-			}
+	// All the named captured groups of the first match will be extracted.
+	firstMatch := matchAllIndex[0]
+	for i, name := range r.cfg.Expression.SubexpNames() {
+		if i == 0 || name == "" {
+			continue
+		}
+		var captured string
+		if firstMatch[2*i] >= 0 {
+			captured = input[firstMatch[2*i]:firstMatch[2*i+1]]
+		}
+		if v, ok := capturedMap[captured]; ok {
+			e.Extracted[name] = v
 		}
 	}
-	if Debug {
-		level.Debug(r.logger).Log("msg", "extracted data debug in replace stage", "extracted_data", extracted)
+	if debugEnabled(r.logger) {
+		r.logger.Debug("extracted data debug in replace stage", "extracted_data", e.Extracted)
 	}
+
+	return e
 }
 
-func (r *replaceStage) getReplacedEntry(matchAllIndex [][]int, input string, td map[string]string, templ *template.Template) (string, map[string]string, error) {
+func (r *replaceStage) getReplacedEntry(matchAllIndex [][]int, input string, td map[string]string) (string, map[string]string, error) {
 	var result string
 	previousInputEndIndex := 0
 	capturedMap := make(map[string]string)
@@ -149,7 +139,7 @@ func (r *replaceStage) getReplacedEntry(matchAllIndex [][]int, input string, td 
 			capturedString := input[matchIndex[i]:matchIndex[i+1]]
 			buf := &bytes.Buffer{}
 			td["Value"] = capturedString
-			err := templ.Execute(buf, td)
+			err := r.template.Execute(buf, td)
 			if err != nil {
 				return "", nil, err
 			}
@@ -169,7 +159,7 @@ func (r *replaceStage) getTemplateData(extracted map[string]any) map[string]stri
 	for k, v := range extracted {
 		s, err := getString(v)
 		if err != nil {
-			level.Debug(r.logger).Log("msg", "extracted template could not be converted to a string", "err", err, "type", reflect.TypeOf(v))
+			r.logger.Debug("extracted template could not be converted to a string", "err", err, "type", reflect.TypeOf(v))
 			continue
 		}
 		td[k] = s

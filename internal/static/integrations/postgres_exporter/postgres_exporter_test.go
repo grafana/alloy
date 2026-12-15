@@ -1,36 +1,126 @@
 package postgres_exporter
 
 import (
+	"log/slog"
 	"testing"
 
+	config_util "github.com/prometheus/common/config"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v2"
+
+	"github.com/grafana/alloy/internal/util/postgresdsn"
 )
 
-func Test_ParsePostgresURL(t *testing.T) {
-	t.Run("with valid url", func(t *testing.T) {
-		dsn := "postgresql://linus:42secret@localhost:5432/postgres?sslmode=disable"
-		expected := map[string]string{
-			"dbname":   "postgres",
-			"host":     "localhost",
-			"password": "42secret",
-			"port":     "5432",
-			"sslmode":  "disable",
-			"user":     "linus",
-		}
+func Test_InstanceKey_Errors(t *testing.T) {
+	tests := []struct {
+		name string
+		dsn  string
+		err  error
+		// secrets are the password and the fragments of it that the URL
+		// parser or lib/pq would quote in their own errors.
+		secrets []string
+	}{
+		{
+			name:    "unsupported scheme",
+			dsn:     "mysql://app:s3cret@db.example.com/orders",
+			err:     postgresdsn.ErrInvalidScheme,
+			secrets: []string{"s3cret"},
+		},
+		{
+			name:    "invalid percent-escape in the password",
+			dsn:     "postgres://app:s3cr%t@db.example.com:5432/orders",
+			err:     postgresdsn.ErrInvalidURL,
+			secrets: []string{"s3cr%t", "%t"},
+		},
+		{
+			name:    "encoded space in the password",
+			dsn:     "postgres://app:s3%20cr3t@db.example.com/orders",
+			err:     postgresdsn.ErrSpaceInValue,
+			secrets: []string{"s3 cr3t", "s3%20cr3t", "cr3t"},
+		},
+	}
 
-		actual, err := parsePostgresURL(dsn)
-		require.NoError(t, err)
-		require.Equal(t, actual, expected)
-	})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{DataSourceNames: []config_util.Secret{config_util.Secret(tc.dsn)}}
 
-	t.Run("with minimal url", func(t *testing.T) {
-		minimal := "postgres://"
-		expected := map[string]string{}
-		actual, err := parsePostgresURL(minimal)
-		require.NoError(t, err)
-		require.Equal(t, actual, expected)
-	})
+			_, err := cfg.InstanceKey("")
+			require.ErrorIs(t, err, tc.err)
+			require.ErrorContains(t, err, "cannot parse DSN")
+			require.NotContains(t, err.Error(), tc.dsn)
+			for _, secret := range tc.secrets {
+				require.NotContains(t, err.Error(), secret)
+			}
+		})
+	}
+}
+
+func Test_New_ChecksEveryDataSourceName(t *testing.T) {
+	const validDSN = "postgres://app:s3cret@db.example.com/orders"
+
+	tests := []struct {
+		name string
+		dsns []string
+		// err is nil when the integration is expected to be created.
+		err     error
+		secrets []string
+	}{
+		{
+			name: "URL and key-value connection strings",
+			dsns: []string{validDSN, "host=replica.example.com password=s3cret"},
+		},
+		{
+			name:    "invalid percent-escape in the second DSN",
+			dsns:    []string{validDSN, "postgres://app:s3cr%t@replica.example.com/orders"},
+			err:     postgresdsn.ErrInvalidURL,
+			secrets: []string{"s3cr%t", "%t"},
+		},
+		{
+			name:    "encoded space in the second DSN",
+			dsns:    []string{validDSN, "postgres://app:s3%20cr3t@replica.example.com/orders"},
+			err:     postgresdsn.ErrSpaceInValue,
+			secrets: []string{"s3 cr3t", "s3%20cr3t", "cr3t"},
+		},
+		{
+			name:    "leading space before the second DSN",
+			dsns:    []string{validDSN, " postgres://app:s3cret@replica.example.com/orders"},
+			err:     errInvalidDSN,
+			secrets: []string{"s3cret"},
+		},
+		{
+			name:    "missing scheme in the second DSN",
+			dsns:    []string{validDSN, "app:s3cret@replica.example.com/orders"},
+			err:     errInvalidDSN,
+			secrets: []string{"s3cret"},
+		},
+		{
+			name:    "space in a key-value password in the second DSN",
+			dsns:    []string{validDSN, "host=replica.example.com password='s3 cr3t'"},
+			err:     errInvalidDSN,
+			secrets: []string{"s3 cr3t", "cr3t"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{DisableDefaultMetrics: true}
+			for _, dsn := range tc.dsns {
+				cfg.DataSourceNames = append(cfg.DataSourceNames, config_util.Secret(dsn))
+			}
+
+			integration, err := New(slog.New(slog.DiscardHandler), cfg)
+			if tc.err == nil {
+				require.NoError(t, err)
+				require.NotNil(t, integration)
+				return
+			}
+			require.ErrorIs(t, err, tc.err)
+			require.ErrorContains(t, err, "cannot parse DSN 2")
+			for _, secret := range append(tc.secrets, tc.dsns[1]) {
+				require.NotContains(t, err.Error(), secret)
+			}
+		})
+	}
 }
 
 func Test_getDataSourceNames(t *testing.T) {

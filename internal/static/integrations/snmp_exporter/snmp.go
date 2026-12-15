@@ -2,17 +2,15 @@ package snmp_exporter
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
-	"log/slog"
-
-	"github.com/go-kit/log"
-	"github.com/go-kit/log/level"
-	"github.com/grafana/alloy/internal/runtime/logging"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/grafana/alloy/internal/util"
 	"github.com/prometheus/snmp_exporter/collector"
 	snmp_config "github.com/prometheus/snmp_exporter/config"
 )
@@ -24,10 +22,10 @@ const (
 type snmpHandler struct {
 	cfg     *Config
 	snmpCfg *snmp_config.Config
-	log     log.Logger
+	log     *slog.Logger
 }
 
-func Handler(w http.ResponseWriter, r *http.Request, logger log.Logger, snmpCfg *snmp_config.Config,
+func Handler(w http.ResponseWriter, r *http.Request, logger *slog.Logger, snmpCfg *snmp_config.Config,
 	targets []SNMPTarget, wParams map[string]snmp_config.WalkParams, concurrency int) {
 
 	query := r.URL.Query()
@@ -83,36 +81,29 @@ func Handler(w http.ResponseWriter, r *http.Request, logger log.Logger, snmpCfg 
 
 	var nmodules []*collector.NamedModule
 	for _, moduleName := range strings.Split(moduleParam, ",") {
-		module, ok := (*snmpCfg).Modules[moduleName]
+		sharedModule, ok := (*snmpCfg).Modules[moduleName]
 		if !ok {
 			http.Error(w, fmt.Sprintf("Unknown module '%s'", moduleName), http.StatusBadRequest)
 			return
 		}
+		// Copy so walk params only apply to this scrape, not every later scrape of the module.
+		module := *sharedModule
 
 		// override module connection details with custom walk params if provided
 		if walkParams != "" {
-			zeroRetries := 0
 			if wp, ok := wParams[walkParams]; ok {
-				if wp.MaxRepetitions != 0 {
-					module.WalkParams.MaxRepetitions = wp.MaxRepetitions
-				}
-				if wp.Retries != nil && wp.Retries != &zeroRetries {
-					module.WalkParams.Retries = wp.Retries
-				}
-				if wp.Timeout != 0 {
-					module.WalkParams.Timeout = wp.Timeout
-				}
+				module.WalkParams = overrideWalkParams(module.WalkParams, wp)
 			} else {
 				http.Error(w, fmt.Sprintf("Unknown walk_params '%s'", walkParams), http.StatusBadRequest)
 				return
 			}
 		}
-		nmodules = append(nmodules, collector.NewNamedModule(moduleName, module))
+		nmodules = append(nmodules, collector.NewNamedModule(moduleName, &module))
 	}
 	if walkParams != "" {
-		logger = log.With(logger, "module_param", moduleParam, "target", target, "walk_params", walkParams)
+		logger = logger.With("module_param", moduleParam, "target", target, "walk_params", walkParams)
 	} else {
-		logger = log.With(logger, "module_param", moduleParam, "target", target)
+		logger = logger.With("module_param", moduleParam, "target", target)
 	}
 
 	auth, ok := (*snmpCfg).Auths[authName]
@@ -121,17 +112,34 @@ func Handler(w http.ResponseWriter, r *http.Request, logger log.Logger, snmpCfg 
 		return
 	}
 
-	level.Debug(logger).Log("msg", "Starting scrape")
+	logger.Debug("Starting scrape")
 
 	start := time.Now()
 	registry := prometheus.NewRegistry()
-	c := collector.New(r.Context(), target, authName, snmpContext, auth, nmodules, slog.New(logging.NewSlogGoKitHandler(logger)), NewSNMPMetrics(registry), concurrency, false)
+	c := collector.New(r.Context(), target, authName, snmpContext, auth, nmodules, logger, NewSNMPMetrics(registry), concurrency, false)
 	registry.MustRegister(c)
 	// Delegate http serving to Prometheus client library, which will call collector.Collect.
-	h := promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
+	h := util.PromHTTPHandlerFor(registry, logger, promhttp.HandlerOpts{})
 	h.ServeHTTP(w, r)
 	duration := time.Since(start).Seconds()
-	level.Debug(logger).Log("msg", "Finished scrape", "duration_seconds", duration)
+	logger.Debug("Finished scrape", "duration_seconds", duration)
+}
+
+// overrideWalkParams applies the settings a walk_param profile sets. Unset settings keep the module's value.
+func overrideWalkParams(module, wp snmp_config.WalkParams) snmp_config.WalkParams {
+	if wp.MaxRepetitions != 0 {
+		module.MaxRepetitions = wp.MaxRepetitions
+	}
+	if wp.Retries != nil {
+		module.Retries = wp.Retries
+	}
+	if wp.Timeout != 0 {
+		module.Timeout = wp.Timeout
+	}
+	if wp.UseUnconnectedUDPSocket {
+		module.UseUnconnectedUDPSocket = true
+	}
+	return module
 }
 
 func (sh snmpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

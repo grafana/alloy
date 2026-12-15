@@ -4,15 +4,17 @@ package process_exporter
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 
-	"github.com/go-kit/log"
-	"github.com/grafana/alloy/internal/build"
-	"github.com/grafana/alloy/internal/static/integrations/config"
+	"github.com/ncabatoff/process-exporter/collector"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/ncabatoff/process-exporter/collector"
+	"github.com/grafana/alloy/internal/util"
+
+	"github.com/grafana/alloy/internal/build"
+	"github.com/grafana/alloy/internal/static/integrations/config"
 )
 
 // Integration is the process_exporter integration. The integration scrapes
@@ -21,10 +23,11 @@ import (
 type Integration struct {
 	c         *Config
 	collector *collector.NamedProcessCollector
+	log       *slog.Logger
 }
 
 // New creates a new instance of the process_exporter integration.
-func New(logger log.Logger, c *Config) (*Integration, error) {
+func New(log *slog.Logger, c *Config) (*Integration, error) {
 	cfg, err := c.ProcessExporter.ToConfig()
 	if err != nil {
 		return nil, fmt.Errorf("process_names is invalid: %w", err)
@@ -44,7 +47,7 @@ func New(logger log.Logger, c *Config) (*Integration, error) {
 		return nil, err
 	}
 
-	return &Integration{c: c, collector: pc}, nil
+	return &Integration{c: c, collector: pc, log: log}, nil
 }
 
 // MetricsHandler satisfies Integration.RegisterRoutes.
@@ -60,8 +63,9 @@ func (i *Integration) MetricsHandler() (http.Handler, error) {
 		return nil, fmt.Errorf("couldn't register process_exporter: %w", err)
 	}
 
-	return promhttp.HandlerFor(
+	return util.PromHTTPHandlerFor(
 		prometheus.Gatherers{r},
+		i.log,
 		promhttp.HandlerOpts{
 			ErrorHandling:       promhttp.ContinueOnError,
 			MaxRequestsInFlight: 0,

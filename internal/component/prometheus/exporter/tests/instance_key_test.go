@@ -3,12 +3,10 @@ package exporter_test
 import (
 	"fmt"
 	"net"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -19,7 +17,6 @@ import (
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/azure"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/blackbox"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/cadvisor"
-	"github.com/grafana/alloy/internal/component/prometheus/exporter/catchpoint"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/cloudwatch"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/consul"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/databricks"
@@ -45,6 +42,7 @@ import (
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/unix"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/windows"
 	httpservice "github.com/grafana/alloy/internal/service/http"
+	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax/alloytypes"
 )
 
@@ -109,16 +107,6 @@ func TestInstanceKey(t *testing.T) {
 			},
 			temporaryHostname:     "test-agent",
 			expectedInstanceLabel: "test-agent",
-		},
-		{
-			testName:      "catchpoint",
-			componentName: "prometheus.exporter.catchpoint",
-			args: catchpoint.Arguments{
-				Port: "9090",
-			},
-			// Port is better than hostname, but not ideal. Catchpoint is a webhook called externally, so there is no
-			// clearly better option here.
-			expectedInstanceLabel: "9090",
 		},
 		{
 			testName:      "cloudwatch",
@@ -467,7 +455,7 @@ func TestInstanceKey(t *testing.T) {
 						t.Fatalf("failed to convert component.Exports to exporter.Exports")
 					}
 				},
-				Logger: log.NewLogfmtLogger(os.Stdout),
+				Logger: util.TestAlloyLogger(t).Slog(),
 			}
 			reg, ok := component.Get(tt.componentName)
 			require.True(t, ok, "expected component to exist in registry")

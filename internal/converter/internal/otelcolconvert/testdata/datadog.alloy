@@ -1,4 +1,7 @@
 otelcol.receiver.datadog "default" {
+	read_timeout                 = "0s"
+	idle_series_cleanup_interval = "0s"
+
 	output {
 		metrics = [otelcol.exporter.otlp.default.input, otelcol.exporter.datadog.default.input]
 		traces  = [otelcol.exporter.otlp.default.input, otelcol.exporter.datadog.default.input]

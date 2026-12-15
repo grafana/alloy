@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/blang/semver/v4"
-	"github.com/go-kit/log"
 	"github.com/grafana/dskit/backoff"
 	"github.com/grafana/loki/pkg/push"
 	"github.com/prometheus/common/model"
@@ -22,7 +22,6 @@ import (
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/loki/source/internal/positions"
 	"github.com/grafana/alloy/internal/runner"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 )
 
 // tailerTask is the payload used to create tailers. It implements runner.Task.
@@ -54,7 +53,7 @@ func (tt *tailerTask) Equals(other runner.Task) bool {
 // A tailer tails the logs of a Kubernetes container. It is created by a
 // [Manager].
 type tailer struct {
-	log    log.Logger
+	log    *slog.Logger
 	opts   *Options
 	target *Target
 
@@ -65,13 +64,12 @@ var _ runner.Worker = (*tailer)(nil)
 
 // newTailer returns a new Tailer which tails logs from the target specified by
 // the task.
-func newTailer(l log.Logger, task *tailerTask) *tailer {
+func newTailer(l *slog.Logger, task *tailerTask) *tailer {
 	return &tailer{
-		log:    log.WithPrefix(l, "target", task.Target.String()),
+		log:    l.With("target", task.Target.String()),
 		opts:   task.Options,
 		target: task.Target,
-
-		lset: newLabelSet(task.Target.Labels()),
+		lset:   newLabelSet(task.Target.Labels()),
 	}
 }
 
@@ -96,59 +94,52 @@ func (t *tailer) Run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	level.Info(t.log).Log("msg", "tailer running")
-	defer level.Info(t.log).Log("msg", "tailer exited")
+	t.log.Info("tailer running")
+	defer t.log.Info("tailer exited")
 
 	bo := backoff.New(ctx, retailBackoff)
 
-	handler := loki.NewEntryMutatorHandler(t.opts.Handler, func(e loki.Entry) loki.Entry {
-		// A log line got read, we can reset the backoff period now.
-		bo.Reset()
-		return e
-	})
-	defer handler.Stop()
-
 	for bo.Ongoing() {
-		err := t.tail(ctx, handler)
-		if err == nil {
-			// Check if we should stop tailing this container
-			// Fetch pod info once and use different logic for job pods vs regular pods
-			podInfo, podCheckErr := t.getPodInfo(ctx)
-			if podCheckErr != nil {
-				level.Warn(t.log).Log("msg", "could not get pod info; will retry tailing", "err", podCheckErr)
-			} else {
-				isJob := isJobPod(podInfo)
-				if isJob {
-					// For job pods, use special grace period logic to ensure all logs are captured
-					finished, err := t.shouldStopTailingJobContainer(podInfo)
-					if finished {
-						level.Info(t.log).Log("msg", "should stop tailing job container, stopping tailer")
-						return
-					} else if err != nil {
-						level.Warn(t.log).Log("msg", "could not determine if should stop tailing job container; will retry tailing", "err", err)
-					}
-				} else {
-					// For regular pods, use standard termination logic
-					terminated, err := t.shouldStopTailingContainer(podInfo)
-					if terminated {
-						level.Info(t.log).Log("msg", "container terminated, stopping tailer")
-						return
-					} else if err != nil {
-						level.Warn(t.log).Log("msg", "could not determine if container terminated; will retry tailing", "err", err)
-					}
-				}
-			}
+		start := time.Now()
+		err := t.tail(ctx)
+		// Only short-lived connections can cause a tight reconnect loop, so a
+		// connection that outlived the maximum backoff resets it.
+		if time.Since(start) >= retailBackoff.MaxBackoff {
+			bo.Reset()
+		}
+		if err != nil {
+			t.target.reportError(err)
+			t.log.Warn("tailer stopped; will retry", "err", err)
+			bo.Wait()
+			continue
 		}
 
+		stop, err := t.shouldStop(ctx)
 		if err != nil {
-			t.target.Report(time.Now().UTC(), err)
-			level.Warn(t.log).Log("msg", "tailer stopped; will retry", "err", err)
+			t.log.Warn("could not determine if tailer should stop; will retry tailing", "err", err)
+		}
+		if stop {
+			t.log.Info("container finished, stopping tailer")
+			return
 		}
 		bo.Wait()
 	}
 }
 
-func (t *tailer) tail(ctx context.Context, handler loki.EntryHandler) error {
+// shouldStop reports whether no more logs will appear for the pod.
+func (t *tailer) shouldStop(ctx context.Context) (bool, error) {
+	podInfo, err := t.getPodInfo(ctx)
+	if err != nil {
+		return false, fmt.Errorf("get pod info: %w", err)
+	}
+	// Job pods use grace period logic to ensure all logs are captured.
+	if isJobPod(podInfo) {
+		return t.shouldStopTailingJobContainer(podInfo)
+	}
+	return t.shouldStopTailingContainer(podInfo)
+}
+
+func (t *tailer) tail(ctx context.Context) error {
 	// Set a maximum lifetime of the tail to ensure that connections are
 	// reestablished. This avoids an issue where the Kubernetes API server stops
 	// responding with new logs while the connection is kept open.
@@ -165,7 +156,7 @@ func (t *tailer) tail(ctx context.Context, handler loki.EntryHandler) error {
 	var lastReadTime time.Time
 
 	if offset, err := t.opts.Positions.Get(positionsEnt.Path, positionsEnt.Labels); err != nil {
-		level.Warn(t.log).Log("msg", "failed to load last read offset", "err", err)
+		t.log.Warn("failed to load last read offset", "err", err)
 	} else if offset != 0 {
 		lastReadTime = time.UnixMicro(offset)
 	}
@@ -248,7 +239,7 @@ func (t *tailer) tail(ctx context.Context, handler loki.EntryHandler) error {
 					}
 					s := time.Since(last)
 					if s > avg*3 {
-						level.Debug(t.log).Log("msg", "have not seen a log line in 3x average time between lines, closing and re-opening tailer", "rolling_average", avg, "time_since_last", s)
+						t.log.Debug("have not seen a log line in 3x average time between lines, closing and re-opening tailer", "rolling_average", avg, "time_since_last", s)
 						return
 					}
 				}
@@ -261,16 +252,20 @@ func (t *tailer) tail(ctx context.Context, handler loki.EntryHandler) error {
 		}()
 	}
 
-	level.Info(t.log).Log("msg", "opened log stream", "start time", lastReadTime)
+	t.log.Info("opened log stream", "start time", lastReadTime)
 
-	return t.processLogStream(ctx, stream, handler, lastReadTime, positionsEnt, calc)
+	return t.processLogStream(ctx, stream, t.opts.Handler, lastReadTime, positionsEnt, calc)
 }
 
 // processLogStream reads log lines from a reader and processes them.
 // It returns when the context is done, the stream ends, or an error occurs.
-func (t *tailer) processLogStream(ctx context.Context, stream io.ReadCloser, handler loki.EntryHandler, lastReadTime time.Time, positionsEnt positions.Entry, calc *rollingAverageCalculator) error {
+func (t *tailer) processLogStream(ctx context.Context, stream io.ReadCloser, handler loki.EntryHandler, sinceTime time.Time, positionsEnt positions.Entry, calc *rollingAverageCalculator) error {
 	ch := handler.Chan()
 	reader := bufio.NewReader(stream)
+	lastReadTime := sinceTime
+	// A re-tail replays the lines at sinceTime that were already forwarded.
+	// Other lines can share that timestamp, so only skip as many as were sent.
+	replayed := t.target.entriesAt(sinceTime)
 	for {
 		line, err := reader.ReadString('\n')
 
@@ -280,13 +275,16 @@ func (t *tailer) processLogStream(ctx context.Context, stream io.ReadCloser, han
 			calc.AddTimestamp(time.Now())
 
 			entryTimestamp, entryLine := parseKubernetesLog(line)
-			// Skip only if the timestamp is strictly before lastReadTime.
-			// This allows multiple log lines with the same timestamp to be processed,
-			// which is common in Windows containers that log rapidly.
-			if entryTimestamp.Before(lastReadTime) {
+			// Skip only lines the API server re-sent from before the resume point
+			// (SinceTime has second precision). Do not compare against the previous
+			// line: stdout and stderr are stamped independently by the runtime.
+			if entryTimestamp.Before(sinceTime) {
 				continue
 			}
-			lastReadTime = entryTimestamp
+			if replayed > 0 && entryTimestamp.Equal(sinceTime) {
+				replayed--
+				continue
+			}
 
 			entry := loki.NewEntry(t.lset.Clone(), push.Entry{
 				Timestamp: entryTimestamp,
@@ -297,9 +295,14 @@ func (t *tailer) processLogStream(ctx context.Context, stream io.ReadCloser, han
 			case <-ctx.Done():
 				return nil
 			case ch <- entry:
-				// Save position after it's been sent over the channel.
-				t.opts.Positions.Put(positionsEnt.Path, positionsEnt.Labels, entryTimestamp.UnixMicro())
-				t.target.Report(entryTimestamp, nil)
+				// Save position after it's been sent over the channel. The saved
+				// position seeds sinceTime for the next tail, so it never moves
+				// backwards even when the stream is out of order.
+				if entryTimestamp.After(lastReadTime) {
+					lastReadTime = entryTimestamp
+				}
+				t.opts.Positions.Put(positionsEnt.Path, positionsEnt.Labels, lastReadTime.UnixMicro())
+				t.target.reportEntry(entryTimestamp)
 			}
 		}
 
@@ -453,7 +456,7 @@ func (t *tailer) shouldStopTailingJobContainer(podInfo *corev1.Pod) (finished bo
 		if podInfo.DeletionTimestamp != nil {
 			// Pod is being deleted - we should try to get remaining logs quickly
 			// but we know the pod won't be around much longer
-			level.Debug(t.log).Log("msg", "job pod is being deleted, will stop tailing soon", "pod", fmt.Sprintf("%s/%s", podInfo.Namespace, podInfo.Name))
+			t.log.Debug("job pod is being deleted, will stop tailing soon", "pod", fmt.Sprintf("%s/%s", podInfo.Namespace, podInfo.Name))
 			return true, nil
 		}
 
@@ -483,7 +486,7 @@ func (t *tailer) shouldStopTailingJobContainer(podInfo *corev1.Pod) (finished bo
 		// For now, we'll be conservative and continue tailing for a reasonable period
 		maxWaitTime := 60 * time.Second // Maximum time to wait for logs
 		if time.Since(terminatedAt) > maxWaitTime {
-			level.Debug(t.log).Log("msg", "job container terminated and max wait time exceeded", "pod", fmt.Sprintf("%s/%s", podInfo.Namespace, podInfo.Name), "container", containerName)
+			t.log.Debug("job container terminated and max wait time exceeded", "pod", fmt.Sprintf("%s/%s", podInfo.Namespace, podInfo.Name), "container", containerName)
 			return true, nil
 		}
 

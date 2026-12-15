@@ -75,4 +75,4 @@ prometheus.remote_write "example" {
 [export]: ../export/
 [declare]: ../declare/
 [import]: ../../../get-started/modules/#import-modules
-[custom component]: ../../../get-started/custom_components/
+[custom component]: ../../../get-started/components/custom-components/

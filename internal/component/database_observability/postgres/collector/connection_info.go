@@ -7,11 +7,17 @@ import (
 	"strings"
 
 	"github.com/grafana/alloy/internal/component/database_observability"
+	"github.com/grafana/alloy/internal/util/postgresdsn"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/atomic"
 )
 
 const ConnectionInfoName = "connection_info"
+
+// EngineName is the value the postgres component uses to identify itself
+// wherever an engine identifier is needed, e.g. the connection_info metric's
+// "engine" label and the "engine" Loki label added to every log line.
+const EngineName = "postgres"
 
 var engineVersionRegex = regexp.MustCompile(`(?P<version>^[1-9]+\.[1-9]+)(?P<suffix>.*)?$`)
 
@@ -65,7 +71,7 @@ func (c *ConnectionInfo) Start(ctx context.Context) error {
 		providerRegion       = "unknown"
 		providerAccount      = "unknown"
 		dbInstanceIdentifier = "unknown"
-		engine               = "postgres"
+		engine               = EngineName
 		engineVersion        = "unknown"
 	)
 
@@ -93,7 +99,7 @@ func (c *ConnectionInfo) Start(ctx context.Context) error {
 			dbInstanceIdentifier = c.CloudProvider.GCP.InstanceID
 		}
 	} else {
-		parts, err := ParseURL(c.DSN)
+		parts, err := postgresdsn.Parse(c.DSN)
 		if err != nil {
 			return err
 		}

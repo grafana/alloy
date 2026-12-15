@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/alecthomas/units"
-	"github.com/go-kit/log"
 	"github.com/grafana/dskit/flagext"
 	"github.com/grafana/loki/pkg/push"
 	"github.com/grafana/regexp"
@@ -36,6 +35,7 @@ import (
 	fnet "github.com/grafana/alloy/internal/component/common/net"
 	"github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/loki/util"
+	"github.com/grafana/alloy/internal/runtime/logging"
 	"github.com/grafana/alloy/syntax/alloytypes"
 )
 
@@ -110,14 +110,13 @@ func TestLokiSourceAPI_Simple(t *testing.T) {
 	defer lokiClient.Stop()
 
 	now := time.Now()
-	select {
-	case lokiClient.Chan() <- loki.Entry{
-		Labels: map[model.LabelName]model.LabelValue{"source": "test"},
-		Entry:  push.Entry{Timestamp: now, Line: "hello world!"},
-	}:
-	case <-ctx.Done():
-		t.Fatalf("timed out while sending test entries via loki client")
-	}
+	require.NoError(t, lokiClient.ConsumeV1(
+		ctx,
+		loki.NewEntry(
+			model.LabelSet{"source": "test"},
+			push.Entry{Timestamp: now, Line: "hello world!"},
+		),
+	))
 
 	require.Eventually(
 		t,
@@ -156,14 +155,13 @@ func TestLokiSourceAPI_Update(t *testing.T) {
 	defer lokiClient.Stop()
 
 	now := time.Now()
-	select {
-	case lokiClient.Chan() <- loki.Entry{
-		Labels: map[model.LabelName]model.LabelValue{"source": "test"},
-		Entry:  push.Entry{Timestamp: now, Line: "hello world!"},
-	}:
-	case <-ctx.Done():
-		t.Fatalf("timed out while sending test entries via loki client")
-	}
+	require.NoError(t, lokiClient.ConsumeV1(
+		ctx,
+		loki.NewEntry(
+			model.LabelSet{"source": "test"},
+			push.Entry{Timestamp: now, Line: "hello world!"},
+		),
+	))
 
 	require.Eventually(
 		t,
@@ -186,14 +184,14 @@ func TestLokiSourceAPI_Update(t *testing.T) {
 
 	receiver.Clear()
 
-	select {
-	case lokiClient.Chan() <- loki.Entry{
-		Labels: map[model.LabelName]model.LabelValue{"source": "test"},
-		Entry:  push.Entry{Timestamp: now, Line: "hello brave new world!"},
-	}:
-	case <-ctx.Done():
-		t.Fatalf("timed out while sending test entries via loki client")
-	}
+	require.NoError(t, lokiClient.ConsumeV1(
+		ctx,
+		loki.NewEntry(
+			model.LabelSet{"source": "test"},
+			push.Entry{Timestamp: now, Line: "hello brave new world!"},
+		),
+	))
+
 	require.Eventually(
 		t,
 		func() bool { return len(receiver.Received()) == 1 },
@@ -238,15 +236,13 @@ func TestLokiSourceAPI_FanOut(t *testing.T) {
 
 	const messagesCount = 100
 	for i := range messagesCount {
-		entry := loki.Entry{
-			Labels: map[model.LabelName]model.LabelValue{"source": "test"},
-			Entry:  push.Entry{Line: fmt.Sprintf("test message #%d", i)},
-		}
-		select {
-		case lokiClient.Chan() <- entry:
-		case <-ctx.Done():
-			t.Log("timed out while sending test entries via loki client")
-		}
+		require.NoError(t, lokiClient.ConsumeV1(
+			ctx,
+			loki.NewEntry(
+				model.LabelSet{"source": "test"},
+				push.Entry{Line: fmt.Sprintf("test message #%d", i)},
+			),
+		))
 	}
 
 	require.Eventually(
@@ -380,14 +376,17 @@ func TestLokiSourceAPI_TLS(t *testing.T) {
 	defer lokiClient.Stop()
 
 	now := time.Now()
-	select {
-	case lokiClient.Chan() <- loki.Entry{
-		Labels: map[model.LabelName]model.LabelValue{"source": "test"},
-		Entry:  push.Entry{Timestamp: now, Line: "hello world over TLS!"},
-	}:
-	case <-ctx.Done():
-		t.Fatalf("timed out while sending test entries via TLS loki client")
-	}
+
+	require.NoError(
+		t,
+		lokiClient.ConsumeV1(
+			ctx,
+			loki.NewEntry(
+				model.LabelSet{"source": "test"},
+				push.Entry{Timestamp: now, Line: "hello world over TLS!"},
+			),
+		),
+	)
 
 	require.Eventually(
 		t,
@@ -426,8 +425,8 @@ func newTestLokiClientTLS(t *testing.T, httpListenAddress string, opts component
 			},
 		},
 	})
-
 	require.NoError(t, err)
+	c.Start()
 	return c
 }
 
@@ -641,13 +640,15 @@ func newTestLokiClient(t *testing.T, args Arguments, opts component.Options) cli
 		},
 	)
 	require.NoError(t, err)
+	lokiClient.Start()
+
 	return lokiClient
 }
 
 func defaultOptions() component.Options {
 	return component.Options{
 		ID:         "loki.source.api.test",
-		Logger:     log.NewNopLogger(),
+		Logger:     logging.NewSlogNop(),
 		Registerer: prometheus.NewRegistry(),
 	}
 }

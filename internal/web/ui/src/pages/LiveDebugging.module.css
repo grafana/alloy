@@ -1,22 +1,21 @@
 .filter {
-  margin-right: 20px;
-  margin-top: 14px;
-  width: 300px;
-}
-
-.slider {
   width: 300px;
   display: flex;
   align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  margin-right: 10px;
 }
 
-.sliderLabel {
-  display: inline-block;
-  margin-left: 10px;
+.filter label {
+  margin-right: 10px;
   white-space: nowrap;
+}
+
+.filter input {
+  box-sizing: border-box;
+  flex: 1;
+  line-height: 30px;
+  padding: 0 8px;
+  border: 1px solid #d8d9da;
+  border-radius: 3px;
 }
 
 .debugLink {
@@ -87,6 +86,30 @@
 }
 
 .debugLink .copyButton:hover {
+  background-color: rgb(44, 90, 176);
+  border-color: rgb(44, 90, 176);
+}
+
+.debugLink .toggleButton {
+  width: auto;
+  min-width: 120px;
+  background-color: #ffffff;
+  color: #1f2937;
+  border-color: #c7d0d9;
+}
+
+.debugLink .toggleButton:hover {
+  background-color: #f4f5f7;
+  border-color: #9aa7b3;
+}
+
+.debugLink .toggleButtonActive {
+  background-color: #3871dc;
+  color: #ffffff;
+  border-color: #3871dc;
+}
+
+.debugLink .toggleButtonActive:hover {
   background-color: rgb(44, 90, 176);
   border-color: rgb(44, 90, 176);
 }

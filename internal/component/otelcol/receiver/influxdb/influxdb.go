@@ -43,6 +43,9 @@ func (args *Arguments) SetToDefault() {
 		HTTPServer: otelcol.HTTPServerArguments{
 			Endpoint:              "localhost:8086",
 			CompressionAlgorithms: append([]string(nil), otelcol.DefaultCompressionAlgorithms...),
+			IdleTimeout:           otelcol.DefaultHTTPServerIdleTimeout,
+			ReadHeaderTimeout:     otelcol.DefaultHTTPServerReadHeaderTimeout,
+			WriteTimeout:          otelcol.DefaultHTTPServerWriteTimeout,
 		},
 	}
 	args.DebugMetrics.SetToDefault()
@@ -63,9 +66,9 @@ func (args Arguments) Convert() (otelcomponent.Config, error) {
 		return nil, err
 	}
 
-	return &influxdbreceiver.Config{
-		ServerConfig: *serverConfig.Get(),
-	}, nil
+	cfg := influxdbreceiver.NewFactory().CreateDefaultConfig().(*influxdbreceiver.Config)
+	cfg.ServerConfig = *serverConfig.Get()
+	return cfg, nil
 }
 
 // Extensions implements receiver.Arguments.

@@ -4,14 +4,24 @@ package alloycli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
-	"github.com/grafana/alloy/internal/build"
 	"github.com/spf13/cobra"
+
+	"github.com/grafana/alloy/internal/alloycli/clifeature"
+	"github.com/grafana/alloy/internal/build"
 )
 
+// Command returns the root command with the features registered with
+// [clifeature].
 func Command() *cobra.Command {
+	return NewCommand(clifeature.All())
+}
+
+// NewCommand returns the root command with the given features.
+func NewCommand(features clifeature.Set) *cobra.Command {
 	var cmd = &cobra.Command{
-		Use:     fmt.Sprintf("%s [global options] <subcommand>", os.Args[0]),
+		Use:     fmt.Sprintf("%s [global options] <subcommand>", filepath.Base(os.Args[0])),
 		Short:   "Grafana Alloy",
 		Version: build.Print("alloy"),
 
@@ -22,11 +32,12 @@ func Command() *cobra.Command {
 	cmd.SetVersionTemplate("{{ .Version }}\n")
 
 	cmd.AddCommand(
-		convertCommand(),
+		convertCommand(features.Converter),
 		fmtCommand(),
-		RunCommand(),
-		toolsCommand(),
-		validateCommand(),
+		gqlCommand(),
+		runCommand(features.Converter),
+		toolsCommand(features.Tools),
+		validateCommand(features.Converter),
 	)
 
 	return cmd

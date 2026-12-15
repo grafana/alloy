@@ -8,17 +8,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/IBM/sarama"
-	"github.com/go-kit/log"
 	promconfig "github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 )
 
 var TopicPollInterval = 30 * time.Second
@@ -28,7 +27,7 @@ type TopicManager interface {
 }
 
 type TargetSyncer struct {
-	logger log.Logger
+	logger *slog.Logger
 	cfg    Config
 	client loki.EntryHandler
 
@@ -44,7 +43,7 @@ type TargetSyncer struct {
 }
 
 func NewSyncer(
-	logger log.Logger,
+	logger *slog.Logger,
 	cfg Config,
 	pushClient loki.EntryHandler,
 	messageParser MessageParser,
@@ -53,27 +52,9 @@ func NewSyncer(
 	if err := validateConfig(&cfg); err != nil {
 		return nil, err
 	}
-	version, err := sarama.ParseKafkaVersion(cfg.KafkaConfig.Version)
+	config, err := newSaramaConfig(logger, cfg)
 	if err != nil {
 		return nil, err
-	}
-	config := sarama.NewConfig()
-	config.Version = version
-	config.Consumer.Offsets.Initial = sarama.OffsetOldest
-
-	switch cfg.KafkaConfig.Assignor {
-	case sarama.StickyBalanceStrategyName:
-		config.Consumer.Group.Rebalance.Strategy = sarama.NewBalanceStrategySticky()
-	case sarama.RoundRobinBalanceStrategyName:
-		config.Consumer.Group.Rebalance.Strategy = sarama.NewBalanceStrategyRoundRobin()
-	case sarama.RangeBalanceStrategyName, "":
-		config.Consumer.Group.Rebalance.Strategy = sarama.NewBalanceStrategyRange()
-	default:
-		return nil, fmt.Errorf("unrecognized consumer group partition assignor: %s", cfg.KafkaConfig.Assignor)
-	}
-	config, err = withAuthentication(*config, cfg.KafkaConfig.Authentication)
-	if err != nil {
-		return nil, fmt.Errorf("error setting up kafka authentication: %w", err)
 	}
 	client, err := sarama.NewClient(cfg.KafkaConfig.Brokers, config)
 	if err != nil {
@@ -97,7 +78,7 @@ func NewSyncer(
 		client:       pushClient,
 		close: func() error {
 			if err := group.Close(); err != nil {
-				level.Warn(logger).Log("msg", "error while closing consumer group", "err", err)
+				logger.Warn("error while closing consumer group", "err", err)
 			}
 			return client.Close()
 		},
@@ -112,6 +93,43 @@ func NewSyncer(
 	t.discoverer = t
 	t.loop()
 	return t, nil
+}
+
+// newSaramaConfig builds the Sarama client configuration used by both the
+// client and the consumer group.
+func newSaramaConfig(logger *slog.Logger, cfg Config) (*sarama.Config, error) {
+	version, err := sarama.ParseKafkaVersion(cfg.KafkaConfig.Version)
+	if err != nil {
+		return nil, err
+	}
+	config := sarama.NewConfig()
+	config.Version = version
+	config.Consumer.Offsets.Initial = sarama.OffsetOldest
+	config.RackID = cfg.KafkaConfig.RackID
+
+	// Sarama only sends the rack ID in fetch requests for Kafka 2.3.0+, and
+	// brokers only select the closest replica from 2.4.0 (KIP-392, KAFKA-8443).
+	if config.RackID != "" && !version.IsAtLeast(sarama.V2_4_0_0) {
+		logger.Warn("rack_id requires Kafka version 2.4.0 or later and has no effect with the configured version",
+			"rack_id", config.RackID, "version", version.String())
+	}
+
+	switch cfg.KafkaConfig.Assignor {
+	case sarama.StickyBalanceStrategyName:
+		config.Consumer.Group.Rebalance.Strategy = sarama.NewBalanceStrategySticky()
+	case sarama.RoundRobinBalanceStrategyName:
+		config.Consumer.Group.Rebalance.Strategy = sarama.NewBalanceStrategyRoundRobin()
+	case sarama.RangeBalanceStrategyName, "":
+		config.Consumer.Group.Rebalance.Strategy = sarama.NewBalanceStrategyRange()
+	default:
+		return nil, fmt.Errorf("unrecognized consumer group partition assignor: %s", cfg.KafkaConfig.Assignor)
+	}
+
+	config, err = withAuthentication(*config, cfg.KafkaConfig.Authentication)
+	if err != nil {
+		return nil, fmt.Errorf("error setting up kafka authentication: %w", err)
+	}
+	return config, nil
 }
 
 func withAuthentication(cfg sarama.Config, authCfg Authentication) (*sarama.Config, error) {
@@ -202,7 +220,7 @@ func (ts *TargetSyncer) loop() {
 			case <-ts.ctx.Done():
 				return
 			case topics := <-topicChanged:
-				level.Info(ts.logger).Log("msg", "new topics received", "topics", fmt.Sprintf("%+v", topics))
+				ts.logger.Info("new topics received", "topics", fmt.Sprintf("%+v", topics))
 				ts.stop()
 				if len(topics) > 0 { // no topics we don't need to start.
 					ts.start(ts.ctx, topics)
@@ -229,7 +247,7 @@ func (ts *TargetSyncer) loop() {
 			}
 			newTopics, ok, err := ts.fetchTopics()
 			if err != nil {
-				level.Warn(ts.logger).Log("msg", "failed to fetch topics", "err", err)
+				ts.logger.Warn("failed to fetch topics", "err", err)
 				continue
 			}
 			if ok {
@@ -280,7 +298,7 @@ func (ts *TargetSyncer) NewTarget(session sarama.ConsumerGroupSession, claim sar
 	}
 	labelOut := format(labels.FromMap(labelMap), ts.cfg.RelabelConfigs)
 	if len(labelOut) == 0 {
-		level.Warn(ts.logger).Log("msg", "dropping target", "reason", "no labels", "details", details, "discovered_labels", discoveredLabels.String())
+		ts.logger.Warn("dropping target", "reason", "no labels", "details", details, "discovered_labels", discoveredLabels.String())
 		return &runnableDroppedTarget{
 			Target: newDroppedTarget("dropping target, no labels", discoveredLabels),
 			runFn: func() {

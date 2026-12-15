@@ -4,12 +4,12 @@ package span
 import (
 	"fmt"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/otelcol"
 	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
 	"github.com/grafana/alloy/internal/component/otelcol/processor"
 	"github.com/grafana/alloy/internal/featuregate"
-	"github.com/mitchellh/mapstructure"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/spanprocessor"
 	otelcomponent "go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -101,7 +101,7 @@ func (args Arguments) Convert() (otelcomponent.Config, error) {
 		}
 	}
 
-	var result spanprocessor.Config
+	result := *spanprocessor.NewFactory().CreateDefaultConfig().(*spanprocessor.Config)
 	err := mapstructure.Decode(input, &result)
 
 	if err != nil {

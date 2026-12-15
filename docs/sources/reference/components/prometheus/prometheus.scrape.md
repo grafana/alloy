@@ -35,11 +35,11 @@ The scrape job name defaults to the component's unique identifier.
 
 One of the following can be provided:
 
-* [`authorization`][authorization] block
-* [`basic_auth`][basic_auth] block
+* [`authorization`](#authorization) block
+* [`basic_auth`](#basic_auth) block
 * [`bearer_token_file`](#arguments) argument
 * [`bearer_token`](#arguments) argument
-* [`oauth2`][oauth2] block
+* [`oauth2`](#oauth2) block
 
 If conflicting attributes are passed, for example, defining both a `bearer_token` and `bearer_token_file` or configuring both `basic_auth` and `oauth2` at the same time, the component reports an error.
 
@@ -53,6 +53,7 @@ You can use the following arguments with `prometheus.scrape`:
 | `bearer_token`                       | `secret`                | Bearer token to authenticate with.                                                                                       |                                                                                                  | no       |
 | `body_size_limit`                    | `int`                   | An uncompressed response body larger than this many bytes causes the scrape to fail. 0 means no limit.                   |                                                                                                  | no       |
 | `convert_classic_histograms_to_nhcb` | `bool`                  | Whether to convert classic histograms to native histograms with custom buckets (NHCB).                                   | `false`                                                                                          | no       |
+| `start_timestamp_zero_ingestion`     | `bool`                  | (Experimental) Parse the start timestamp and inject a zero sample at it for cumulative metrics.                          | `false`                                                                                          | no       |
 | `enable_compression`                 | `bool`                  | Whether compression is enabled for the scrape.                                                                           | `true`                                                                                           | no       |
 | `enable_http2`                       | `bool`                  | Whether HTTP2 is supported for requests.                                                                                 | `true`                                                                                           | no       |
 | `enable_protobuf_negotiation`        | `bool`                  | Deprecated: use `scrape_protocols` instead.                                                                              | `false`                                                                                          | no       |
@@ -78,7 +79,7 @@ You can use the following arguments with `prometheus.scrape`:
 | `proxy_from_environment`             | `bool`                  | Use the proxy URL indicated by environment variables.                                                                    | `false`                                                                                          | no       |
 | `proxy_url`                          | `string`                | HTTP proxy to send requests through.                                                                                     |                                                                                                  | no       |
 | `sample_limit`                       | `uint`                  | More than this many samples post metric-relabeling causes the scrape to fail                                             |                                                                                                  | no       |
-| `scheme`                             | `string`                | The URL protocol scheme used to fetch metrics from targets.                                                        |                                                                                                  | no       |
+| `scheme`                             | `string`                | The URL protocol scheme used to fetch metrics from targets.                                                              |                                                                                                  | no       |
 | `scrape_classic_histograms`          | `bool`                  | Whether to scrape a classic histogram that's also exposed as a native histogram.                                         | `false`                                                                                          | no       |
 | `scrape_failure_log_file`            | `string`                | File to which scrape failures are logged.                                                                                | `""`                                                                                             | no       |
 | `scrape_fallback_protocol`           | `string`                | The fallback protocol to use if the target does not provide a valid Content-Type header. See below for available values. | `PrometheusText0_0_4`                                                                            | no       |
@@ -96,12 +97,14 @@ You can use the following arguments with `prometheus.scrape`:
 >
 > * `otelcol.receiver.prometheus`
 > * `prometheus.remote_write` only when configured for Remote Write v2.
-> * `prometheus.write_queue`
 >
 > **EXPERIMENTAL**: The `enable_type_and_unit_labels` argument is an [experimental][] feature.
 > When enabled and available from the scrape, the metric type and unit are added as labels to each scraped sample.
 > This provides additional schema information about metrics directly in the label set.
 > This feature doesn't require downstream components to support Remote Write v2.
+>
+> **EXPERIMENTAL**: The `start_timestamp_zero_ingestion` argument is an [experimental][] feature.
+> When the `start_timestamp_zero_ingestion` argument is enabled, the start timestamp is parsed from the scraped metrics and a zero sample is injected at that timestamp for cumulative metrics, marking a counter reset so `rate` accounts for the initial value.
 >
 > Experimental features are subject to frequent breaking changes, and may be removed with no equivalent replacement.
 > To enable and use an experimental feature, you must set the `stability.level` [flag][] to `experimental`.
@@ -194,19 +197,47 @@ You can use the following blocks with `prometheus.scrape`:
 
 ### `clustering`
 
-| Name      | Type   | Description                                       | Default | Required |
-| --------- | ------ | ------------------------------------------------- | ------- | -------- |
-| `enabled` | `bool` | Enables sharing targets with other cluster nodes. | `false` | yes      |
+| Name              | Type           | Description                                        | Default | Required |
+| ----------------- | -------------- | -------------------------------------------------- | ------- | -------- |
+| `enabled`         | `bool`         | Enables sharing targets with other cluster nodes.   | `false` | yes      |
+| `excluded_labels` | `list(string)` | Label names to exclude from the ownership hash.     | `[]`    | no       |
 
 When {{< param "PRODUCT_NAME" >}} is [using clustering][], and `enabled` is set to true, then this `prometheus.scrape` component instance opts-in to participating in the cluster to distribute scrape load between all cluster nodes.
 
-Clustering assumes that all cluster nodes are running with the same configuration file, have access to the same service discovery APIs, and that all `prometheus.scrape` components that have opted-in to using clustering, over the course of a scrape interval, are converging on the same target set from
-upstream components in their `targets` argument.
+Clustering assumes that all cluster nodes run the same configuration and have access to the same service discovery APIs.
+Over a scrape interval, the `prometheus.scrape` components in the cluster must converge on the same target set in their `targets` argument.
+The convergence compares only the labels used for ownership.
+Labels whose names start with `__meta_` and labels listed in `excluded_labels` can differ between peers without affecting ownership.
 
 All `prometheus.scrape` components instances opting in to clustering use target labels and a consistent hashing algorithm to determine ownership for each of the targets between the cluster peers.
 Then, each peer only scrapes the subset of targets that it's responsible for, so that the scrape load is distributed.
+
+By default, the ownership hash includes all target labels except those whose names start with `__meta_`.
+The `excluded_labels` argument excludes additional labels from this hash by exact name.
+Names that aren't present on a target have no effect.
+
+Exclusions don't modify the labels or parameters used to scrape targets and don't change target deduplication.
+Distinct targets with the same ownership hash remain separate targets assigned to the same cluster node.
+All peers must use the same exclusions and agree on the remaining target labels.
+
+For example, if service discovery returns scrape targets with signatures and expiry times that differ between peers, exclude those unstable labels from the ownership hash:
+
+```alloy
+clustering {
+  enabled         = true
+  excluded_labels = ["__param_sig", "__param_exp"]
+}
+```
+
+The scraper still uses `__param_sig` and `__param_exp` as query parameters in the scrape requests.
+
 When a node joins or leaves the cluster, every peer recalculates ownership and continues scraping with the new target set.
+The previous owner suppresses stale markers for targets whose ownership hash moves to another node, even if excluded labels change.
 This performs better than hashmod sharding where _all_ nodes have to be re-distributed, as only 1/N of the targets ownership is transferred, but is eventually consistent (rather than fully consistent like hashmod sharding is).
+
+If a target disappears while another target with the same ownership hash moves to another node, the previous owner also suppresses stale markers for the disappeared target.
+This avoids marking potentially active series as stale, but series that no longer receive samples can remain visible in queries until the lookback period of the metrics backend expires.
+If the entire group disappears, normal stale-marker behavior applies.
 
 If {{< param "PRODUCT_NAME" >}} is _not_ running in clustered mode, then the block is a no-op and `prometheus.scrape` scrapes every target it receives in its arguments.
 
@@ -293,10 +324,11 @@ prometheus.scrape "prometheus" {
   scrape_protocols = ["PrometheusProto", "OpenMetricsText1.0.0", "OpenMetricsText0.0.1", "PrometheusText0.0.4"]
 }
 ```
+For a full scrape-and-forward example, refer to [Collect Prometheus native histograms](../../../collect/prometheus-native-histograms/).
 
-The`scrape_classic_histograms` argument controls whether the component should also scrape the 'classic' histogram equivalent of a native histogram, if it's present. It's an equivalent to the `always_scrape_classic_histograms` argument in Prometheus v3.
+The `scrape_classic_histograms` argument controls whether the component should also scrape the 'classic' histogram equivalent of a native histogram, if it's present. It's an equivalent to the `always_scrape_classic_histograms` argument in Prometheus v3.
 
-[in-memory traffic]: ../../../../get-started/component_controller/#in-memory-traffic
+[in-memory traffic]: ../../../../get-started/components/component-controller/#in-memory-traffic
 [run command]: ../../../cli/run/
 
 ## Example

@@ -3,51 +3,79 @@
 package journal
 
 import (
-	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/coreos/go-systemd/v22/journal"
-	"github.com/go-kit/log"
-	"github.com/prometheus/client_golang/prometheus"
+	cjournal "github.com/coreos/go-systemd/v22/journal"
+	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/common/loki/lokitest"
 )
 
 func TestJournal(t *testing.T) {
-	// Create opts for component
-	tmp := t.TempDir()
-	lr := loki.NewLogsReceiver()
-	c, err := New(component.Options{
-		ID:         "loki.source.journal.test",
-		Logger:     log.NewNopLogger(),
-		DataPath:   tmp,
-		Registerer: prometheus.DefaultRegisterer,
-	}, Arguments{
-		FormatAsJson: false,
-		MaxAge:       7 * time.Hour,
-		Path:         "",
-		ForwardTo:    []loki.LogsReceiver{lr},
-	})
-	require.NoError(t, err)
-	ctx := t.Context()
-	ctx, cnc := context.WithTimeout(ctx, 5*time.Second)
-	defer cnc()
-	go c.Run(ctx)
-	ts := time.Now().String()
-	err = journal.Send(ts, journal.PriInfo, nil)
-	require.NoError(t, err)
+	t.Run("consumes journal messages", func(t *testing.T) {
+		lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
+			var (
+				id   = uuid.New()
+				recv = env.NewReceiver(t)
+			)
 
-	select {
-	case <-ctx.Done():
-		t.Error("did not get entry in time")
-		return
-	case msg := <-lr.Chan():
-		if strings.Contains(msg.Line, ts) {
-			return
-		}
-	}
+			ctrl, _ := env.Run(t, "loki.source.journal", Arguments{
+				ForwardTo: []loki.LogsReceiver{recv},
+				MaxAge:    7 * time.Hour,
+				Matches:   "ALLOY_TEST_ID=" + id.String(),
+			})
+
+			const numMessages = 10
+
+			for i := range numMessages {
+				err := cjournal.Send(strconv.Itoa(i), cjournal.PriInfo, map[string]string{
+					"ALLOY_TEST_ID": id.String(),
+				})
+				require.NoError(t, err)
+			}
+
+			entries := recv.Next(t, numMessages)
+			for i := range entries {
+				require.Equal(t, strconv.Itoa(i), entries[i].Line)
+			}
+
+			expectedMetrics := `# HELP loki_source_journal_target_lines_total Total number of successful journal lines read
+	# TYPE loki_source_journal_target_lines_total counter
+	loki_source_journal_target_lines_total 10
+	`
+			err := testutil.GatherAndCompare(ctrl.PromRegistry, strings.NewReader(expectedMetrics))
+			require.NoError(t, err)
+		})
+	})
+
+	t.Run("job label from configured labels overrides component id", func(t *testing.T) {
+		lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
+			var (
+				id   = uuid.New()
+				recv = env.NewReceiver(t)
+			)
+
+			env.Run(t, "loki.source.journal", Arguments{
+				ForwardTo: []loki.LogsReceiver{recv},
+				MaxAge:    7 * time.Hour,
+				Matches:   "ALLOY_TEST_ID=" + id.String(),
+				Labels:    map[string]string{"job": "custom"},
+			})
+
+			err := cjournal.Send(strconv.Itoa(1), cjournal.PriInfo, map[string]string{
+				"ALLOY_TEST_ID": id.String(),
+			})
+			require.NoError(t, err)
+
+			entries := recv.Next(t, 1)
+			require.Equal(t, model.LabelValue("custom"), entries[0].Labels["job"])
+		})
+	})
 }

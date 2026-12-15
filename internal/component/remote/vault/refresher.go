@@ -3,17 +3,27 @@ package vault
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
-	"github.com/go-kit/log"
-	"github.com/grafana/alloy/internal/component"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
+	"github.com/grafana/dskit/backoff"
 	vault "github.com/hashicorp/vault/api"
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/grafana/alloy/internal/component"
 )
 
 const tokenManagerInitializeTimeout = time.Minute
+
+// defaultRetryBackoff paces retries after a token could not be renewed or
+// retrieved again, for example while Vault is unavailable. MaxRetries is 0 so
+// retries continue until they succeed.
+var defaultRetryBackoff = backoff.Config{
+	MinBackoff: time.Second,
+	MaxBackoff: time.Minute,
+	MaxRetries: 0,
+}
 
 type getTokenFunc func(ctx context.Context, client *vault.Client) (*vault.Secret, error)
 
@@ -21,8 +31,9 @@ type getTokenFunc func(ctx context.Context, client *vault.Client) (*vault.Secret
 // when running, will renew tokens before expiry, and will retrieve new tokens
 // once expired tokens can no longer be renewed.
 type tokenManager struct {
-	log           log.Logger
+	log           *slog.Logger
 	refreshTicker *ticker
+	retryBackoff  backoff.Config
 	getter        getTokenFunc
 	onStateChange chan struct{} // Written to when cli or token changes.
 
@@ -41,7 +52,7 @@ type tokenManager struct {
 }
 
 type tokenManagerOptions struct {
-	Log    log.Logger
+	Log    *slog.Logger
 	Getter getTokenFunc
 
 	ReadCounter, RefreshCounter prometheus.Counter
@@ -59,6 +70,7 @@ func newTokenManager(opts tokenManagerOptions) (*tokenManager, error) {
 	tm := &tokenManager{
 		log:           opts.Log,
 		refreshTicker: newTicker(opts.RefreshInterval),
+		retryBackoff:  defaultRetryBackoff,
 		getter:        opts.Getter,
 		onStateChange: make(chan struct{}, 1),
 
@@ -99,7 +111,7 @@ func (tm *tokenManager) updateToken(ctx context.Context) (err error) {
 
 	token, err := tm.getter(ctx, tm.cli)
 	if err != nil {
-		level.Error(tm.log).Log("msg", "failed to get token", "err", err)
+		tm.log.Error("failed to get token", "err", err)
 		return err
 	}
 
@@ -113,6 +125,18 @@ func (tm *tokenManager) updateToken(ctx context.Context) (err error) {
 	}
 
 	return nil
+}
+
+// updateTokenWithRetry calls updateToken until it succeeds or ctx is canceled.
+// Errors are reported through health and debug info by updateToken.
+func (tm *tokenManager) updateTokenWithRetry(ctx context.Context) {
+	bo := backoff.New(ctx, tm.retryBackoff)
+	for bo.Ongoing() {
+		if err := tm.updateToken(ctx); err == nil {
+			return
+		}
+		bo.Wait()
+	}
 }
 
 // Run runs the tokenManager, blocking until the provided context is canceled.
@@ -130,7 +154,7 @@ func (tm *tokenManager) Run(ctx context.Context) {
 			return
 
 		case <-tm.refreshTicker.Chan():
-			level.Info(tm.log).Log("msg", "refreshing token")
+			tm.log.Info("refreshing token")
 			// Error is handled via setting health and debug info.
 			_ = tm.updateToken(ctx)
 
@@ -178,7 +202,7 @@ func (tm *tokenManager) updateLifecycleWatcher(ctx context.Context) {
 		RenewBehavior: vault.RenewBehaviorIgnoreErrors,
 	})
 	if err != nil {
-		level.Error(tm.log).Log("msg", "failed to create lifetime watcher, lease will not renew automatically", "err", err)
+		tm.log.Error("failed to create lifetime watcher, lease will not renew automatically", "err", err)
 		return
 	}
 
@@ -195,12 +219,15 @@ func (tm *tokenManager) updateLifecycleWatcher(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
-				// Error is logged as health and debug info.
-				_ = tm.updateToken(ctx)
+				// The watcher is finished and a new one only starts after a
+				// successful update, so a failed update has to be retried here
+				// or the token is never retrieved again.
+				tm.updateTokenWithRetry(ctx)
+				return
 
 			case output := <-lw.RenewCh():
 				tm.refreshCounter.Inc()
-				level.Debug(tm.log).Log("msg", "token has renewed")
+				tm.log.Debug("token has renewed")
 				tm.updateDebugInfo(output.RenewedAt)
 			}
 		}

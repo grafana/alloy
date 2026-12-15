@@ -23,6 +23,17 @@ Bug reports or feature requests will be redirected to the upstream repository, i
 
 You can specify multiple `otelcol.receiver.awscloudwatch` components by giving them different labels.
 
+{{< admonition type="caution" >}}
+`otelcol.receiver.awscloudwatch` doesn't support clustering.
+Every {{< param "PRODUCT_NAME" >}} instance that runs this component with the same configuration polls the same log groups.
+If you run more than one instance, for example as a Kubernetes DaemonSet or with multiple replicas, each instance collects every log event, which duplicates logs and multiplies CloudWatch Logs API calls.
+
+Run this component on a single {{< param "PRODUCT_NAME" >}} instance.
+For more information, refer to [Clustering][].
+
+[Clustering]: ../../../../get-started/clustering/
+{{< /admonition >}}
+
 ## Usage
 
 ```alloy
@@ -47,6 +58,11 @@ You can use the following arguments with `otelcol.receiver.awscloudwatch`:
 | `storage`       | `capsule(otelcol.Handler)` | Handler from an `otelcol.storage` component to use for persisting state. |         | no       |
 
 If `imds_endpoint` isn't specified, and the environment variable `AWS_EC2_METADATA_SERVICE_ENDPOINT` has a value, it will be used as the IMDS endpoint.
+
+If you set `storage`, the component saves the end time of each poll for every log group and resumes from that point after a restart.
+The saved state is only as durable as the storage directory.
+With `otelcol.storage.file`, the directory must persist across restarts.
+Without `storage`, the component starts again from `start_from` or `initial_lookback` after a restart, which can collect logs again.
 
 ## Blocks
 
@@ -83,10 +99,18 @@ The `logs` block configures how logs are collected from CloudWatch.
 The following arguments are supported:
 
 | Name                     | Type       | Description                                                    | Default | Required |
-|--------------------------|------------|----------------------------------------------------------------|---------|----------|
+| ------------------------ | ---------- | -------------------------------------------------------------- | ------- | -------- |
+| `delay`                  | `duration` | How far back from now each poll window ends.                   | `"0s"`  | no       |
+| `initial_lookback`       | `duration` | How far back to poll on the first collection.                  |         | no       |
 | `max_events_per_request` | `int`      | Maximum number of events to process per request to CloudWatch. | `1000`  | no       |
 | `poll_interval`          | `duration` | How frequently to poll for new log entries.                    | `"1m"`  | no       |
 | `start_from`             | `string`   | Timestamp in RFC3339 format where to start reading logs.       | `""`    | no       |
+
+CloudWatch Logs can make an event searchable some time after its timestamp.
+Without `delay`, events that become searchable after their time range was polled are skipped.
+Set `delay` to at least the ingestion latency of your log groups, for example `"90s"`.
+Logs reach the pipeline that much later.
+`delay` must be either `"0s"` or at least `"1s"`.
 
 The `logs` block supports the following blocks:
 

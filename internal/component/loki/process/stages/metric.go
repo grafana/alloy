@@ -1,18 +1,20 @@
 package stages
 
 import (
+	"cmp"
+	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"reflect"
 	"strconv"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 
 	"github.com/grafana/alloy/internal/component/loki/process/metric"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
+	"github.com/grafana/alloy/syntax"
 )
 
 // Metric types.
@@ -27,136 +29,134 @@ type MetricConfig struct {
 	Histogram *metric.HistogramConfig `alloy:"histogram,block,optional"`
 }
 
+func (m MetricConfig) common() metric.CommonConfig {
+	switch {
+	case m.Counter != nil:
+		return m.Counter.Common
+	case m.Gauge != nil:
+		return m.Gauge.Common
+	default:
+		return m.Histogram.Common
+	}
+}
+
 // MetricsConfig is a set of configured metrics.
 type MetricsConfig struct {
 	Metrics []MetricConfig `alloy:"metric,enum,optional"`
 }
 
+var _ syntax.Validator = (*MetricsConfig)(nil)
+
+// Validate implements syntax.Validator.
+func (c *MetricsConfig) Validate() error {
+	names := make(map[string]struct{}, len(c.Metrics))
+	for _, m := range c.Metrics {
+		name := metricName(m.common())
+		if _, ok := names[name]; ok {
+			return fmt.Errorf("duplicate metric %q", name)
+		}
+		names[name] = struct{}{}
+	}
+	return nil
+}
+
 type cfgCollector struct {
+	source    string
 	cfg       MetricConfig
 	collector prometheus.Collector
 }
 
+var (
+	_ entryProcessor = (*metricStage)(nil)
+	_ stopper        = (*metricStage)(nil)
+)
+
 // newMetricStage creates a new set of metrics to process for each log entry
-func newMetricStage(logger log.Logger, config MetricsConfig, registry prometheus.Registerer) (Stage, error) {
-	metrics := map[string]cfgCollector{}
+func newMetricStage(config MetricsConfig, opts stageOpts) *metricStage {
+	registry := opts.registerer
+	metrics := make(map[string]cfgCollector, len(config.Metrics))
 	for _, cfg := range config.Metrics {
-		var collector prometheus.Collector
-		var err error
+		var (
+			common    = cfg.common()
+			collector prometheus.Collector
+		)
 
 		switch {
 		case cfg.Counter != nil:
-			customPrefix := ""
-			if cfg.Counter.Prefix != "" {
-				customPrefix = cfg.Counter.Prefix
-			} else {
-				customPrefix = defaultMetricsPrefix
-			}
-			collector, err = metric.NewCounters(customPrefix+cfg.Counter.Name, cfg.Counter)
-			if err != nil {
-				return nil, err
-			}
-			// It is safe to .MustRegister here because the metric created above is unchecked.
-			registry.MustRegister(collector)
-			metrics[cfg.Counter.Name] = cfgCollector{cfg: cfg, collector: collector}
+			collector = metric.NewCounters(
+				metricName(common),
+				cfg.Counter,
+			)
 		case cfg.Gauge != nil:
-			customPrefix := ""
-			if cfg.Gauge.Prefix != "" {
-				customPrefix = cfg.Gauge.Prefix
-			} else {
-				customPrefix = defaultMetricsPrefix
-			}
-			collector, err = metric.NewGauges(customPrefix+cfg.Gauge.Name, cfg.Gauge)
-			if err != nil {
-				return nil, err
-			}
-			// It is safe to .MustRegister here because the metric created above is unchecked.
-			registry.MustRegister(collector)
-			metrics[cfg.Gauge.Name] = cfgCollector{cfg: cfg, collector: collector}
+			collector = metric.NewGauges(
+				metricName(common),
+				cfg.Gauge,
+			)
 		case cfg.Histogram != nil:
-			customPrefix := ""
-			if cfg.Histogram.Prefix != "" {
-				customPrefix = cfg.Histogram.Prefix
-			} else {
-				customPrefix = defaultMetricsPrefix
-			}
-			collector, err = metric.NewHistograms(customPrefix+cfg.Histogram.Name, cfg.Histogram)
-			if err != nil {
-				return nil, err
-			}
-			// It is safe to .MustRegister here because the metric created above is unchecked.
-			registry.MustRegister(collector)
-			metrics[cfg.Histogram.Name] = cfgCollector{cfg: cfg, collector: collector}
-		default:
-			return nil, fmt.Errorf("undefined stage type in '%v', exiting", cfg)
+			collector = metric.NewHistograms(
+				metricName(common),
+				cfg.Histogram,
+			)
 		}
+
+		// It is safe to .MustRegister here because the metric created above is unchecked.
+		registry.MustRegister(collector)
+		metrics[metricName(common)] = cfgCollector{source: cmp.Or(common.Source, common.Name), cfg: cfg, collector: collector}
 	}
+
 	return &metricStage{
-		logger:  logger,
+		next:    opts.next,
+		logger:  opts.slogger.With("stage", "metrics"),
 		metrics: metrics,
-	}, nil
+	}
 }
 
 // metricStage creates and updates prometheus metrics based on extracted pipeline data
 type metricStage struct {
-	logger  log.Logger
+	next    nextFn
+	logger  *slog.Logger
 	metrics map[string]cfgCollector
 }
 
-func (m *metricStage) Run(in chan Entry) chan Entry {
-	out := make(chan Entry)
-	go func() {
-		defer close(out)
-
-		for e := range in {
-			m.Process(e.Labels, e.Extracted, &e.Timestamp, &e.Line)
-			out <- e
-		}
-	}()
-	return out
+func (m *metricStage) process(ctx context.Context, entries []Entry) error {
+	for _, e := range entries {
+		m.processEntry(e)
+	}
+	return m.next(ctx, entries)
 }
 
-// Process implements Stage
-func (m *metricStage) Process(labels model.LabelSet, extracted map[string]any, _ *time.Time, entry *string) {
+func (m *metricStage) processEntry(e Entry) {
 	for name, cc := range m.metrics {
 		// There is a special case for counters where we count even if there is no match in the extracted map.
 		if c, ok := cc.collector.(*metric.Counters); ok {
 			if c != nil && c.Cfg.MatchAll {
 				if c.Cfg.CountEntryBytes {
-					if entry != nil {
-						m.recordCounter(name, c, labels, len(*entry))
-					}
+					m.recordCounter(name, c, e.Labels, len(e.Line))
 				} else {
-					m.recordCounter(name, c, labels, nil)
+					m.recordCounter(name, c, e.Labels, nil)
 				}
 				continue
 			}
 		}
+		v, ok := e.Extracted[cc.source]
+		if !ok {
+			m.logger.Debug("source does not exist", "source", cc.source)
+			continue
+		}
+
 		switch {
 		case cc.cfg.Counter != nil:
-			if v, ok := extracted[cc.cfg.Counter.Source]; ok {
-				m.recordCounter(name, cc.collector.(*metric.Counters), labels, v)
-			} else {
-				level.Debug(m.logger).Log("msg", "source does not exist", "err", fmt.Sprintf("source: %s, does not exist", cc.cfg.Counter.Source))
-			}
+			m.recordCounter(name, cc.collector.(*metric.Counters), e.Labels, v)
 		case cc.cfg.Gauge != nil:
-			if v, ok := extracted[cc.cfg.Gauge.Source]; ok {
-				m.recordGauge(name, cc.collector.(*metric.Gauges), labels, v)
-			} else {
-				level.Debug(m.logger).Log("msg", "source does not exist", "err", fmt.Sprintf("source: %s, does not exist", cc.cfg.Gauge.Source))
-			}
+			m.recordGauge(name, cc.collector.(*metric.Gauges), e.Labels, v)
 		case cc.cfg.Histogram != nil:
-			if v, ok := extracted[cc.cfg.Histogram.Source]; ok {
-				m.recordHistogram(name, cc.collector.(*metric.Histograms), labels, v)
-			} else {
-				level.Debug(m.logger).Log("msg", "source does not exist", "err", fmt.Sprintf("source: %s, does not exist", cc.cfg.Histogram.Source))
-			}
+			m.recordHistogram(name, cc.collector.(*metric.Histograms), e.Labels, v)
 		}
 	}
 }
 
-// Cleanup implements Stage.
-func (m *metricStage) Cleanup() {
+// stop implements stopper.
+func (m *metricStage) stop(_ context.Context) {
 	for _, cfgCollector := range m.metrics {
 		switch vec := cfgCollector.collector.(type) {
 		case *metric.Counters:
@@ -172,17 +172,15 @@ func (m *metricStage) Cleanup() {
 // recordCounter will update a counter metric
 func (m *metricStage) recordCounter(name string, counter *metric.Counters, labels model.LabelSet, v any) {
 	// If value matching is defined, make sure value matches.
-	if counter.Cfg.Value != "" {
+	if counter.Cfg.Common.Value != "" {
 		stringVal, err := getString(v)
 		if err != nil {
-			if Debug {
-				level.Debug(m.logger).Log("msg", "failed to convert extracted value to string, "+
-					"can't perform value comparison", "metric", name, "err",
-					fmt.Sprintf("can't convert %v to string", reflect.TypeOf(v)))
+			if debugEnabled(m.logger) {
+				m.logger.Debug("failed to convert extracted value to string, can't perform value comparison", "metric", name, "err", err, "type", reflect.TypeOf(v))
 			}
 			return
 		}
-		if counter.Cfg.Value != stringVal {
+		if counter.Cfg.Common.Value != stringVal {
 			return
 		}
 	}
@@ -193,9 +191,13 @@ func (m *metricStage) recordCounter(name string, counter *metric.Counters, label
 	case metric.CounterAdd:
 		f, err := getFloat(v)
 		if err != nil {
-			if Debug {
-				level.Debug(m.logger).Log("msg", "failed to convert extracted value to positive float", "metric", name, "err", err)
-			}
+			m.logger.Debug("failed to convert extracted value to positive float", "metric", name, "err", err)
+			return
+		}
+
+		// add panics on negative values.
+		if f < 0 {
+			m.logger.Debug("extracted value is negative, counters can only increase", "metric", name, "value", f)
 			return
 		}
 		counter.With(labels).Add(f)
@@ -205,17 +207,15 @@ func (m *metricStage) recordCounter(name string, counter *metric.Counters, label
 // recordGauge will update a gauge metric
 func (m *metricStage) recordGauge(name string, gauge *metric.Gauges, labels model.LabelSet, v any) {
 	// If value matching is defined, make sure value matches.
-	if gauge.Cfg.Value != "" {
+	if gauge.Cfg.Common.Value != "" {
 		stringVal, err := getString(v)
 		if err != nil {
-			if Debug {
-				level.Debug(m.logger).Log("msg", "failed to convert extracted value to string, "+
-					"can't perform value comparison", "metric", name, "err",
-					fmt.Sprintf("can't convert %v to string", reflect.TypeOf(v)))
+			if debugEnabled(m.logger) {
+				m.logger.Debug("failed to convert extracted value to string, can't perform value comparison", "metric", name, "err", err, "type", reflect.TypeOf(v))
 			}
 			return
 		}
-		if gauge.Cfg.Value != stringVal {
+		if gauge.Cfg.Common.Value != stringVal {
 			return
 		}
 	}
@@ -224,8 +224,8 @@ func (m *metricStage) recordGauge(name string, gauge *metric.Gauges, labels mode
 	case metric.GaugeSet:
 		f, err := getFloat(v)
 		if err != nil {
-			if Debug {
-				level.Debug(m.logger).Log("msg", "failed to convert extracted value to positive float", "metric", name, "err", err)
+			if debugEnabled(m.logger) {
+				m.logger.Debug("failed to convert extracted value to positive float", "metric", name, "err", err)
 			}
 			return
 		}
@@ -237,8 +237,8 @@ func (m *metricStage) recordGauge(name string, gauge *metric.Gauges, labels mode
 	case metric.GaugeAdd:
 		f, err := getFloat(v)
 		if err != nil {
-			if Debug {
-				level.Debug(m.logger).Log("msg", "failed to convert extracted value to positive float", "metric", name, "err", err)
+			if debugEnabled(m.logger) {
+				m.logger.Debug("failed to convert extracted value to positive float", "metric", name, "err", err)
 			}
 			return
 		}
@@ -246,8 +246,8 @@ func (m *metricStage) recordGauge(name string, gauge *metric.Gauges, labels mode
 	case metric.GaugeSub:
 		f, err := getFloat(v)
 		if err != nil {
-			if Debug {
-				level.Debug(m.logger).Log("msg", "failed to convert extracted value to positive float", "metric", name, "err", err)
+			if debugEnabled(m.logger) {
+				m.logger.Debug("failed to convert extracted value to positive float", "metric", name, "err", err)
 			}
 			return
 		}
@@ -258,24 +258,22 @@ func (m *metricStage) recordGauge(name string, gauge *metric.Gauges, labels mode
 // recordHistogram will update a Histogram metric
 func (m *metricStage) recordHistogram(name string, histogram *metric.Histograms, labels model.LabelSet, v any) {
 	// If value matching is defined, make sure value matches.
-	if histogram.Cfg.Value != "" {
+	if histogram.Cfg.Common.Value != "" {
 		stringVal, err := getString(v)
 		if err != nil {
-			if Debug {
-				level.Debug(m.logger).Log("msg", "failed to convert extracted value to string, "+
-					"can't perform value comparison", "metric", name, "err",
-					fmt.Sprintf("can't convert %v to string", reflect.TypeOf(v)))
+			if debugEnabled(m.logger) {
+				m.logger.Debug("failed to convert extracted value to string, can't perform value comparison", "metric", name, "err", err, "type", reflect.TypeOf(v))
 			}
 			return
 		}
-		if histogram.Cfg.Value != stringVal {
+		if histogram.Cfg.Common.Value != stringVal {
 			return
 		}
 	}
 	f, err := getFloat(v)
 	if err != nil {
-		if Debug {
-			level.Debug(m.logger).Log("msg", "failed to convert extracted value to float", "metric", name, "err", err)
+		if debugEnabled(m.logger) {
+			m.logger.Debug("failed to convert extracted value to float", "metric", name, "err", err)
 		}
 		return
 	}
@@ -330,4 +328,9 @@ func getFloatFromString(str string) (float64, error) {
 		return dur.Seconds(), nil
 	}
 	return dur, nil
+}
+
+// metricName returns the full Prometheus name of a metric.
+func metricName(c metric.CommonConfig) string {
+	return cmp.Or(c.Prefix, defaultMetricsPrefix) + c.Name
 }

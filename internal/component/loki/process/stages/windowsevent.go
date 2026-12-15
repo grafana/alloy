@@ -1,11 +1,11 @@
 package stages
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
-	"github.com/go-kit/log"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/util/strutil"
 )
@@ -25,7 +25,7 @@ func (e *WindowsEventConfig) Validate() error {
 	// TODO: add support for different validation schemes.
 	//nolint:staticcheck
 	if !model.LabelName(e.Source).IsValid() {
-		return fmt.Errorf(ErrInvalidLabelName, e.Source)
+		return fmt.Errorf(errInvalidLabelName, e.Source)
 	}
 	return nil
 }
@@ -34,54 +34,61 @@ func (e *WindowsEventConfig) SetToDefault() {
 	e.Source = defaultWindowsEventSource
 }
 
-type WindowsEventStage struct {
-	cfg    *WindowsEventConfig
-	logger log.Logger
+var _ entryProcessor = (*windowsEventStage)(nil)
 
-	keyReplacer   *strings.Replacer
-	valueReplacer *strings.Replacer
-}
-
-// Create a windowsevent stage, including validating any supplied configuration
-func newWindowsEventStage(logger log.Logger, cfg *WindowsEventConfig) Stage {
-	return &WindowsEventStage{
+// Create a windowsevent stage.
+func newWindowsEventStage(cfg *WindowsEventConfig, opts stageOpts) *windowsEventStage {
+	return &windowsEventStage{
+		next:          opts.next,
 		cfg:           cfg,
-		logger:        log.With(logger, "component", "stage", "type", "windowsevent"),
+		logger:        opts.slogger.With("stage", "windowsevent"),
 		keyReplacer:   strings.NewReplacer("\t", "", "\r", "", "\n", "", " ", ""),
 		valueReplacer: strings.NewReplacer("\t", "", "\r", "", "\n", ""),
 	}
 }
 
-func (w *WindowsEventStage) Run(in chan Entry) chan Entry {
-	out := make(chan Entry)
-	key := w.cfg.Source
-	go func() {
-		defer close(out)
-		for e := range in {
-			err := w.processEntry(e.Extracted, key)
-			if err != nil {
-				continue
-			}
-			out <- e
+type windowsEventStage struct {
+	next   nextFn
+	cfg    *WindowsEventConfig
+	logger *slog.Logger
+
+	keyReplacer   *strings.Replacer
+	valueReplacer *strings.Replacer
+}
+
+func (w *windowsEventStage) process(ctx context.Context, entries []Entry) error {
+	var dst int
+
+	for _, e := range entries {
+		e, err := w.processEntry(e)
+		if err != nil {
+			continue
 		}
-	}()
-	return out
+		entries[dst] = e
+		dst++
+	}
+
+	if dst == 0 {
+		return nil
+	}
+
+	return w.next(ctx, entries[:dst])
 }
 
 // Process a windows event message from extracted with the specified key, adding additional
 // entries into the extracted map.
-func (w *WindowsEventStage) processEntry(extracted map[string]any, key string) error {
-	value, ok := extracted[key]
+func (w *windowsEventStage) processEntry(e Entry) (Entry, error) {
+	value, ok := e.Extracted[w.cfg.Source]
 	if !ok {
-		if Debug {
-			level.Debug(w.logger).Log("msg", "source not in the extracted values", "source", key)
+		if debugEnabled(w.logger) {
+			w.logger.Debug("source not in the extracted values", "source", w.cfg.Source)
 		}
-		return nil
+		return e, nil
 	}
 	s, err := getString(value)
 	if err != nil {
-		level.Warn(w.logger).Log("msg", "invalid label value parsed", "value", value)
-		return err
+		w.logger.Warn("invalid label value parsed", "value", value)
+		return e, err
 	}
 
 	// Messages are expected to have sections that are split by empty lines.
@@ -89,7 +96,7 @@ func (w *WindowsEventStage) processEntry(extracted map[string]any, key string) e
 	for i, section := range sections {
 		// The first section is extracted as the description of the message.
 		if i == 0 {
-			ek, err := w.sanitizeKey(descriptionLabel, extracted)
+			ek, err := w.sanitizeKey(descriptionLabel, e.Extracted)
 			if err != nil {
 				w.logParseErr(err)
 				continue
@@ -99,7 +106,7 @@ func (w *WindowsEventStage) processEntry(extracted map[string]any, key string) e
 				w.logParseErr(err)
 				continue
 			}
-			extracted[ek] = ev
+			e.Extracted[ek] = ev
 			continue
 		}
 
@@ -144,7 +151,7 @@ func (w *WindowsEventStage) processEntry(extracted map[string]any, key string) e
 				ek = keyPrefix + "_" + ek
 			}
 
-			sanitizedKey, err := w.sanitizeKey(ek, extracted)
+			sanitizedKey, err := w.sanitizeKey(ek, e.Extracted)
 			if err != nil {
 				w.logParseErr(err)
 				continue
@@ -155,17 +162,16 @@ func (w *WindowsEventStage) processEntry(extracted map[string]any, key string) e
 				w.logParseErr(err)
 				continue
 			}
-			extracted[sanitizedKey] = sanitizedValue
+			e.Extracted[sanitizedKey] = sanitizedValue
 		}
 	}
-	if Debug {
-		level.Debug(w.logger).Log("msg", "extracted data debug in windowsevent stage",
-			"extracted data", fmt.Sprintf("%v", extracted))
+	if debugEnabled(w.logger) {
+		w.logger.Debug("extracted data debug in windowsevent stage", "extracted_data", e.Extracted)
 	}
-	return nil
+	return e, nil
 }
 
-func (w *WindowsEventStage) sanitizeKey(ekey string, extracted map[string]any) (string, error) {
+func (w *windowsEventStage) sanitizeKey(ekey string, extracted map[string]any) (string, error) {
 	k := w.keyReplacer.Replace(ekey)
 	// TODO: add support for different validation schemes.
 	//nolint:staticcheck
@@ -176,14 +182,13 @@ func (w *WindowsEventStage) sanitizeKey(ekey string, extracted map[string]any) (
 		k = strutil.SanitizeFullLabelName(k)
 	}
 	if _, ok := extracted[k]; ok && !w.cfg.OverwriteExisting {
-		level.Info(w.logger).Log("msg", "extracted key that already existed, appending _extracted to key",
-			"key", k)
+		w.logger.Info("extracted key that already existed, appending _extracted to key", "key", k)
 		k += "_extracted"
 	}
 	return k, nil
 }
 
-func (w *WindowsEventStage) sanitizeValue(evalue string) (string, error) {
+func (w *windowsEventStage) sanitizeValue(evalue string) (string, error) {
 	v := strings.TrimSpace(w.valueReplacer.Replace(evalue))
 	if !model.LabelValue(v).IsValid() {
 		return "", fmt.Errorf("invalid value parsed from message, value: %s", v)
@@ -191,13 +196,8 @@ func (w *WindowsEventStage) sanitizeValue(evalue string) (string, error) {
 	return v, nil
 }
 
-func (w *WindowsEventStage) logParseErr(err error) {
-	if Debug {
-		level.Debug(w.logger).Log("msg", err.Error())
+func (w *windowsEventStage) logParseErr(err error) {
+	if debugEnabled(w.logger) {
+		w.logger.Debug(err.Error())
 	}
-}
-
-// Cleanup implements Stage.
-func (*WindowsEventStage) Cleanup() {
-	// no-op
 }

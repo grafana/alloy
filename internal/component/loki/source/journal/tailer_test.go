@@ -1,201 +1,126 @@
-//go:build linux && cgo && promtail_journal_enabled
-
 package journal
 
-// This code is copied from Promtail (https://github.com/grafana/loki/commit/954df433e98f659d006ced52b23151cb5eb2fdfa) with minor edits. The target package is used to
-// configure and run the targets that can read journal entries and forward them
-// to other loki components.
-
 import (
-	"io"
-	"maps"
-	"math/rand"
-	"os"
+	"context"
+	"errors"
+	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/coreos/go-systemd/v22/sdjournal"
-	"github.com/go-kit/log"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/relabel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v2"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
+	"github.com/grafana/alloy/internal/component/common/loki/lokitest"
 	"github.com/grafana/alloy/internal/component/loki/source/internal/positions"
-	"github.com/grafana/alloy/internal/loki/promtail/scrapeconfig"
+	"github.com/grafana/alloy/internal/component/loki/source/journal/internal/sdjournal"
 )
 
-var randomGenerator *rand.Rand
-
-func initRandom() {
-	randomGenerator = rand.New(rand.NewSource(time.Now().UnixNano()))
-}
-
-var letters = []rune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
-
-func randName() string {
-	b := make([]rune, 10)
-	for i := range b {
-		b[i] = letters[randomGenerator.Intn(len(letters))] //#nosec G404 -- Generating random test data, fine.
-	}
-	return string(b)
-}
-
-type mockJournalReader struct {
-	config sdjournal.JournalReaderConfig
-	t      *testing.T
-}
-
-func newMockJournalReader(c sdjournal.JournalReaderConfig) (journalReader, error) {
-	return &mockJournalReader{config: c}, nil
-}
-
-func (r *mockJournalReader) Close() error {
-	return nil
-}
-
-func (r *mockJournalReader) Follow(until <-chan time.Time, writer io.Writer) error {
-	<-until
-	return nil
-}
-
-func newMockJournalEntry(entry *sdjournal.JournalEntry) journalEntryFunc {
-	return func(c sdjournal.JournalReaderConfig, cursor string) (*sdjournal.JournalEntry, error) {
-		return entry, nil
-	}
-}
-
-func (r *mockJournalReader) Write(fields map[string]string) {
-	allFields := make(map[string]string, len(fields))
-	maps.Copy(allFields, fields)
-
-	ts := uint64(time.Now().UnixNano())
-
-	_, err := r.config.Formatter(&sdjournal.JournalEntry{
-		Fields:             allFields,
-		MonotonicTimestamp: ts,
-		RealtimeTimestamp:  ts,
-	})
-	assert.NoError(r.t, err)
-}
-
 func TestTailer(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
+	t.Run("plain text", func(t *testing.T) {
+		runTailerTest(t, func(t *testing.T, batcher loki.Batcher, received func() []loki.Entry) {
+			pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+				Path: filepath.Join(t.TempDir(), "positions.yml"),
+			})
+			require.NoError(t, err)
+			defer pos.Stop()
 
-	initRandom()
-	dirName := filepath.Join(os.TempDir(), randName())
-	positionsFileName := dirName + "/positions.yml"
+			rcs := []*relabel.Config{
+				{
+					SourceLabels:         model.LabelNames{"__journal_priority_keyword"},
+					Separator:            ";",
+					Regex:                relabel.MustNewRegexp("(.*)"),
+					TargetLabel:          "level",
+					Replacement:          "$1",
+					Action:               relabel.Replace,
+					NameValidationScheme: model.LegacyValidation,
+				},
+			}
 
-	// Set the sync period to a really long value, to guarantee the sync timer
-	// never runs, this way we know everything saved was done through channel
-	// notifications when target.stop() was called.
-	ps, err := positions.New(logger, positions.Config{
-		SyncPeriod:    10 * time.Second,
-		PositionsFile: positionsFileName,
+			j := newFakeJournal()
+			j.Write(map[string]string{
+				"MESSAGE":  "ping",
+				"PRIORITY": "3",
+			})
+
+			tailer := newTailerWithJournal(tailerOptions{
+				logger:  slog.New(slog.DiscardHandler),
+				metrics: newMetrics(prometheus.NewRegistry()),
+				id:      "test",
+				batcher: batcher,
+				pos:     pos,
+				rcs:     rcs,
+			}, j)
+			tailer.Start()
+			defer tailer.Stop()
+
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				entries := received()
+				require.Len(c, entries, 1)
+				require.Equal(c, "ping", entries[0].Line)
+				require.Equal(c, model.LabelSet{"job": "test", "level": "error"}, entries[0].Labels)
+				require.Equal(c, "1", pos.GetString(positions.CursorKey("test"), ""))
+			}, 3*time.Second, 100*time.Millisecond)
+		})
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	handler := loki.NewCollectingHandler()
-	defer handler.Stop()
+	t.Run("parsing error", func(t *testing.T) {
+		runTailerTest(t, func(t *testing.T, batcher loki.Batcher, received func() []loki.Entry) {
+			pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+				Path: filepath.Join(t.TempDir(), "positions.yml"),
+			})
+			require.NoError(t, err)
+			defer pos.Stop()
 
-	relabelCfg := `
-- source_labels: ['__journal_code_file']
-  regex: 'journaltarget_test\.go'
-  action: 'keep'
-- source_labels: ['__journal_code_file']
-  target_label: 'code_file'`
+			registry := prometheus.NewRegistry()
+			rcs := []*relabel.Config{
+				{
+					Separator:            ";",
+					Regex:                relabel.MustNewRegexp("job"),
+					Replacement:          "$1",
+					Action:               relabel.LabelDrop,
+					NameValidationScheme: model.LegacyValidation,
+				},
+			}
 
-	relabels := parseRelabelRules(t, relabelCfg)
-	registry := prometheus.NewRegistry()
-	jt, err := newTailerWithReader(newMetrics(registry), logger, handler.Receiver(), ps, "test", relabels,
-		&scrapeconfig.JournalTargetConfig{}, newMockJournalReader, newMockJournalEntry(nil))
-	require.NoError(t, err)
+			j := newFakeJournal()
+			tailer := newTailerWithJournal(tailerOptions{
+				logger:  slog.New(slog.DiscardHandler),
+				metrics: newMetrics(registry),
+				id:      "test",
+				batcher: batcher,
+				pos:     pos,
+				rcs:     rcs,
+			}, j)
+			tailer.Start()
+			defer tailer.Stop()
 
-	r := jt.r.(*mockJournalReader)
-	r.t = t
+			// No labels but correct message
+			for range 10 {
+				j.Write(map[string]string{
+					"MESSAGE":   "ping",
+					"CODE_FILE": "journaltarget_test.go",
+				})
+			}
 
-	for range 10 {
-		r.Write(map[string]string{
-			"MESSAGE":   "ping",
-			"CODE_FILE": "journaltarget_test.go",
-		})
-		assert.NoError(t, err)
-	}
-	require.NoError(t, jt.Stop())
+			// No labels and no message
+			for range 10 {
+				j.Write(map[string]string{
+					"CODE_FILE": "journaltarget_test.go",
+				})
+			}
 
-	expectedMetrics := `# HELP loki_source_journal_target_lines_total Total number of successful journal lines read
-	# TYPE loki_source_journal_target_lines_total counter
-	loki_source_journal_target_lines_total 10
-	`
-
-	if err := testutil.GatherAndCompare(registry,
-		strings.NewReader(expectedMetrics)); err != nil {
-		t.Fatalf("mismatch metrics: %v", err)
-	}
-	assert.Len(t, handler.Received(), 10)
-}
-
-func TestTailerParsingErrors(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
-
-	initRandom()
-	dirName := filepath.Join(os.TempDir(), randName())
-	positionsFileName := dirName + "/positions.yml"
-
-	// Set the sync period to a really long value, to guarantee the sync timer
-	// never runs, this way we know everything saved was done through channel
-	// notifications when target.stop() was called.
-	ps, err := positions.New(logger, positions.Config{
-		SyncPeriod:    10 * time.Second,
-		PositionsFile: positionsFileName,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	handler := loki.NewCollectingHandler()
-	defer handler.Stop()
-
-	// We specify no relabel rules, so that we end up with an empty labelset
-	var relabels []*relabel.Config
-
-	registry := prometheus.NewRegistry()
-	jt, err := newTailerWithReader(newMetrics(registry), logger, handler.Receiver(), ps, "test", relabels,
-		&scrapeconfig.JournalTargetConfig{}, newMockJournalReader, newMockJournalEntry(nil))
-	require.NoError(t, err)
-
-	r := jt.r.(*mockJournalReader)
-	r.t = t
-
-	// No labels but correct message
-	for range 10 {
-		r.Write(map[string]string{
-			"MESSAGE":   "ping",
-			"CODE_FILE": "journaltarget_test.go",
-		})
-		assert.NoError(t, err)
-	}
-
-	// No labels and no message
-	for range 10 {
-		r.Write(map[string]string{
-			"CODE_FILE": "journaltarget_test.go",
-		})
-		assert.NoError(t, err)
-	}
-	require.NoError(t, jt.Stop())
-
-	expectedMetrics := `# HELP loki_source_journal_target_lines_total Total number of successful journal lines read
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				expectedMetrics := `# HELP loki_source_journal_target_lines_total Total number of successful journal lines read
 	# TYPE loki_source_journal_target_lines_total counter
 	loki_source_journal_target_lines_total 0
 	# HELP loki_source_journal_target_parsing_errors_total Total number of parsing errors while reading journal messages
@@ -203,244 +128,391 @@ func TestTailerParsingErrors(t *testing.T) {
 	loki_source_journal_target_parsing_errors_total{error="empty_labels"} 10
 	loki_source_journal_target_parsing_errors_total{error="no_message"} 10
 	`
-
-	if err := testutil.GatherAndCompare(registry,
-		strings.NewReader(expectedMetrics)); err != nil {
-		t.Fatalf("mismatch metrics: %v", err)
-	}
-
-	assert.Len(t, handler.Received(), 0)
-}
-
-func TestTailer_JSON(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
-
-	initRandom()
-	dirName := filepath.Join(os.TempDir(), randName())
-	positionsFileName := dirName + "/positions.yml"
-
-	// Set the sync period to a really long value, to guarantee the sync timer
-	// never runs, this way we know everything saved was done through channel
-	// notifications when target.stop() was called.
-	ps, err := positions.New(logger, positions.Config{
-		SyncPeriod:    10 * time.Second,
-		PositionsFile: positionsFileName,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	handler := loki.NewCollectingHandler()
-	defer handler.Stop()
-
-	relabelCfg := `
-- source_labels: ['__journal_code_file']
-  regex: 'journaltarget_test\.go'
-  action: 'keep'
-- source_labels: ['__journal_code_file']
-  target_label: 'code_file'`
-	relabels := parseRelabelRules(t, relabelCfg)
-	cfg := &scrapeconfig.JournalTargetConfig{JSON: true}
-
-	jt, err := newTailerWithReader(newMetrics(prometheus.NewRegistry()), logger, handler.Receiver(), ps, "test", relabels,
-		cfg, newMockJournalReader, newMockJournalEntry(nil))
-	require.NoError(t, err)
-
-	r := jt.r.(*mockJournalReader)
-	r.t = t
-
-	for range 10 {
-		r.Write(map[string]string{
-			"MESSAGE":     "ping",
-			"CODE_FILE":   "journaltarget_test.go",
-			"OTHER_FIELD": "foobar",
+				require.NoError(c, testutil.GatherAndCompare(registry, strings.NewReader(expectedMetrics)))
+				require.Len(c, received(), 0)
+				require.Equal(c, "20", pos.GetString(positions.CursorKey("test"), ""))
+			}, 3*time.Second, 100*time.Millisecond)
 		})
-		assert.NoError(t, err)
+	})
 
+	t.Run("json messages", func(t *testing.T) {
+		runTailerTest(t, func(t *testing.T, batcher loki.Batcher, received func() []loki.Entry) {
+			pos := positions.NewNop()
+
+			registry := prometheus.NewRegistry()
+
+			// Keep only entries from this code file, and copy the code file into a
+			// real label so the entry isn't dropped for having no labels.
+			rcs := []*relabel.Config{
+				{
+					SourceLabels:         model.LabelNames{"__journal_code_file"},
+					Separator:            ";",
+					Regex:                relabel.MustNewRegexp(`journaltarget_test\.go`),
+					Replacement:          "$1",
+					Action:               relabel.Keep,
+					NameValidationScheme: model.LegacyValidation,
+				},
+				{
+					SourceLabels:         model.LabelNames{"__journal_code_file"},
+					Separator:            ";",
+					Regex:                relabel.MustNewRegexp("(.*)"),
+					TargetLabel:          "code_file",
+					Replacement:          "$1",
+					Action:               relabel.Replace,
+					NameValidationScheme: model.LegacyValidation,
+				},
+			}
+
+			j := newFakeJournal()
+
+			const numMessages = 10
+			for range numMessages {
+				j.Write(map[string]string{
+					"MESSAGE":     "ping",
+					"CODE_FILE":   "journaltarget_test.go",
+					"OTHER_FIELD": "foobar",
+				})
+			}
+
+			tailer := newTailerWithJournal(tailerOptions{
+				logger:  slog.New(slog.DiscardHandler),
+				metrics: newMetrics(registry),
+				id:      "test",
+				batcher: batcher,
+				pos:     pos,
+				rcs:     rcs,
+				asJSON:  true,
+			}, j)
+			tailer.Start()
+			defer tailer.Stop()
+
+			// asJSON marshals every field of the entry into the line.
+			expectMsg := `{"CODE_FILE":"journaltarget_test.go","MESSAGE":"ping","OTHER_FIELD":"foobar"}`
+
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				entries := received()
+				require.Len(c, entries, numMessages)
+				for i := range entries {
+					require.Equal(c, expectMsg, entries[i].Line)
+				}
+			}, 3*time.Second, 100*time.Millisecond)
+		})
+	})
+}
+
+func TestTailerV2(t *testing.T) {
+	type testCase struct {
+		name          string
+		failNext      error
+		expectedLines []string
+		expectedCalls int
 	}
-	expectMsg := `{"CODE_FILE":"journaltarget_test.go","MESSAGE":"ping","OTHER_FIELD":"foobar"}`
-	require.NoError(t, jt.Stop())
 
-	entries := handler.Received()
-	assert.Len(t, entries, 10)
-	for i := range 10 {
-		require.Equal(t, expectMsg, entries[i].Line)
+	tests := []testCase{
+		{
+			name:          "retries entry when consumer has stopped",
+			failNext:      loki.ErrConsumerStopped,
+			expectedLines: []string{"first", "second"},
+			expectedCalls: 3,
+		},
+		{
+			name:          "drops entry on unexpected error",
+			failNext:      errors.New("unexpected"),
+			expectedLines: []string{"second"},
+			expectedCalls: 2,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+				Path: filepath.Join(t.TempDir(), "positions.yml"),
+			})
+			require.NoError(t, err)
+			defer pos.Stop()
+
+			consumer := lokitest.NewCollectingConsumer()
+			defer consumer.Stop()
+			consumer.FailNext(tc.failNext)
+
+			j := newFakeJournal()
+			j.Write(map[string]string{"MESSAGE": "first"})
+			j.Write(map[string]string{"MESSAGE": "second"})
+
+			tailer := newTailerWithJournal(tailerOptions{
+				logger:  slog.New(slog.DiscardHandler),
+				metrics: newMetrics(prometheus.NewRegistry()),
+				id:      "test",
+				// Batch size 1 so each entry is sent in its own Consume call.
+				batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 1),
+				pos:     pos,
+			}, j)
+			tailer.Start()
+			defer tailer.Stop()
+
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				entries := consumer.Entries()
+				require.Len(c, entries, len(tc.expectedLines))
+				for i := range entries {
+					require.Equal(c, tc.expectedLines[i], entries[i].Line)
+				}
+				require.Equal(c, tc.expectedCalls, consumer.ConsumeCalls())
+				require.Equal(c, "2", pos.GetString(positions.CursorKey("test"), ""))
+			}, 3*time.Second, 10*time.Millisecond)
+		})
+	}
+
+	t.Run("stop while retrying", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		var calls atomic.Int64
+		consumer := lokitest.ConsumerFunc(func(_ context.Context, _ loki.Batch) error {
+			calls.Add(1)
+			return loki.ErrConsumerStopped
+		})
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "ping"})
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 100),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+
+		require.Eventually(t, func() bool {
+			return calls.Load() > 1
+		}, 3*time.Second, 10*time.Millisecond)
+
+		done := make(chan struct{})
+		go func() {
+			tailer.Stop()
+			close(done)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("tailer did not stop while retrying")
+		}
+
+		require.Equal(t, "", pos.GetString(positions.CursorKey("test"), ""))
+	})
+
+	t.Run("flushes when batch is full", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		consumer := lokitest.NewCollectingConsumer()
+		defer consumer.Stop()
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "first"})
+		j.Write(map[string]string{"MESSAGE": "second"})
+		j.Write(map[string]string{"MESSAGE": "third"})
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 2),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+		defer tailer.Stop()
+
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			batches := consumer.Batches()
+			require.Len(c, batches, 2)
+			require.Equal(c, 2, batches[0].EntryLen())
+			require.Equal(c, "first", batches[0].Streams()[0].Entries[0].Line)
+			require.Equal(c, "second", batches[0].Streams()[0].Entries[1].Line)
+			require.Equal(c, 1, batches[1].EntryLen())
+			require.Equal(c, "third", batches[1].Streams()[0].Entries[0].Line)
+			require.Equal(c, "3", pos.GetString(positions.CursorKey("test"), ""))
+		}, 3*time.Second, 10*time.Millisecond)
+	})
+
+	t.Run("flushes on read error", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		consumer := lokitest.NewCollectingConsumer()
+		defer consumer.Stop()
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "first"})
+		j.Write(map[string]string{"MESSAGE": "second"})
+		j.FailAt(1, errors.New("read error"))
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 100),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+		defer tailer.Stop()
+
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			batches := consumer.Batches()
+			require.Len(c, batches, 2)
+			require.Equal(c, 1, batches[0].EntryLen())
+			require.Equal(c, "first", batches[0].Streams()[0].Entries[0].Line)
+			require.Equal(c, 1, batches[1].EntryLen())
+			require.Equal(c, "second", batches[1].Streams()[0].Entries[0].Line)
+			require.Equal(c, "2", pos.GetString(positions.CursorKey("test"), ""))
+		}, 3*time.Second, 10*time.Millisecond)
+	})
+
+	t.Run("stop before flush does not store cursor of skipped entries", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		var calls atomic.Int64
+		consumer := lokitest.ConsumerFunc(func(ctx context.Context, _ loki.Batch) error {
+			calls.Add(1)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "first"})
+		// Skipped since it has no MESSAGE field.
+		j.Write(map[string]string{"CODE_FILE": "journaltarget_test.go"})
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 100),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+
+		require.Eventually(t, func() bool {
+			return calls.Load() == 1
+		}, 3*time.Second, 10*time.Millisecond)
+
+		tailer.Stop()
+
+		require.Equal(t, "", pos.GetString(positions.CursorKey("test"), ""))
+	})
+}
+
+func runTailerTest(t *testing.T, run func(t *testing.T, batcher loki.Batcher, received func() []loki.Entry)) {
+	t.Helper()
+
+	t.Run("pipeline v1", func(t *testing.T) {
+		recv := lokitest.NewCollectingReceiver()
+		defer recv.Stop()
+		run(t, loki.NewBatcherV1(loki.NewFanout([]loki.LogsReceiver{recv})), recv.Entries)
+	})
+
+	t.Run("pipeline v2", func(t *testing.T) {
+		consumer := lokitest.NewCollectingConsumer()
+		defer consumer.Stop()
+		run(t, loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 100), consumer.Entries)
+	})
+}
+
+var _ journal = (*fakeJournal)(nil)
+
+func newFakeJournal() *fakeJournal {
+	return &fakeJournal{
+		written: make(chan struct{}, 1),
 	}
 }
 
-func TestTailer_Since(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
+type fakeJournal struct {
+	written chan struct{}
 
-	initRandom()
-	dirName := filepath.Join(os.TempDir(), randName())
-	positionsFileName := dirName + "/positions.yml"
+	mut     sync.Mutex
+	readpos int
+	entries [][]sdjournal.Field
+	cursors []string
 
-	// Set the sync period to a really long value, to guarantee the sync timer
-	// never runs, this way we know everything saved was done through channel
-	// notifications when target.stop() was called.
-	ps, err := positions.New(logger, positions.Config{
-		SyncPeriod:    10 * time.Second,
-		PositionsFile: positionsFileName,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	handler := loki.NewCollectingHandler()
-	defer handler.Stop()
-
-	cfg := scrapeconfig.JournalTargetConfig{
-		MaxAge: "4h",
-	}
-
-	jt, err := newTailerWithReader(newMetrics(prometheus.NewRegistry()), logger, handler.Receiver(), ps, "test", nil,
-		&cfg, newMockJournalReader, newMockJournalEntry(nil))
-	require.NoError(t, err)
-
-	r := jt.r.(*mockJournalReader)
-	require.Equal(t, r.config.Since, -1*time.Hour*4)
+	failAt  int
+	failErr error
 }
 
-func TestTailer_Cursor_TooOld(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
-
-	initRandom()
-	dirName := filepath.Join(os.TempDir(), randName())
-	positionsFileName := dirName + "/positions.yml"
-
-	// Set the sync period to a really long value, to guarantee the sync timer
-	// never runs, this way we know everything saved was done through channel
-	// notifications when target.stop() was called.
-	ps, err := positions.New(logger, positions.Config{
-		SyncPeriod:    10 * time.Second,
-		PositionsFile: positionsFileName,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ps.PutString("journal-test", "", "foobar")
-
-	handler := loki.NewCollectingHandler()
-	defer handler.Stop()
-
-	cfg := scrapeconfig.JournalTargetConfig{}
-
-	entryTs := time.Date(1980, time.July, 3, 12, 0, 0, 0, time.UTC)
-	journalEntry := newMockJournalEntry(&sdjournal.JournalEntry{
-		Cursor:            "foobar",
-		Fields:            nil,
-		RealtimeTimestamp: uint64(entryTs.UnixNano()),
-	})
-
-	jt, err := newTailerWithReader(newMetrics(prometheus.NewRegistry()), logger, handler.Receiver(), ps, "test", nil,
-		&cfg, newMockJournalReader, journalEntry)
-	require.NoError(t, err)
-
-	r := jt.r.(*mockJournalReader)
-	require.Equal(t, r.config.Since, -1*time.Hour*7)
+// FailAt makes Next return err once, when readpos entries have been read.
+func (f *fakeJournal) FailAt(readpos int, err error) {
+	f.mut.Lock()
+	defer f.mut.Unlock()
+	f.failAt = readpos
+	f.failErr = err
 }
 
-func TestTailer_Cursor_NotTooOld(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
-
-	initRandom()
-	dirName := filepath.Join(os.TempDir(), randName())
-	positionsFileName := dirName + "/positions.yml"
-
-	// Set the sync period to a really long value, to guarantee the sync timer
-	// never runs, this way we know everything saved was done through channel
-	// notifications when target.stop() was called.
-	ps, err := positions.New(logger, positions.Config{
-		SyncPeriod:    10 * time.Second,
-		PositionsFile: positionsFileName,
-	})
-	if err != nil {
-		t.Fatal(err)
+// Next implements journal.
+func (f *fakeJournal) Next() ([]sdjournal.Field, string, error) {
+	f.mut.Lock()
+	defer f.mut.Unlock()
+	if f.failErr != nil && f.readpos == f.failAt {
+		err := f.failErr
+		f.failErr = nil
+		return nil, "", err
 	}
-	ps.PutString(positions.CursorKey("test"), "", "foobar")
 
-	handler := loki.NewCollectingHandler()
-	defer handler.Stop()
+	if f.readpos > len(f.entries)-1 {
+		return nil, "", sdjournal.ErrNoData
+	}
 
-	cfg := scrapeconfig.JournalTargetConfig{}
-
-	entryTs := time.Now().Add(-time.Hour)
-	journalEntry := newMockJournalEntry(&sdjournal.JournalEntry{
-		Cursor:            "foobar",
-		Fields:            nil,
-		RealtimeTimestamp: uint64(entryTs.UnixNano() / int64(time.Microsecond)),
-	})
-
-	jt, err := newTailerWithReader(newMetrics(prometheus.NewRegistry()), logger, handler.Receiver(), ps, "test", nil,
-		&cfg, newMockJournalReader, journalEntry)
-	require.NoError(t, err)
-
-	r := jt.r.(*mockJournalReader)
-	require.Equal(t, r.config.Since, time.Duration(0))
-	require.Equal(t, r.config.Cursor, "foobar")
+	entries, cursor := f.entries[f.readpos], f.cursors[f.readpos]
+	f.readpos += 1
+	return entries, cursor, nil
 }
 
-func Test_MakeJournalFields(t *testing.T) {
-	entryFields := map[string]string{
-		"CODE_FILE":   "journaltarget_test.go",
-		"OTHER_FIELD": "foobar",
-		"PRIORITY":    "6",
-	}
-	receivedFields := makeJournalFields(entryFields)
-	expectedFields := map[string]string{
-		"__journal_code_file":        "journaltarget_test.go",
-		"__journal_other_field":      "foobar",
-		"__journal_priority":         "6",
-		"__journal_priority_keyword": "info",
-	}
-	assert.Equal(t, expectedFields, receivedFields)
+// Realtime implements journal.
+func (f *fakeJournal) Realtime() (time.Time, error) {
+	return time.Time{}, nil
 }
 
-func TestTailer_Matches(t *testing.T) {
-	w := log.NewSyncWriter(os.Stderr)
-	logger := log.NewLogfmtLogger(w)
-
-	initRandom()
-	dirName := filepath.Join(os.TempDir(), randName())
-	positionsFileName := dirName + "/positions.yml"
-
-	// Set the sync period to a really long value, to guarantee the sync timer
-	// never runs, this way we know everything saved was done through channel
-	// notifications when target.stop() was called.
-	ps, err := positions.New(logger, positions.Config{
-		SyncPeriod:    10 * time.Second,
-		PositionsFile: positionsFileName,
-	})
-	if err != nil {
-		t.Fatal(err)
+func (f *fakeJournal) Wait(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.written:
+		return nil
 	}
-
-	handler := loki.NewCollectingHandler()
-
-	cfg := scrapeconfig.JournalTargetConfig{
-		Matches: "UNIT=foo.service PRIORITY=1",
-	}
-
-	jt, err := newTailerWithReader(newMetrics(prometheus.NewRegistry()), logger, handler.Receiver(), ps, "test", nil,
-		&cfg, newMockJournalReader, newMockJournalEntry(nil))
-	require.NoError(t, err)
-
-	r := jt.r.(*mockJournalReader)
-	matches := []sdjournal.Match{{Field: "UNIT", Value: "foo.service"}, {Field: "PRIORITY", Value: "1"}}
-	require.Equal(t, r.config.Matches, matches)
-	handler.Stop()
 }
 
-func parseRelabelRules(t *testing.T, s string) []*relabel.Config {
-	var relabels []*relabel.Config
-	err := yaml.Unmarshal([]byte(s), &relabels)
-	require.NoError(t, err)
-	for i := range relabels {
-		relabels[i].NameValidationScheme = model.LegacyValidation
+func (f *fakeJournal) Close() {}
+
+func (f *fakeJournal) Write(fields map[string]string) {
+	f.mut.Lock()
+	defer f.mut.Unlock()
+
+	var entry []sdjournal.Field
+
+	for k, v := range fields {
+		entry = append(entry, sdjournal.Field{
+			Name:  k,
+			Value: v,
+		})
 	}
-	return relabels
+
+	f.entries = append(f.entries, entry)
+	f.cursors = append(f.cursors, strconv.Itoa(len(f.entries)))
+	select {
+	case f.written <- struct{}{}:
+	default:
+	}
 }

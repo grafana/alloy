@@ -1,25 +1,23 @@
 package stages
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"reflect"
 
-	"github.com/go-kit/log"
 	"github.com/jmespath-community/go-jmespath"
 	"github.com/oschwald/geoip2-golang"
 	"github.com/oschwald/maxminddb-golang"
-	"github.com/prometheus/common/model"
-
-	"github.com/grafana/alloy/internal/runtime/logging/level"
 )
 
 var (
-	ErrEmptyDBPathGeoIPStageConfig          = errors.New("db path cannot be empty")
-	ErrEmptySourceGeoIPStageConfig          = errors.New("source cannot be empty")
-	ErrEmptyDBTypeGeoIPStageConfig          = errors.New("db type should be either city or asn")
-	ErrEmptyDBTypeAndValuesGeoIPStageConfig = errors.New("db type or values need to be set")
+	errEmptyDBPathGeoIPStageConfig          = errors.New("db path cannot be empty")
+	errEmptySourceGeoIPStageConfig          = errors.New("source cannot be empty")
+	errEmptyDBTypeGeoIPStageConfig          = errors.New("db type should be either city or asn")
+	errEmptyDBTypeAndValuesGeoIPStageConfig = errors.New("db type or values need to be set")
 )
 
 type GeoIPFields int
@@ -64,20 +62,20 @@ type GeoIPConfig struct {
 
 func validateGeoIPConfig(c GeoIPConfig) (map[string]jmespath.JMESPath, error) {
 	if c.DB == "" {
-		return nil, ErrEmptyDBPathGeoIPStageConfig
+		return nil, errEmptyDBPathGeoIPStageConfig
 	}
 	if c.Source != nil && *c.Source == "" {
-		return nil, ErrEmptySourceGeoIPStageConfig
+		return nil, errEmptySourceGeoIPStageConfig
 	}
 
 	if c.DBType == "" && c.CustomLookups == nil {
-		return nil, ErrEmptyDBTypeAndValuesGeoIPStageConfig
+		return nil, errEmptyDBTypeAndValuesGeoIPStageConfig
 	}
 
 	switch c.DBType {
 	case "", "asn", "city", "country":
 	default:
-		return nil, ErrEmptyDBTypeGeoIPStageConfig
+		return nil, errEmptyDBTypeGeoIPStageConfig
 	}
 
 	if c.CustomLookups == nil {
@@ -96,13 +94,18 @@ func validateGeoIPConfig(c GeoIPConfig) (map[string]jmespath.JMESPath, error) {
 
 		expressions[key], err = jmespath.Compile(jmes)
 		if err != nil {
-			return nil, errors.New(ErrCouldNotCompileJMES)
+			return nil, errCouldNotCompileJMES
 		}
 	}
 	return expressions, nil
 }
 
-func newGeoIPStage(logger log.Logger, config GeoIPConfig) (Stage, error) {
+var (
+	_ entryProcessor = (*geoIPStage)(nil)
+	_ stopper        = (*geoIPStage)(nil)
+)
+
+func newGeoIPStage(config GeoIPConfig, opts stageOpts) (*geoIPStage, error) {
 	valuesExpressions, err := validateGeoIPConfig(config)
 	if err != nil {
 		return nil, err
@@ -114,60 +117,51 @@ func newGeoIPStage(logger log.Logger, config GeoIPConfig) (Stage, error) {
 	}
 
 	return &geoIPStage{
+		next:              opts.next,
 		mmdb:              mmdb,
-		logger:            logger,
+		logger:            opts.slogger.With("stage", "geoip"),
 		cfgs:              config,
 		valuesExpressions: valuesExpressions,
 	}, nil
 }
 
 type geoIPStage struct {
-	logger            log.Logger
+	next              nextFn
+	logger            *slog.Logger
 	mmdb              *maxminddb.Reader
 	cfgs              GeoIPConfig
 	valuesExpressions map[string]jmespath.JMESPath
 }
 
-// Run implements Stage
-func (g *geoIPStage) Run(in chan Entry) chan Entry {
-	out := make(chan Entry)
-	go func() {
-		defer close(out)
-		defer g.close()
-		for e := range in {
-			g.process(e.Labels, e.Extracted)
-			out <- e
-		}
-	}()
-	return out
+func (g *geoIPStage) process(ctx context.Context, entries []Entry) error {
+	for i := range entries {
+		entries[i] = g.processEntry(entries[i])
+	}
+	return g.next(ctx, entries)
 }
 
-// Cleanup implements Stage.
-func (*geoIPStage) Cleanup() {
-	// no-op
-}
-
-func (g *geoIPStage) process(_ model.LabelSet, extracted map[string]any) {
+func (g *geoIPStage) processEntry(e Entry) Entry {
 	var ip net.IP
 	if g.cfgs.Source != nil {
-		if _, ok := extracted[*g.cfgs.Source]; !ok {
-			if Debug {
-				level.Debug(g.logger).Log("msg", "source does not exist in the set of extracted values", "source", *g.cfgs.Source)
+		source := *g.cfgs.Source
+		if _, ok := e.Extracted[source]; !ok {
+			if debugEnabled(g.logger) {
+				g.logger.Debug("source does not exist in the set of extracted values", "source", *g.cfgs.Source)
 			}
-			return
+			return e
 		}
 
-		value, err := getString(extracted[*g.cfgs.Source])
+		value, err := getString(e.Extracted[source])
 		if err != nil {
-			if Debug {
-				level.Debug(g.logger).Log("msg", "failed to convert source value to string", "source", *g.cfgs.Source, "err", err, "type", reflect.TypeOf(extracted[*g.cfgs.Source]))
+			if debugEnabled(g.logger) {
+				g.logger.Debug("failed to convert source value to string", "source", *g.cfgs.Source, "err", err, "type", reflect.TypeOf(e.Extracted[source]))
 			}
-			return
+			return e
 		}
 		ip = net.ParseIP(value)
 		if ip == nil {
-			level.Error(g.logger).Log("msg", "source is not an ip", "source", value)
-			return
+			g.logger.Error("source is not an ip", "source", value)
+			return e
 		}
 	}
 	if g.cfgs.DBType != "" {
@@ -176,38 +170,41 @@ func (g *geoIPStage) process(_ model.LabelSet, extracted map[string]any) {
 			var record geoip2.City
 			err := g.mmdb.Lookup(ip, &record)
 			if err != nil {
-				level.Error(g.logger).Log("msg", "unable to get City record for the ip", "err", err, "ip", ip)
-				return
+				g.logger.Error("unable to get City record for the ip", "err", err, "ip", ip)
+				return e
 			}
-			g.populateExtractedWithCityData(extracted, &record)
+			g.populateExtractedWithCityData(e.Extracted, &record)
 		case "asn":
 			var record geoip2.ASN
 			err := g.mmdb.Lookup(ip, &record)
 			if err != nil {
-				level.Error(g.logger).Log("msg", "unable to get ASN record for the ip", "err", err, "ip", ip)
-				return
+				g.logger.Error("unable to get ASN record for the ip", "err", err, "ip", ip)
+				return e
 			}
-			g.populateExtractedWithASNData(extracted, &record)
+			g.populateExtractedWithASNData(e.Extracted, &record)
 		case "country":
 			var record geoip2.Country
 			err := g.mmdb.Lookup(ip, &record)
 			if err != nil {
-				level.Error(g.logger).Log("msg", "unable to get Country record for the ip", "err", err, "ip", ip)
-				return
+				g.logger.Error("unable to get Country record for the ip", "err", err, "ip", ip)
+				return e
 			}
-			g.populateExtractedWithCountryData(extracted, &record)
+			g.populateExtractedWithCountryData(e.Extracted, &record)
 		default:
-			level.Error(g.logger).Log("msg", "unknown database type")
+			g.logger.Error("unknown database type")
 		}
 	}
 	if g.valuesExpressions != nil {
-		g.populateExtractedWithCustomFields(ip, extracted)
+		g.populateExtractedWithCustomFields(ip, e.Extracted)
 	}
+
+	return e
 }
 
-func (g *geoIPStage) close() {
+// stop implements stopper.
+func (g *geoIPStage) stop(_ context.Context) {
 	if err := g.mmdb.Close(); err != nil {
-		level.Error(g.logger).Log("msg", "error while closing mmdb", "err", err)
+		g.logger.Error("error while closing mmdb", "err", err)
 	}
 }
 
@@ -322,19 +319,19 @@ func (g *geoIPStage) populateExtractedWithCountryData(extracted map[string]any, 
 func (g *geoIPStage) populateExtractedWithCustomFields(ip net.IP, extracted map[string]any) {
 	var record any
 	if err := g.mmdb.Lookup(ip, &record); err != nil {
-		level.Error(g.logger).Log("msg", "unable to lookup record for the ip", "err", err, "ip", ip)
+		g.logger.Error("unable to lookup record for the ip", "err", err, "ip", ip)
 		return
 	}
 
 	for key, expr := range g.valuesExpressions {
 		r, err := expr.Search(record)
 		if err != nil {
-			level.Error(g.logger).Log("msg", "failed to search JMES expression", "err", err)
+			g.logger.Error("failed to search JMES expression", "err", err)
 			continue
 		}
 		if r == nil {
-			if Debug {
-				level.Debug(g.logger).Log("msg", "failed find a result with JMES expression", "key", key)
+			if debugEnabled(g.logger) {
+				g.logger.Debug("failed find a result with JMES expression", "key", key)
 			}
 			continue
 		}

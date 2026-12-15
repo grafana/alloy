@@ -61,7 +61,6 @@ You can use the following arguments with `otelcol.connector.servicegraph`:
 | Name                             | Type             | Description                                                                              | Default                                                                                                                      | Required |
 |----------------------------------|------------------|------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|----------|
 | `cache_loop`                     | `duration`       | Configures how often to delete series which have not been updated.                       | `"1m"`                                                                                                                       | no       |
-| `database_name_attribute`        | `string`         | (Deprecated) The attribute name used to identify the database name from span attributes. | `"db.name"`                                                                                                                  | no       |
 | `database_name_attributes`       | `list(string)`   | The list of attribute names used to identify the database name from span attributes.     | `["db.name"]`                                                                                                                | no       |
 | `dimensions`                     | `list(string)`   | A list of dimensions to add with the default dimensions.                                 | `[]`                                                                                                                         | no       |
 | `exponential_histogram_max_size` | `list(string)`   | the maximum number of buckets per positive or negative number range.                     | `[]`                                                                                                                         | no       |
@@ -82,7 +81,7 @@ The following requests are supported:
 Every span which can be paired up to form a request is kept in an in-memory store:
 
 * If the TTL of the span expires before it can be paired, it's deleted from the store.
-  TTL is configured in the [store][] block.
+  TTL is configured in the [store](#store) block.
 * If the span is paired prior to its expiration, a metric is recorded and the span is deleted from the store.
 
 The following metrics are emitted by the processor:

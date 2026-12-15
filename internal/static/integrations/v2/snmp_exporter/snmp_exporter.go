@@ -2,17 +2,20 @@
 package snmp_exporter_v2
 
 import (
-	"github.com/go-kit/log"
+	"log/slog"
+
+	snmp_config "github.com/prometheus/snmp_exporter/config"
+
 	"github.com/grafana/alloy/internal/static/integrations/snmp_exporter"
 	integrations_v2 "github.com/grafana/alloy/internal/static/integrations/v2"
 	"github.com/grafana/alloy/internal/static/integrations/v2/common"
-	snmp_config "github.com/prometheus/snmp_exporter/config"
 )
 
 // DefaultConfig holds the default settings for the snmp_exporter integration.
 var DefaultConfig = Config{
 	WalkParams:              make(map[string]snmp_config.WalkParams),
 	SnmpConfigFile:          "",
+	SnmpConfigFiles:         []string{},
 	SnmpConfigMergeStrategy: "replace",
 	SnmpConcurrency:         1,
 }
@@ -21,6 +24,7 @@ var DefaultConfig = Config{
 type Config struct {
 	WalkParams              map[string]snmp_config.WalkParams `yaml:"walk_params,omitempty"`
 	SnmpConfigFile          string                            `yaml:"config_file,omitempty"`
+	SnmpConfigFiles         []string                          `yaml:"config_files,omitempty"`
 	SnmpConfigMergeStrategy string                            `yaml:"config_merge_strategy,omitempty"`
 	SnmpConcurrency         int                               `yaml:"concurrency,omitempty"`
 	SnmpTargets             []snmp_exporter.SNMPTarget        `yaml:"snmp_targets"`
@@ -45,8 +49,9 @@ func (c *Config) Identifier(globals integrations_v2.Globals) (string, error) {
 }
 
 // NewIntegration creates a new SNMP integration.
-func (c *Config) NewIntegration(log log.Logger, globals integrations_v2.Globals) (integrations_v2.Integration, error) {
-	snmpCfg, err := snmp_exporter.LoadSNMPConfig(c.SnmpConfigFile, &c.SnmpConfig, c.SnmpConfigMergeStrategy)
+func (c *Config) NewIntegration(l *slog.Logger, globals integrations_v2.Globals) (integrations_v2.Integration, error) {
+	snmpConfigFiles := append(c.SnmpConfigFiles, c.SnmpConfigFile)
+	snmpCfg, err := snmp_exporter.LoadSNMPConfig(snmpConfigFiles, &c.SnmpConfig, c.SnmpConfigMergeStrategy)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +59,7 @@ func (c *Config) NewIntegration(log log.Logger, globals integrations_v2.Globals)
 	sh := &snmpHandler{
 		cfg:     c,
 		snmpCfg: snmpCfg,
-		log:     log,
+		log:     l,
 	}
 	return sh, nil
 }

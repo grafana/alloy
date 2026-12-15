@@ -13,6 +13,7 @@ import (
 
 	"github.com/grafana/dskit/backoff"
 	"github.com/hashicorp/go-multierror"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/storage"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -206,6 +207,7 @@ func (l *Loader) Apply(options ApplyOptions) diag.Diagnostics {
 	}()
 
 	l.cache.ClearModuleExports()
+	l.cm.graphEdgeConnection.Reset()
 
 	// Evaluate all the components.
 	_ = dag.WalkTopological(&newGraph, newGraph.Leaves(), func(n dag.Node) error {
@@ -222,8 +224,17 @@ func (l *Loader) Apply(options ApplyOptions) diag.Diagnostics {
 
 		switch n := n.(type) {
 		case ComponentNode:
+			idStr := n.ID().String()
 			components = append(components, n)
-			componentIDs[n.ID().String()] = n.ID()
+			componentIDs[idStr] = n.ID()
+			outgoing := n.GetDataFlowEdgesTo()
+
+			for _, e := range outgoing {
+				l.cm.graphEdgeConnection.With(prometheus.Labels{
+					"from": idStr,
+					"to":   e,
+				}).Set(1)
+			}
 
 			if err = l.evaluate(logger, n); err != nil {
 				var evalDiags diag.Diagnostics
@@ -1001,6 +1012,7 @@ func splitPath(id string) (string, string) {
 func setDataFlowEdges(n dag.Node, refs []astutil.Reference) {
 	otelConsumerType := reflect.TypeOf((*otelcol.Consumer)(nil)).Elem()
 	appendableType := reflect.TypeOf((*storage.Appendable)(nil)).Elem()
+	appendableV2Type := reflect.TypeOf((*storage.AppendableV2)(nil)).Elem()
 	logsReceiverType := reflect.TypeOf((*loki.LogsReceiver)(nil)).Elem()
 	pyroscopeAppendableType := reflect.TypeOf((*pyroscope.Appendable)(nil)).Elem()
 	if cn, ok := n.(ComponentNode); ok {
@@ -1035,7 +1047,7 @@ func setDataFlowEdges(n dag.Node, refs []astutil.Reference) {
 				// For most export types, the data flow edge has the opposite direction of the reference.
 				if found {
 					switch field.Type {
-					case otelConsumerType, appendableType, logsReceiverType, pyroscopeAppendableType:
+					case otelConsumerType, appendableType, appendableV2Type, logsReceiverType, pyroscopeAppendableType:
 						cn.AddDataFlowEdgeTo(tn.NodeID())
 					default:
 						tn.AddDataFlowEdgeTo(cn.NodeID())

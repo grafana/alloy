@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,14 +17,13 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/go-sourcemap/sourcemap"
-	"github.com/grafana/alloy/internal/component/faro/receiver/internal/payload"
-	"github.com/grafana/alloy/internal/runtime/logging/level"
-	"github.com/grafana/alloy/internal/util"
-	"github.com/grafana/alloy/internal/util/wildcard"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/vincent-petithory/dataurl"
+
+	"github.com/grafana/alloy/internal/component/faro/receiver/internal/payload"
+	"github.com/grafana/alloy/internal/util"
+	"github.com/grafana/alloy/internal/util/wildcard"
 )
 
 // sourceMapsStore is an interface for a sourcemap service capable of
@@ -114,12 +114,14 @@ func (realTimeSource) Now() time.Time {
 }
 
 type sourceMapsStoreImpl struct {
-	log     log.Logger
-	cli     httpClient
-	fs      fileService
-	args    SourceMapsArguments
-	metrics *sourceMapMetrics
-	locs    []*sourcemapFileLocation
+	log         *slog.Logger
+	cli         httpClient
+	downloadCli httpClient // Fetches URLs taken from client telemetry.
+	fs          fileService
+	args        SourceMapsArguments
+	origins     originPatterns
+	metrics     *sourceMapMetrics
+	locs        []*sourcemapFileLocation
 
 	cacheMut      sync.Mutex
 	cache         map[string]*cachedSourceMap
@@ -138,14 +140,25 @@ type cachedSourceMap struct {
 // newSourceMapStore creates an implementation of sourceMapsStore. The returned
 // implementation is not dynamically updatable; create a new sourceMapsStore
 // implementation if arguments change.
-func newSourceMapsStore(log log.Logger, args SourceMapsArguments, metrics *sourceMapMetrics, cli httpClient, fs fileService) *sourceMapsStoreImpl {
+//
+// cli fetches sourcemaps from operator-configured location blocks. downloadCli
+// fetches URLs taken from client telemetry and must only follow redirects that
+// match download_from_origins. A nil client uses the default.
+func newSourceMapsStore(log *slog.Logger, args SourceMapsArguments, metrics *sourceMapMetrics, cli, downloadCli httpClient, fs fileService) *sourceMapsStoreImpl {
 	// TODO(rfratto): it would be nice for this to be dynamically updatable, but
 	// that will require swapping out the http client (when the timeout changes)
 	// or to find a way to inject a download timeout without modifying the http
 	// client.
 
+	origins := parseOriginPatterns(args.DownloadFromOrigins)
+	for _, origin := range origins.invalid {
+		log.Warn("ignoring invalid download_from_origins entry", "origin", origin)
+	}
 	if cli == nil {
 		cli = &http.Client{Timeout: args.DownloadTimeout}
+	}
+	if downloadCli == nil {
+		downloadCli = newDownloadClient(args.DownloadTimeout, origins)
 	}
 	if fs == nil {
 		fs = osFileService{}
@@ -165,14 +178,16 @@ func newSourceMapsStore(log log.Logger, args SourceMapsArguments, metrics *sourc
 	}
 
 	return &sourceMapsStoreImpl{
-		log:        log,
-		cli:        cli,
-		fs:         fs,
-		args:       args,
-		cache:      make(map[string]*cachedSourceMap),
-		metrics:    metrics,
-		locs:       locs,
-		timeSource: realTimeSource{},
+		log:         log,
+		cli:         cli,
+		downloadCli: downloadCli,
+		fs:          fs,
+		args:        args,
+		origins:     origins,
+		cache:       make(map[string]*cachedSourceMap),
+		metrics:     metrics,
+		locs:        locs,
+		timeSource:  realTimeSource{},
 	}
 }
 
@@ -198,10 +213,10 @@ func (store *sourceMapsStoreImpl) GetSourceMap(sourceURL string, release string)
 	consumer, err := sourcemap.Parse(sourceMapURL, content)
 	if err != nil {
 		store.cache[cacheKey] = nil
-		level.Debug(store.log).Log("msg", "failed to parse source map", "url", sourceMapURL, "release", release, "err", err)
+		store.log.Debug("failed to parse source map", "url", sourceMapURL, "release", release, "err", err)
 		return nil, err
 	}
-	level.Info(store.log).Log("msg", "successfully parsed source map", "url", sourceMapURL, "release", release)
+	store.log.Info("successfully parsed source map", "url", sourceMapURL, "release", release)
 	store.cache[cacheKey] = &cachedSourceMap{
 		consumer: consumer,
 		lastUsed: store.timeSource.Now(),
@@ -335,7 +350,7 @@ func (store *sourceMapsStoreImpl) getSourceMapContent(sourceURL string, release 
 	}
 
 	// Attempt to download the sourcemap if enabled.
-	if store.args.Download && hasHttpPrefix(sourceURL) && urlMatchesOrigins(sourceURL, store.args.DownloadFromOrigins) {
+	if store.args.Download && hasHttpPrefix(sourceURL) && store.origins.matches(sourceURL) {
 		return store.downloadSourceMapContent(sourceURL)
 	}
 	return nil, "", nil
@@ -364,16 +379,16 @@ func (store *sourceMapsStoreImpl) getSourceMapFromFileSystem(sourceURL string, r
 	validMapFilePath, err := store.fs.ValidateFilePath(mapFilePath)
 	if err != nil {
 		store.metrics.fileReads.WithLabelValues(getOrigin(sourceURL), "invalid_path").Inc()
-		level.Debug(store.log).Log("msg", "source map path contains invalid characters", "url", sourceURL, "file_path", mapFilePath)
+		store.log.Debug("source map path contains invalid characters", "url", sourceURL, "file_path", mapFilePath)
 		return nil, "", err
 	}
 
 	if _, err := store.fs.Stat(validMapFilePath); err != nil {
 		store.metrics.fileReads.WithLabelValues(getOrigin(sourceURL), "not_found").Inc()
-		level.Debug(store.log).Log("msg", "source map not found on filesystem", "url", sourceURL, "file_path", validMapFilePath)
+		store.log.Debug("source map not found on filesystem", "url", sourceURL, "file_path", validMapFilePath)
 		return nil, "", nil
 	}
-	level.Debug(store.log).Log("msg", "source map found on filesystem", "url", sourceURL, "file_path", validMapFilePath)
+	store.log.Debug("source map found on filesystem", "url", sourceURL, "file_path", validMapFilePath)
 
 	content, err = store.fs.ReadFile(validMapFilePath)
 	if err != nil {
@@ -400,13 +415,13 @@ func (store *sourceMapsStoreImpl) getSourceMapFromRemote(sourceURL string, relea
 	subPath := strings.TrimPrefix(strings.Split(sourceURL, "?")[0], loc.MinifiedPathPrefix) + ".map"
 	mapURL, err := url.JoinPath(rootPath.String(), subPath)
 	if err != nil {
-		level.Debug(store.log).Log("msg", "failed to construct sourcemap url for remote location", "base_path", rootPath, "sub_path", subPath, "err", err)
+		store.log.Debug("failed to construct sourcemap url for remote location", "base_path", rootPath, "sub_path", subPath, "err", err)
 		return nil, "", err
 	}
 
-	content, err = store.downloadFileContents(mapURL)
+	content, err = store.downloadFileContents(store.cli, mapURL)
 	if err != nil {
-		level.Debug(store.log).Log("msg", "failed to download sourcemap file from remote location", "url", mapURL, "err", err)
+		store.log.Debug("failed to download sourcemap file from remote location", "url", mapURL, "err", err)
 		return nil, "", err
 	}
 
@@ -414,17 +429,17 @@ func (store *sourceMapsStoreImpl) getSourceMapFromRemote(sourceURL string, relea
 }
 
 func (store *sourceMapsStoreImpl) downloadSourceMapContent(sourceURL string) (content []byte, resolvedSourceMapURL string, err error) {
-	level.Debug(store.log).Log("msg", "attempting to download source file", "url", sourceURL)
+	store.log.Debug("attempting to download source file", "url", sourceURL)
 
-	result, err := store.downloadFileContents(sourceURL)
+	result, err := store.downloadFileContents(store.downloadCli, sourceURL)
 	if err != nil {
-		level.Debug(store.log).Log("msg", "failed to download source file", "url", sourceURL, "err", err)
+		store.log.Debug("failed to download source file", "url", sourceURL, "err", err)
 		return nil, "", err
 	}
 
 	match := reSourceMap.FindAllStringSubmatch(string(result), -1)
 	if len(match) == 0 {
-		level.Debug(store.log).Log("msg", "no source map url found in source", "url", sourceURL)
+		store.log.Debug("no source map url found in source", "url", sourceURL)
 		return nil, "", nil
 	}
 	sourceMapURL := match[len(match)-1][2]
@@ -433,11 +448,11 @@ func (store *sourceMapsStoreImpl) downloadSourceMapContent(sourceURL string) (co
 	if strings.HasPrefix(sourceMapURL, "data:") {
 		dataURL, err := dataurl.DecodeString(sourceMapURL)
 		if err != nil {
-			level.Debug(store.log).Log("msg", "failed to parse inline source map data url", "url", sourceURL, "err", err)
+			store.log.Debug("failed to parse inline source map data url", "url", sourceURL, "err", err)
 			return nil, "", err
 		}
 
-		level.Info(store.log).Log("msg", "successfully parsed inline source map data url", "url", sourceURL)
+		store.log.Info("successfully parsed inline source map data url", "url", sourceURL)
 		return dataURL.Data, sourceURL + ".map", nil
 	}
 	// Remote sourcemap
@@ -447,31 +462,36 @@ func (store *sourceMapsStoreImpl) downloadSourceMapContent(sourceURL string) (co
 	if !strings.HasPrefix(resolvedSourceMapURL, "http") {
 		base, err := url.Parse(sourceURL)
 		if err != nil {
-			level.Debug(store.log).Log("msg", "failed to parse source URL", "url", sourceURL, "err", err)
+			store.log.Debug("failed to parse source URL", "url", sourceURL, "err", err)
 			return nil, "", err
 		}
 		relative, err := url.Parse(sourceMapURL)
 		if err != nil {
-			level.Debug(store.log).Log("msg", "failed to parse source map URL", "url", sourceURL, "sourceMapURL", sourceMapURL, "err", err)
+			store.log.Debug("failed to parse source map URL", "url", sourceURL, "sourceMapURL", sourceMapURL, "err", err)
 			return nil, "", err
 		}
 
 		resolvedSourceMapURL = base.ResolveReference(relative).String()
-		level.Debug(store.log).Log("msg", "resolved absolute source map URL", "url", sourceURL, "sourceMapURL", sourceMapURL)
+		store.log.Debug("resolved absolute source map URL", "url", sourceURL, "sourceMapURL", sourceMapURL)
 	}
 
-	level.Debug(store.log).Log("msg", "attempting to download source map file", "url", resolvedSourceMapURL)
-	result, err = store.downloadFileContents(resolvedSourceMapURL)
+	if !hasHttpPrefix(resolvedSourceMapURL) || !store.origins.matches(resolvedSourceMapURL) {
+		store.log.Debug("source map url not allowed by download_from_origins", "url", sourceURL, "sourceMapURL", resolvedSourceMapURL)
+		return nil, "", fmt.Errorf("source map url not allowed by download_from_origins: %s", resolvedSourceMapURL)
+	}
+
+	store.log.Debug("attempting to download source map file", "url", resolvedSourceMapURL)
+	result, err = store.downloadFileContents(store.downloadCli, resolvedSourceMapURL)
 	if err != nil {
-		level.Debug(store.log).Log("msg", "failed to download source map file", "url", resolvedSourceMapURL, "err", err)
+		store.log.Debug("failed to download source map file", "url", resolvedSourceMapURL, "err", err)
 		return nil, "", err
 	}
 
 	return result, resolvedSourceMapURL, nil
 }
 
-func (store *sourceMapsStoreImpl) downloadFileContents(url string) ([]byte, error) {
-	resp, err := store.cli.Get(url)
+func (store *sourceMapsStoreImpl) downloadFileContents(cli httpClient, url string) ([]byte, error) {
+	resp, err := cli.Get(url)
 	if err != nil {
 		store.metrics.downloads.WithLabelValues(getOrigin(url), "?").Inc()
 		return nil, err
@@ -490,6 +510,26 @@ func (store *sourceMapsStoreImpl) downloadFileContents(url string) ([]byte, erro
 	return body, nil
 }
 
+// Setting CheckRedirect replaces net/http's default limit, so keep its value.
+const maxDownloadRedirects = 10
+
+// newDownloadClient returns a client for URLs taken from client telemetry, which
+// only follows redirects that match origins.
+func newDownloadClient(timeout time.Duration, origins originPatterns) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxDownloadRedirects {
+				return fmt.Errorf("stopped after %d redirects", maxDownloadRedirects)
+			}
+			if target := req.URL.String(); !hasHttpPrefix(target) || !origins.matches(target) {
+				return fmt.Errorf("redirect to %s not allowed by download_from_origins", target)
+			}
+			return nil
+		},
+	}
+}
+
 var reSourceMap = regexp.MustCompile("//[#@]\\s(source(?:Mapping)?URL)=\\s*(?P<url>\\S+)\r?\n?$")
 
 func getOrigin(URL string) string {
@@ -502,14 +542,170 @@ func getOrigin(URL string) string {
 	return fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
 }
 
-// urlMatchesOrigins returns true if URL matches at least one of origin prefix. Wildcard '*' and '?' supported
-func urlMatchesOrigins(URL string, origins []string) bool {
+// originPatterns is a parsed download_from_origins list.
+type originPatterns struct {
+	any      bool
+	patterns []originPattern
+	invalid  []string
+}
+
+func parseOriginPatterns(origins []string) originPatterns {
+	var ps originPatterns
 	for _, origin := range origins {
-		if origin == "*" || wildcard.Match(origin+"*", URL) {
+		if origin == "*" {
+			ps.any = true
+		} else if p, ok := parseOriginPattern(origin); ok {
+			ps.patterns = append(ps.patterns, p)
+		} else {
+			ps.invalid = append(ps.invalid, origin)
+		}
+	}
+	return ps
+}
+
+// matches returns true if URL matches at least one origin of the form
+// [scheme://]host[:port][/path]. Each part is matched separately, '*' and '?'
+// are wildcards, and the path matches as a prefix.
+func (ps originPatterns) matches(URL string) bool {
+	u, ok := parseOriginURL(URL)
+	if !ok {
+		return false
+	}
+	if ps.any {
+		return true
+	}
+	for _, p := range ps.patterns {
+		if p.matches(u) {
 			return true
 		}
 	}
 	return false
+}
+
+type originURL struct {
+	scheme, host, port, path string
+}
+
+func parseOriginURL(raw string) (originURL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return originURL{}, false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	// An IPv6 zone like [::1%.example.com] would match host wildcards, but the zone is ignored when dialing.
+	if strings.Contains(host, "%") {
+		return originURL{}, false
+	}
+	// net/http converts non-ASCII hosts with IDNA before dialing, which turns characters like U+3002 into dots.
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 {
+			return originURL{}, false
+		}
+	}
+	port := u.Port()
+	if port == "" {
+		port = defaultPort(u.Scheme)
+	}
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	return originURL{scheme: u.Scheme, host: host, port: port, path: path}, true
+}
+
+func defaultPort(scheme string) string {
+	if scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+type originPattern struct {
+	scheme, host, port, path string
+}
+
+func parseOriginPattern(origin string) (originPattern, bool) {
+	var p originPattern
+	rest := origin
+	if scheme, after, ok := strings.Cut(rest, "://"); ok {
+		p.scheme, rest = strings.ToLower(scheme), after
+	}
+	authority, path, hasPath := strings.Cut(rest, "/")
+	if hasPath {
+		p.path = "/" + path
+	}
+
+	if strings.HasPrefix(authority, "[") {
+		end := strings.Index(authority, "]")
+		if end < 0 {
+			return originPattern{}, false
+		}
+		p.host, authority = authority[1:end], authority[end+1:]
+		if authority != "" {
+			port, ok := strings.CutPrefix(authority, ":")
+			if !ok {
+				return originPattern{}, false
+			}
+			p.port = port
+		}
+	} else if host, port, ok := strings.Cut(authority, ":"); ok {
+		p.host, p.port = host, port
+	} else {
+		p.host = authority
+	}
+	p.host = strings.TrimSuffix(strings.ToLower(p.host), ".")
+	if p.host == "" {
+		return originPattern{}, false
+	}
+	return p, true
+}
+
+func (p originPattern) matches(u originURL) bool {
+	if p.scheme != "" && !wildcard.Match(p.scheme, u.scheme) {
+		return false
+	}
+	port := p.port
+	if port == "" {
+		port = defaultPort(u.scheme)
+	}
+	if !wildcard.Match(port, u.port) {
+		return false
+	}
+	return hostMatches(p.host, u.host) && p.pathMatches(u.path)
+}
+
+// hostMatches matches label by label, so a wildcard like 10.0.0.* can't match a
+// longer name like 10.0.0.1.example.net. A bare "*" matches any host and a
+// leading "*." matches one or more labels.
+func hostMatches(pattern, host string) bool {
+	if pattern == "*" {
+		return true
+	}
+	hostLabels := strings.Split(host, ".")
+	if rest, ok := strings.CutPrefix(pattern, "*."); ok {
+		patternLabels := strings.Split(rest, ".")
+		if len(hostLabels) <= len(patternLabels) {
+			return false
+		}
+		return labelsMatch(patternLabels, hostLabels[len(hostLabels)-len(patternLabels):])
+	}
+	return labelsMatch(strings.Split(pattern, "."), hostLabels)
+}
+
+func labelsMatch(patterns, labels []string) bool {
+	if len(patterns) != len(labels) {
+		return false
+	}
+	for i := range patterns {
+		if !wildcard.Match(patterns[i], labels[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p originPattern) pathMatches(path string) bool {
+	return wildcard.Match(p.path+"*", path)
 }
 
 func hasHttpPrefix(URL string) bool {
@@ -520,7 +716,7 @@ func cleanFilePathPart(x string) string {
 	return strings.TrimLeft(strings.ReplaceAll(strings.ReplaceAll(x, "\\", ""), "/", ""), ".")
 }
 
-func transformException(log log.Logger, store sourceMapsStore, ex *payload.Exception, release string) *payload.Exception {
+func transformException(log *slog.Logger, store sourceMapsStore, ex *payload.Exception, release string) *payload.Exception {
 	if ex.Stacktrace == nil {
 		return ex
 	}
@@ -529,7 +725,7 @@ func transformException(log log.Logger, store sourceMapsStore, ex *payload.Excep
 	for _, frame := range ex.Stacktrace.Frames {
 		mappedFrame, err := resolveSourceLocation(store, &frame, release)
 		if err != nil {
-			level.Error(log).Log("msg", "Error resolving stack trace frame source location", "err", err)
+			log.Error("Error resolving stack trace frame source location", "err", err)
 			frames = append(frames, frame)
 		} else if mappedFrame != nil {
 			frames = append(frames, *mappedFrame)

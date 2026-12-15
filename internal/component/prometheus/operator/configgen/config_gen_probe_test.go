@@ -28,6 +28,7 @@ import (
 // see https://github.com/prometheus-operator/prometheus-operator/blob/aa8222d7e9b66e9293ed11c9291ea70173021029/pkg/prometheus/promcfg_test.go#L423
 func TestGenerateProbeConfig(t *testing.T) {
 	var falsePtr = ptr.To(false)
+	httpScheme := promopv1.Scheme("http")
 	suite := []struct {
 		name                   string
 		m                      *promopv1.Probe
@@ -123,7 +124,7 @@ func TestGenerateProbeConfig(t *testing.T) {
 				},
 				Spec: promopv1.ProbeSpec{
 					ProberSpec: promopv1.ProberSpec{
-						Scheme: "http",
+						Scheme: &httpScheme,
 						URL:    "blackbox.exporter.io",
 						Path:   "/probe",
 						ProxyConfig: promopv1.ProxyConfig{
@@ -221,7 +222,7 @@ func TestGenerateProbeConfig(t *testing.T) {
 				},
 				Spec: promopv1.ProbeSpec{
 					ProberSpec: promopv1.ProberSpec{
-						Scheme: "http",
+						Scheme: &httpScheme,
 						URL:    "blackbox.exporter.io",
 						Path:   "/probe",
 						ProxyConfig: promopv1.ProxyConfig{
@@ -352,4 +353,118 @@ func TestGenerateProbeConfig(t *testing.T) {
 			checkRelabels(mrlcs, tc.expectedMetricRelabels)
 		})
 	}
+}
+
+func TestGenerateProbeConfigParams(t *testing.T) {
+	for _, targets := range []struct {
+		name    string
+		targets promopv1.ProbeTargets
+	}{
+		{
+			name: "static",
+			targets: promopv1.ProbeTargets{
+				StaticConfig: &promopv1.ProbeTargetStaticConfig{Targets: []string{"https://example.com"}},
+			},
+		},
+		{
+			name: "ingress",
+			targets: promopv1.ProbeTargets{
+				Ingress: &promopv1.ProbeTargetIngress{},
+			},
+		},
+	} {
+		t.Run(targets.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name     string
+				params   []promopv1.ProbeParam
+				module   string
+				expected url.Values
+			}{
+				{name: "nil params"},
+				{name: "empty params", params: []promopv1.ProbeParam{}},
+				{name: "module only", module: "http_2xx", expected: url.Values{"module": {"http_2xx"}}},
+				{
+					name:     "custom params",
+					params:   []promopv1.ProbeParam{{Name: "filter", Values: []string{"component one", "component&two", ""}}},
+					expected: url.Values{"filter": {"component one", "component&two", ""}},
+				},
+				{
+					name:     "custom params with module",
+					params:   []promopv1.ProbeParam{{Name: "filter", Values: []string{"one", "two"}}},
+					module:   "http_2xx",
+					expected: url.Values{"filter": {"one", "two"}, "module": {"http_2xx"}},
+				},
+				{
+					name:     "module param",
+					params:   []promopv1.ProbeParam{{Name: "module", Values: []string{"custom", "other"}}},
+					expected: url.Values{"module": {"custom", "other"}},
+				},
+				{
+					name: "module takes precedence",
+					params: []promopv1.ProbeParam{
+						{Name: "filter", Values: []string{"one", "two"}},
+						{Name: "module", Values: []string{"custom", "other"}},
+					},
+					module:   "http_2xx",
+					expected: url.Values{"filter": {"one", "two"}, "module": {"http_2xx"}},
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					m := &promopv1.Probe{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "myprobe"},
+						Spec: promopv1.ProbeSpec{
+							ProberSpec: promopv1.ProberSpec{URL: "blackbox:9115"},
+							Targets:    targets.targets,
+							Params:     tc.params,
+							Module:     tc.module,
+						},
+					}
+					original := m.DeepCopy()
+					cg := &ConfigGenerator{Client: &kubernetes.ClientArguments{}}
+					cfg, err := cg.GenerateProbeConfig(m)
+					require.NoError(t, err)
+					assert.Equal(t, tc.expected, cfg.Params)
+					assert.Equal(t, original, m)
+
+					if cfg.Params != nil {
+						for key, values := range cfg.Params {
+							if len(values) > 0 {
+								values[0] = "changed"
+							}
+							cfg.Params[key] = []string{"replaced"}
+						}
+						cfg.Params["added"] = []string{"value"}
+						assert.Equal(t, original, m)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestGenerateProbeConfigScrapeClass(t *testing.T) {
+	cg := scrapeClassTestGenerator()
+	m := &promopv1.Probe{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "pr"},
+		Spec: promopv1.ProbeSpec{
+			ProberSpec: promopv1.ProberSpec{URL: "blackbox:9115"},
+			Targets: promopv1.ProbeTargets{
+				StaticConfig: &promopv1.ProbeTargetStaticConfig{
+					Targets:        []string{"http://example.com"},
+					RelabelConfigs: []promopv1.RelabelConfig{{TargetLabel: "from_endpoint", Replacement: ptr.To("yes")}},
+				},
+			},
+			MetricRelabelConfigs: []promopv1.RelabelConfig{{TargetLabel: "metric_from_endpoint", Replacement: ptr.To("yes")}},
+		},
+	}
+
+	cfg, err := cg.GenerateProbeConfig(m)
+	require.NoError(t, err)
+
+	assert.True(t, cfg.HTTPClientConfig.TLSConfig.InsecureSkipVerify)
+	require.NotNil(t, cfg.HTTPClientConfig.Authorization)
+	assert.Equal(t, "class-token", string(cfg.HTTPClientConfig.Authorization.Credentials))
+
+	requireRuleOrder(t, cfg.RelabelConfigs, "from_class", "from_endpoint")
+	requireRuleOrder(t, cfg.MetricRelabelConfigs, "metric_from_class", "metric_from_endpoint")
 }
