@@ -34,6 +34,7 @@ The following flags are supported:
 * `--config.format`: Specifies the source file format. Supported formats: `alloy`, `otelcol`, `prometheus`, `promtail`, and `static` (default `"alloy"`).
 * `--config.bypass-conversion-errors`: Enable bypassing errors during conversion (default `false`).
 * `--config.extra-args`: Extra arguments from the original format used by the converter.
+* `--mode`: The validation mode. Supported values: `full` and `syntax` (default `"full"`). The `full` mode checks the whole configuration. The `syntax` mode only checks that the configuration can be parsed.
 * `--stability.level`: The minimum permitted stability level of functionality. Supported values: `experimental`, `public-preview`, and `generally-available` (default `"generally-available"`).
 * `--feature.community-components.enabled`: Enable community components (default `false`).
 
@@ -43,7 +44,7 @@ When you validate the {{< param "PRODUCT_NAME" >}} configuration, you must set t
 
 ## Limitations
 
-Validation is limited in scope. It currently checks for:
+Validation is limited in scope. In the default `full` mode, it currently checks for:
 
 * Syntax errors in the {{< param "PRODUCT_NAME" >}} configuration syntax
 * Missing components
@@ -52,3 +53,6 @@ Validation is limited in scope. It currently checks for:
 * Unknown properties
 * `foreach` blocks
 * `declare` blocks
+
+In `syntax` mode, the command only checks for syntax errors in the {{< param "PRODUCT_NAME" >}} configuration syntax.
+It doesn't check the other items in this list.

@@ -45,7 +45,7 @@ func TestLokiSourceAPI(t *testing.T) {
 	require.NoError(t, pushJSON(pushURL, "frontend", "backend"))
 	require.NoError(t, pushProto(pushURL, "frontend-proto", "backend-proto"))
 
-	loki.QueryLogs(t, testName,
+	loki.AssertLogCounts(t, testName,
 		deps.ExpectedLogResult{
 			EntryCount:         30,
 			Labels:             map[string]string{"service_name": "frontend"},
@@ -68,7 +68,7 @@ func TestLokiSourceAPI(t *testing.T) {
 		},
 	)
 
-	loki.QueryLabelsNotIndexed(t, testName, "app")
+	loki.AssertLabelsNotIndexed(t, testName, "app")
 }
 
 func pushJSON(pushURL string, apps ...string) error {

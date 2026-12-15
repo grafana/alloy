@@ -9,16 +9,14 @@ weight: 50
 
 # Run a scenario
 
-Every scenario is in the [alloy-scenarios][] repository.
+To run a scenario, clone the [alloy-scenarios][] repository and start the scenario with Docker Compose, or follow the README for a Kubernetes scenario.
 Each scenario directory has its own configuration, backends, and README.
 
 ## Before you begin
 
-Ensure you have the following:
-
-- [Docker][] and [Docker Compose][] for Docker-based scenarios
-- Git
-- kind, kubectl, and Helm for Kubernetes scenarios
+- For Docker-based scenarios, install [Docker][] and [Docker Compose][].
+- Install [Git][].
+- For Kubernetes scenarios, install [kind][], [kubectl][], and [Helm][].
 
 ## Start a Docker-based scenario
 
@@ -41,7 +39,7 @@ Ensure you have the following:
    You don't need to log in to Grafana.
    Refer to the scenario README for additional endpoints.
 
-## Stop a scenario
+## Stop a Docker-based scenario
 
 From the repository root, run:
 
@@ -49,13 +47,26 @@ From the repository root, run:
 cd <SCENARIO_DIRECTORY> && docker compose down
 ```
 
+Replace _`<SCENARIO_DIRECTORY>`_ with the scenario path you started.
+
 ## Start a Kubernetes scenario
 
 Kubernetes scenarios are in the `k8s/` directory.
 Follow the README in the scenario directory.
 
+## Next steps
+
+- [{{< param "FULL_PRODUCT_NAME" >}} scenarios][scenarios]
+- [Debug {{< param "FULL_PRODUCT_NAME" >}}][debug]
+
 [alloy-scenarios]: https://github.com/grafana/alloy-scenarios
 [Docker]: https://docs.docker.com/get-docker/
 [Docker Compose]: https://docs.docker.com/compose/install/
+[Git]: https://git-scm.com/downloads
+[kind]: https://kind.sigs.k8s.io/
+[kubectl]: https://kubernetes.io/docs/tasks/tools/
+[Helm]: https://helm.sh/docs/intro/install/
 [grafana-local]: http://localhost:3000
 [alloy-local]: http://localhost:12345
+[scenarios]: ../
+[debug]: ../../troubleshoot/debug/

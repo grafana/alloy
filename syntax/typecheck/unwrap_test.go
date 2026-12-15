@@ -91,6 +91,18 @@ func TestTryUnwrapBlockAttr(t *testing.T) {
 			`),
 		},
 		{
+			desc:       "number with leading zero is an int",
+			attr:       "count",
+			kind:       reflect.Int64,
+			expectedOk: true,
+			expected:   value.Int(8),
+			src: []byte(`
+				argument "test" {
+					count = 08
+				}
+			`),
+		},
+		{
 			desc:       "false for wrong type",
 			attr:       "optional",
 			kind:       reflect.Bool,
