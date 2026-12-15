@@ -1,6 +1,7 @@
 package stages
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -55,13 +56,10 @@ func newMetricStage(config MetricsConfig, opts stageOpts) (*metricStage, error) 
 
 		switch {
 		case cfg.Counter != nil:
-			customPrefix := ""
-			if cfg.Counter.Prefix != "" {
-				customPrefix = cfg.Counter.Prefix
-			} else {
-				customPrefix = defaultMetricsPrefix
-			}
-			collector, err = metric.NewCounters(customPrefix+cfg.Counter.Name, cfg.Counter)
+			collector, err = metric.NewCounters(
+				cmp.Or(cfg.Counter.Prefix, defaultMetricsPrefix)+cfg.Counter.Name,
+				cfg.Counter,
+			)
 			if err != nil {
 				return nil, err
 			}
@@ -69,13 +67,10 @@ func newMetricStage(config MetricsConfig, opts stageOpts) (*metricStage, error) 
 			registry.MustRegister(collector)
 			metrics[cfg.Counter.Name] = cfgCollector{cfg: cfg, collector: collector, source: sourceOrName(cfg.Counter.Source, cfg.Counter.Name)}
 		case cfg.Gauge != nil:
-			customPrefix := ""
-			if cfg.Gauge.Prefix != "" {
-				customPrefix = cfg.Gauge.Prefix
-			} else {
-				customPrefix = defaultMetricsPrefix
-			}
-			collector, err = metric.NewGauges(customPrefix+cfg.Gauge.Name, cfg.Gauge)
+			collector, err = metric.NewGauges(
+				cmp.Or(cfg.Gauge.Prefix, defaultMetricsPrefix)+cfg.Gauge.Name,
+				cfg.Gauge,
+			)
 			if err != nil {
 				return nil, err
 			}
@@ -83,13 +78,10 @@ func newMetricStage(config MetricsConfig, opts stageOpts) (*metricStage, error) 
 			registry.MustRegister(collector)
 			metrics[cfg.Gauge.Name] = cfgCollector{cfg: cfg, collector: collector, source: sourceOrName(cfg.Gauge.Source, cfg.Gauge.Name)}
 		case cfg.Histogram != nil:
-			customPrefix := ""
-			if cfg.Histogram.Prefix != "" {
-				customPrefix = cfg.Histogram.Prefix
-			} else {
-				customPrefix = defaultMetricsPrefix
-			}
-			collector, err = metric.NewHistograms(customPrefix+cfg.Histogram.Name, cfg.Histogram)
+			collector, err = metric.NewHistograms(
+				cmp.Or(cfg.Histogram.Prefix, defaultMetricsPrefix)+cfg.Histogram.Name,
+				cfg.Histogram,
+			)
 			if err != nil {
 				return nil, err
 			}
