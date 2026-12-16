@@ -12,7 +12,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"gopkg.in/yaml.v3"
 
-	"github.com/grafana/alloy/internal/slogadapter"
 	"github.com/grafana/alloy/internal/static/integrations"
 	"github.com/grafana/alloy/internal/static/integrations/config"
 	"github.com/grafana/alloy/internal/util"
@@ -27,7 +26,7 @@ var DefaultConfig = Config{
 func loadFile(filename string, log *slog.Logger) (*blackbox_config.Config, error) {
 	r := prometheus.NewRegistry()
 	sc := blackbox_config.NewSafeConfig(r)
-	err := sc.ReloadConfig(filename, slogadapter.GoKit(log.Handler()))
+	err := sc.ReloadConfig(filename, log)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +138,7 @@ type Integration struct {
 // MetricsHandler implements Integration.
 func (i *Integration) MetricsHandler() (http.Handler, error) {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		prober.Handler(w, r, i.modules, slogadapter.GoKit(i.log.Handler()), &prober.ResultHistory{}, i.cfg.ProbeTimeoutOffset, nil, nil)
+		prober.Handler(w, r, i.modules, i.log, &prober.ResultHistory{}, i.cfg.ProbeTimeoutOffset, nil, nil, ProbeLoggerConfig(i.log))
 	}), nil
 }
 

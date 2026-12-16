@@ -6,6 +6,10 @@ mocks:
           body: ok
         - path: /broken
           status: 500
+        - path: /json
+          headers:
+            Content-Type: application/json
+          body: '{"status":"ok"}'
 
 config: |
   // Targets as a list attribute.
@@ -37,8 +41,38 @@ config: |
     }
   }
 
+  // CEL assertions on a JSON body. Both modules probe the same /json route,
+  // which answers {"status":"ok"}.
+  prometheus.exporter.blackbox "cel" {
+    config = `
+      modules:
+        cel_match:
+          prober: http
+          timeout: 5s
+          http:
+            fail_if_body_json_not_matches_cel: 'body.status == "ok"'
+        cel_mismatch:
+          prober: http
+          timeout: 5s
+          http:
+            fail_if_body_json_not_matches_cel: 'body.status == "down"'
+    `
+
+    target {
+      name    = "cel_match"
+      address = pipelinetest.mocks.http.upstream.url + "/json"
+      module  = "cel_match"
+    }
+
+    target {
+      name    = "cel_mismatch"
+      address = pipelinetest.mocks.http.upstream.url + "/json"
+      module  = "cel_mismatch"
+    }
+  }
+
   prometheus.scrape "default" {
-    targets    = array.concat(prometheus.exporter.blackbox.list.targets, prometheus.exporter.blackbox.blocks.targets)
+    targets    = array.concat(prometheus.exporter.blackbox.list.targets, prometheus.exporter.blackbox.blocks.targets, prometheus.exporter.blackbox.cel.targets)
     forward_to = [pipelinetest.prometheus.receiver]
 
     // The exporter gives each probe the scrape timeout minus
@@ -267,3 +301,43 @@ assert:
             instance: prometheus.exporter.blackbox.blocks
             job: integrations/blackbox/healthy
         histogram: false
+
+    # A JSON body that satisfies fail_if_body_json_not_matches_cel keeps the probe
+    # successful; one that does not fails the probe and sets
+    # probe_failed_due_to_cel.
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: probe_success
+            instance: prometheus.exporter.blackbox.cel
+            job: integrations/blackbox/cel_match
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: probe_failed_due_to_cel
+            instance: prometheus.exporter.blackbox.cel
+            job: integrations/blackbox/cel_match
+        value: 0
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: probe_success
+            instance: prometheus.exporter.blackbox.cel
+            job: integrations/blackbox/cel_mismatch
+        value: 0
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: probe_failed_due_to_cel
+            instance: prometheus.exporter.blackbox.cel
+            job: integrations/blackbox/cel_mismatch
+        value: 1
