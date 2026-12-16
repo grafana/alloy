@@ -174,6 +174,48 @@ func TestExplainPlans_EmitsOnFirstSighting(t *testing.T) {
 	require.Contains(t, payload, `"operation":"Table Scan"`)
 }
 
+func TestExplainPlans_DiscoveryReadsEachDatabase(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	var logs bytes.Buffer
+	c, err := NewExplainPlans(ExplainPlansArguments{
+		DB:                db,
+		CollectInterval:   time.Minute,
+		Tracker:           fakeTracker{hashes: map[string][]string{"db_a": {testHash}, "db_b": {testHash}}},
+		DiscoverDatabases: true,
+		EntryHandler:      lokiClient,
+		Logger:            slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	require.NoError(t, err)
+
+	query, args, err := buildExplainPlansStatement([]string{testHash}, false)
+	require.NoError(t, err)
+	// db_c has no tracked queries, so it isn't switched to or inspected.
+	expectListDatabases(mock, "db_a", "db_b", "db_c")
+	for _, database := range []string{"db_a", "db_b"} {
+		expectUseDatabase(mock, database)
+		expectDatabaseQueryStoreState(mock, database, "READ_WRITE")
+		mock.ExpectQuery(query).WithArgs(namedArgs(args)...).RowsWillBeClosed().
+			WillReturnRows(mockExplainPlanRows([]driver.Value{queryHashBytes, simplePlanXML}))
+	}
+
+	require.NoError(t, c.collect(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.NotContains(t, logs.String(), "db_c")
+
+	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+	entries := lokiClient.Received()
+	require.Contains(t, entries[0].Line, `database="db_a" query_hash="0011223344556677"`)
+	require.Contains(t, entries[1].Line, `database="db_b" query_hash="0011223344556677"`)
+}
+
 func TestExplainPlans_ReadsPlanCacheOnReadOnlyReplica(t *testing.T) {
 	defer goleak.VerifyNone(t)
 

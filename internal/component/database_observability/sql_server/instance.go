@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"path"
+	"regexp"
+	"strings"
 
 	"github.com/microsoft/go-mssqldb/msdsn"
 	"github.com/prometheus/client_golang/prometheus"
@@ -62,8 +64,11 @@ func (a Arguments) databaseConfigs() []databaseConfig {
 // connection, collectors, and metrics registry of a single monitored SQL
 // Server instance.
 type dbInstance struct {
-	cfg          databaseConfig
-	instanceKey  string
+	cfg         databaseConfig
+	instanceKey string
+	// serverKey identifies the server the instance connects to. It owns the
+	// instance in a cluster, while instanceKey labels its metrics and logs.
+	serverKey    string
 	baseTarget   discovery.Target
 	registry     *prometheus.Registry
 	collectors   []Collector
@@ -82,6 +87,10 @@ func newDBInstance(opts component.Options, cfg databaseConfig) (*dbInstance, err
 	if err != nil {
 		return nil, err
 	}
+	server, err := serverKey(string(cfg.dsn))
+	if err != nil {
+		return nil, err
+	}
 
 	baseTarget, err := getBaseTarget(opts, key, cfg.name)
 	if err != nil {
@@ -91,6 +100,7 @@ func newDBInstance(opts component.Options, cfg databaseConfig) (*dbInstance, err
 	return &dbInstance{
 		cfg:         cfg,
 		instanceKey: key,
+		serverKey:   server,
 		baseTarget:  baseTarget,
 		registry:    prometheus.NewRegistry(),
 		healthErr:   atomic.NewString(""),
@@ -139,25 +149,68 @@ func instanceKey(dsn string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return serverAddress(cfg) + "/" + cfg.Database, nil
+}
 
+// serverKey returns the identity of the server a DSN connects to, in the form
+// "host:port" or "host\instance", lowercased because SQL Server host, instance
+// and database names compare case-insensitively. It's used to reject
+// database_instance blocks that point at the same server and as the
+// clustering key, so that one node collects from a server.
+//
+// When a DSN sets both a named instance and a port, the driver connects to the
+// port and ignores the instance name, so the key is "host:port" and doesn't
+// carry the instance name.
+//
+// Azure SQL Database is the exception: each database on a logical server is a
+// separate database engine that a connection can't leave with USE, so its key
+// also carries the database, as "host:port/database".
+func serverKey(dsn string) (string, error) {
+	cfg, err := msdsn.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	if cfg.Port != 0 {
+		cfg.Instance = ""
+	}
+	key := serverAddress(cfg)
+	if isAzureSQLDatabaseHost(cfg.Host) {
+		key += "/" + cfg.Database
+	}
+	return strings.ToLower(key), nil
+}
+
+// serverAddress returns the host, port and named instance part of instanceKey.
+func serverAddress(cfg msdsn.Config) string {
 	host := cfg.Host
 	if host == "" {
 		host = "localhost"
 	}
 
-	var server string
 	switch {
 	case cfg.Instance == "":
 		port := cfg.Port
 		if port == 0 {
 			port = 1433
 		}
-		server = fmt.Sprintf("%s:%d", host, port)
+		return fmt.Sprintf("%s:%d", host, port)
 	case cfg.Port == 0:
-		server = host + `\` + cfg.Instance
+		return host + `\` + cfg.Instance
 	default:
-		server = fmt.Sprintf(`%s\%s:%d`, host, cfg.Instance, cfg.Port)
+		return fmt.Sprintf(`%s\%s:%d`, host, cfg.Instance, cfg.Port)
 	}
+}
 
-	return server + "/" + cfg.Database, nil
+// azureSQLDatabaseHostRegex matches the host names of Azure SQL Database
+// logical servers, through their public or private endpoint, in the public,
+// US Government and China clouds. Azure SQL Managed Instance host names have
+// a DNS zone label before the domain (<mi>.<zone>.database.windows.net and
+// <mi>.public.<zone>.database.windows.net), so they don't match.
+var azureSQLDatabaseHostRegex = regexp.MustCompile(`^[a-z0-9-]+(\.privatelink)?\.database\.(windows\.net|usgovcloudapi\.net|chinacloudapi\.cn)$`)
+
+// isAzureSQLDatabaseHost reports whether host is the name of an Azure SQL
+// Database logical server. A custom DNS name or an IP address that resolves to
+// a logical server isn't recognized.
+func isAzureSQLDatabaseHost(host string) bool {
+	return azureSQLDatabaseHostRegex.MatchString(strings.TrimSuffix(strings.ToLower(host), "."))
 }
