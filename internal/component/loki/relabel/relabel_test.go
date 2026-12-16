@@ -1,24 +1,18 @@
 package relabel
 
 import (
-	"context"
 	"fmt"
 	"testing"
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/relabel"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/common/loki/lokitest"
 	alloy_relabel "github.com/grafana/alloy/internal/component/common/relabel"
-	"github.com/grafana/alloy/internal/service/livedebugging"
-	"github.com/grafana/alloy/internal/service/lokipipelinev2"
-	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
 	"github.com/grafana/loki/pkg/push"
 )
@@ -399,56 +393,59 @@ func TestRuleGetter(t *testing.T) {
 	})
 }
 
-func BenchmarkRelabelComponent(b *testing.B) {
+func BenchmarkComponent(b *testing.B) {
 	type cfg struct {
 		Rcs []*alloy_relabel.Config `alloy:"rule,block,optional"`
 	}
 	var relabelConfigs cfg
-	_ = syntax.Unmarshal([]byte(rc), &relabelConfigs)
-	ch1 := loki.NewLogsReceiver()
+	require.NoError(b, syntax.Unmarshal([]byte(rc), &relabelConfigs))
 
-	// Create and run the component, so that it relabels and forwards logs.
-	logger := util.TestAlloyLogger(b)
-	opts := component.Options{
-		Logger:         logger.Slog(),
-		Registerer:     prometheus.NewRegistry(),
-		OnStateChange:  func(e component.Exports) {},
-		GetServiceData: getServiceData,
-	}
-	args := Arguments{
-		ForwardTo:      []loki.LogsReceiver{ch1},
-		RelabelConfigs: relabelConfigs.Rcs,
-		MaxCacheSize:   500_000,
-	}
-
-	c, _ := New(opts, args)
-	ctx, cancel := context.WithCancel(b.Context())
-	go c.Run(ctx)
-
-	var entry loki.Entry
-	go func() {
-		for e := range ch1.Chan() {
-			entry = e
+	// Every worker gets its own label sets, with one entry per stream, so V1
+	// looks up every label set once per batch, like V2.
+	newBatches := func(workers int) []loki.Batch {
+		now := time.Now()
+		batches := make([]loki.Batch, workers)
+		for w := range batches {
+			for i := range 16 {
+				batches[w].Add(loki.NewStream(
+					model.LabelSet{
+						"filename":             model.LabelValue(fmt.Sprintf("/var/log/pods/agent/agent/%d-%d.log", w, i)),
+						"kubernetes_namespace": "dev",
+						"kubernetes_pod_name":  model.LabelValue(fmt.Sprintf("agent-%d-%d", w, i)),
+						"foo":                  "bar",
+					},
+					push.Entry{Timestamp: now, Line: "very important log"},
+				))
+			}
 		}
-	}()
-
-	now := time.Now()
-	for i := 0; b.Loop(); i++ {
-		c.receiver.Chan() <- loki.NewEntry(
-			model.LabelSet{
-				"filename":             model.LabelValue(fmt.Sprintf("/var/log/pods/agent/agent/%d.log", i)),
-				"kubernetes_namespace": "dev",
-				"kubernetes_pod_name":  model.LabelValue(fmt.Sprintf("agent-%d", i)), "foo": "bar"},
-			push.Entry{
-				Timestamp: now,
-				Line:      "very important log",
-			},
-		)
-
+		return batches
 	}
 
-	_ = entry
-	cancel()
+	newSetup := func(maxCacheSize int) func(b *testing.B, env lokitest.Env, next loki.LogsReceiver) loki.LogsReceiver {
+		return func(b *testing.B, env lokitest.Env, next loki.LogsReceiver) loki.LogsReceiver {
+			ctrl, _ := env.Run(b, "loki.relabel", Arguments{
+				ForwardTo:      []loki.LogsReceiver{next},
+				RelabelConfigs: relabelConfigs.Rcs,
+				MaxCacheSize:   maxCacheSize,
+			})
+			return ctrl.Exports().(Exports).Receiver
+		}
+	}
+
+	// Cache hit holds every label set. Cache miss is smaller than the 16 label
+	// sets in one batch, so every lookup evicts the label set needed next.
+	b.Run("single sender/cache hit", func(b *testing.B) {
+		lokitest.BenchmarkProcessor(b, newBatches(1), newSetup(1024))
+	})
+	b.Run("single sender/cache miss", func(b *testing.B) {
+		lokitest.BenchmarkProcessor(b, newBatches(1), newSetup(8))
+	})
+	b.Run("multiple senders/cache hit", func(b *testing.B) {
+		lokitest.BenchmarkProcessor(b, newBatches(8), newSetup(1024))
+	})
+	b.Run("multiple senders/cache miss", func(b *testing.B) {
+		lokitest.BenchmarkProcessor(b, newBatches(8), newSetup(8))
+	})
 }
 
 func BenchmarkRelabeler(b *testing.B) {
@@ -497,15 +494,4 @@ func BenchmarkRelabeler(b *testing.B) {
 			r.relabel(lsets[i%2])
 		}
 	})
-}
-
-func getServiceData(name string) (any, error) {
-	switch name {
-	case livedebugging.ServiceName:
-		return livedebugging.NewLiveDebugging(), nil
-	case lokipipelinev2.ServiceName:
-		return lokipipelinev2.New(lokipipelinev2.Options{PipelineV2: false}).Data(), nil
-	default:
-		return nil, fmt.Errorf("service not found %s", name)
-	}
 }
