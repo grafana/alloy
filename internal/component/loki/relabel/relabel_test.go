@@ -63,18 +63,18 @@ func TestComponent(t *testing.T) {
 					rule.Action = alloy_relabel.Replace
 				}),
 			},
-			input: loki.Entry{
-				Labels: model.LabelSet{
+			input: loki.NewEntry(
+				model.LabelSet{
 					"filename":             "/var/log/pods/agent/agent/1.log",
 					"kubernetes_namespace": "dev",
 					"kubernetes_pod_name":  "agent",
 					"foo":                  "bar",
 				},
-				Entry: push.Entry{
+				push.Entry{
 					Timestamp: now,
 					Line:      "very important log",
 				},
-			},
+			),
 			wantLabels: model.LabelSet{
 				"filename":    "/var/log/pods/agent/agent/1.log",
 				"namespace":   "dev",
@@ -92,16 +92,16 @@ func TestComponent(t *testing.T) {
 					rule.Action = alloy_relabel.Drop
 				}),
 			},
-			input: loki.Entry{
-				Labels: model.LabelSet{
+			input: loki.NewEntry(
+				model.LabelSet{
 					"filename": "/var/log/pods/agent/agent/1.log",
 					"foo":      "bar",
 				},
-				Entry: push.Entry{
+				push.Entry{
 					Timestamp: now,
 					Line:      "very important log",
 				},
-			},
+			),
 			dropped: true,
 		},
 		{
@@ -112,16 +112,16 @@ func TestComponent(t *testing.T) {
 					rule.Action = alloy_relabel.LabelDrop
 				}),
 			},
-			input: loki.Entry{
-				Labels: model.LabelSet{
+			input: loki.NewEntry(
+				model.LabelSet{
 					"filename": "/var/log/pods/agent/agent/1.log",
 					"foo":      "bar",
 				},
-				Entry: push.Entry{
+				push.Entry{
 					Timestamp: now,
 					Line:      "very important log",
 				},
-			},
+			),
 			dropped: true,
 		},
 	}
@@ -231,14 +231,18 @@ func BenchmarkRelabelComponent(b *testing.B) {
 	}()
 
 	now := time.Now()
-	for i := 0; i < b.N; i++ {
-		c.receiver.Chan() <- loki.Entry{
-			Labels: model.LabelSet{"filename": "/var/log/pods/agent/agent/%d.log", "kubernetes_namespace": "dev", "kubernetes_pod_name": model.LabelValue(fmt.Sprintf("agent-%d", i)), "foo": "bar"},
-			Entry: push.Entry{
+	for i := 0; b.Loop(); i++ {
+		c.receiver.Chan() <- loki.NewEntry(
+			model.LabelSet{
+				"filename":             model.LabelValue(fmt.Sprintf("/var/log/pods/agent/agent/%d.log", i)),
+				"kubernetes_namespace": "dev",
+				"kubernetes_pod_name":  model.LabelValue(fmt.Sprintf("agent-%d", i)), "foo": "bar"},
+			push.Entry{
 				Timestamp: now,
 				Line:      "very important log",
 			},
-		}
+		)
+
 	}
 
 	_ = entry
@@ -544,13 +548,13 @@ func TestRuleGetter(t *testing.T) {
 }
 
 func getEntry() loki.Entry {
-	return loki.Entry{
-		Labels: model.LabelSet{},
-		Entry: push.Entry{
+	return loki.NewEntry(
+		model.LabelSet{},
+		push.Entry{
 			Timestamp: time.Now(),
 			Line:      "very important log",
 		},
-	}
+	)
 }
 
 func getServiceData(name string) (any, error) {
