@@ -1802,3 +1802,217 @@ func TestUnmarshalArguments(t *testing.T) {
 		})
 	}
 }
+
+func TestStagesChanged(t *testing.T) {
+	type testCase struct {
+		name     string
+		prev     string
+		next     string
+		expected bool
+	}
+
+	tests := []testCase{
+		{
+			name:     "no stages",
+			prev:     `forward_to = []`,
+			next:     `forward_to = []`,
+			expected: false,
+		},
+		{
+			name: "same match with equality matcher",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+					action   = "drop"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+					action   = "drop"
+				}
+			`,
+			expected: false,
+		},
+		{
+			name: "same match with regex matcher",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"foo.*\"}"
+					action   = "drop"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"foo.*\"}"
+					action   = "drop"
+				}
+			`,
+			expected: false,
+		},
+		{
+			name: "same match with regex line filter",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"} |~ \"error|warn\""
+					action   = "drop"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"} |~ \"error|warn\""
+					action   = "drop"
+				}
+			`,
+			expected: false,
+		},
+		{
+			name: "same nested match with regex matcher",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.match {
+						selector = "{container!~\"bar|baz\"}"
+
+						stage.static_labels {
+							values = { env = "dev" }
+						}
+					}
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.match {
+						selector = "{container!~\"bar|baz\"}"
+
+						stage.static_labels {
+							values = { env = "dev" }
+						}
+					}
+				}
+			`,
+			expected: false,
+		},
+		{
+			name: "same regex stage",
+			prev: `
+				forward_to = []
+
+				stage.regex {
+					expression = "^(?P<level>\\w+)"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.regex {
+					expression = "^(?P<level>\\w+)"
+				}
+			`,
+			expected: false,
+		},
+		{
+			name: "different regex matcher",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"foo.*\"}"
+					action   = "drop"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"bar.*\"}"
+					action   = "drop"
+				}
+			`,
+			expected: true,
+		},
+		{
+			name: "different nested stage",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"foo.*\"}"
+
+					stage.static_labels {
+						values = { env = "dev" }
+					}
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"foo.*\"}"
+
+					stage.static_labels {
+						values = { env = "prod" }
+					}
+				}
+			`,
+			expected: true,
+		},
+		{
+			name: "stage added",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+					action   = "drop"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+					action   = "drop"
+				}
+
+				stage.static_labels {
+					values = { env = "dev" }
+				}
+			`,
+			expected: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var prev, next Arguments
+			require.NoError(t, syntax.Unmarshal([]byte(tt.prev), &prev))
+			require.NoError(t, syntax.Unmarshal([]byte(tt.next), &next))
+
+			prevEncoded, err := encodeStages(prev.Stages)
+			require.NoError(t, err)
+
+			changed, _ := stagesChanged(prevEncoded, next.Stages)
+			require.Equal(t, tt.expected, changed)
+		})
+	}
+}
