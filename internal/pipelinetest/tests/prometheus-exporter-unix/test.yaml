@@ -200,7 +200,7 @@ assert:
             mode: "iowait"
         value: 0.25
 
-    # filesystem: labels from the mounts file, values statfs'd below rootfs_path;
+    # filesystem: labels from proc/1/mountinfo, values statfs'd below rootfs_path;
     # /scratch is dropped by mount_points_exclude.
     - type: contains
       match:

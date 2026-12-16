@@ -1,0 +1,4 @@
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+23 22 8:17 / /data ro,relatime shared:2 - ext4 /dev/sdb1 ro
+24 22 0:30 / /scratch rw,nosuid shared:3 - tmpfs tmpfs rw
+25 22 0:4 / /proc rw shared:4 - proc proc rw
