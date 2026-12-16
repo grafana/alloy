@@ -28,6 +28,7 @@ import (
 	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/alloytypes"
 )
 
 func TestComponent(t *testing.T) {
@@ -2015,4 +2016,41 @@ func TestStagesChanged(t *testing.T) {
 			require.Equal(t, tt.expected, changed)
 		})
 	}
+}
+
+// stagesChanged compares encoded stages, and secrets always encode as
+// "(secret)", so a changed secret would not rebuild the pipeline.
+func TestStageConfigHasNoSecrets(t *testing.T) {
+	secretTypes := []reflect.Type{
+		reflect.TypeFor[alloytypes.Secret](),
+		reflect.TypeFor[alloytypes.OptionalSecret](),
+	}
+
+	var (
+		visited = map[reflect.Type]bool{}
+		walk    func(ty reflect.Type, path string)
+	)
+
+	walk = func(ty reflect.Type, path string) {
+		require.NotContains(t, secretTypes, ty, "%s is a secret, stagesChanged can no longer detect changes to it", path)
+
+		if visited[ty] {
+			return
+		}
+		visited[ty] = true
+
+		switch ty.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+			walk(ty.Elem(), path)
+		case reflect.Map:
+			walk(ty.Key(), path)
+			walk(ty.Elem(), path)
+		case reflect.Struct:
+			for f := range ty.Fields() {
+				walk(f.Type, path+"."+f.Name)
+			}
+		}
+	}
+
+	walk(reflect.TypeFor[stages.StageConfig](), "StageConfig")
 }
