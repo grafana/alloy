@@ -150,8 +150,19 @@ func legacyServerLabel(dsn string) (string, error) {
 }
 
 type compatibilityCollector struct {
+	mut        sync.RWMutex
+	closed     bool
 	standalone prometheus.Collector
 	migrated   []prometheus.Collector
+}
+
+// CloseServers stops future collection and waits for active scrapes to finish.
+// The registry cannot unregister this unchecked collector, so cleanup must leave
+// it inert. Each underlying collector closes its own connections after scraping.
+func (c *compatibilityCollector) CloseServers() {
+	c.mut.Lock()
+	defer c.mut.Unlock()
+	c.closed = true
 }
 
 // Describe leaves this collector unchecked, like the legacy dynamic query
@@ -160,6 +171,12 @@ type compatibilityCollector struct {
 func (c *compatibilityCollector) Describe(chan<- *prometheus.Desc) {}
 
 func (c *compatibilityCollector) Collect(ch chan<- prometheus.Metric) {
+	c.mut.RLock()
+	defer c.mut.RUnlock()
+	if c.closed {
+		return
+	}
+
 	var wg sync.WaitGroup
 	collect := func(col prometheus.Collector) {
 		wg.Add(1)

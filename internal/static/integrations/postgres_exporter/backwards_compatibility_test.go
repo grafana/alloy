@@ -217,3 +217,85 @@ func TestCompatibilityCollectorErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestCompatibilityCollectorCloseServers(t *testing.T) {
+	newCollector := func(value float64) *compatibilityCollector {
+		metric := func(name string) prometheus.Metric {
+			return prometheus.MustNewConstMetric(prometheus.NewDesc(name, "test metric", nil, nil), prometheus.GaugeValue, value)
+		}
+		return &compatibilityCollector{
+			standalone: constCollector{metric("test_standalone")},
+			migrated: []prometheus.Collector{
+				prometheus.WrapCollectorWith(prometheus.Labels{"server": "first:5432"}, constCollector{metric("test_migrated")}),
+				prometheus.WrapCollectorWith(prometheus.Labels{"server": "second:5432"}, constCollector{metric("test_migrated")}),
+			},
+		}
+	}
+	registry := prometheus.NewPedanticRegistry()
+	col := newCollector(1)
+	require.NoError(t, registry.Register(col))
+	require.Equal(t, 3, testutil.CollectAndCount(col))
+
+	// Match dbInstance.cleanupExporterCollectors, including the interface check.
+	closable, ok := prometheus.Collector(col).(interface{ CloseServers() })
+	require.True(t, ok)
+	closable.CloseServers()
+	require.False(t, registry.Unregister(col), "unchecked collectors remain in the registry")
+	closable.CloseServers() // Cleanup is safe to repeat.
+	count, err := testutil.GatherAndCount(registry)
+	require.NoError(t, err)
+	require.Zero(t, count)
+
+	// Reconnecting registers a replacement in the same registry. The retained
+	// collector must not emit stale or duplicate series.
+	require.NoError(t, registry.Register(newCollector(2)))
+	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(`
+# HELP test_standalone test metric
+# TYPE test_standalone gauge
+test_standalone 2
+# HELP test_migrated test metric
+# TYPE test_migrated gauge
+test_migrated{server="first:5432"} 2
+test_migrated{server="second:5432"} 2
+`)))
+}
+
+type collectFunc func(chan<- prometheus.Metric)
+
+func (collectFunc) Describe(chan<- *prometheus.Desc) {}
+
+func (f collectFunc) Collect(ch chan<- prometheus.Metric) { f(ch) }
+
+func TestCompatibilityCollectorCloseServersDuringCollect(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	blocking := collectFunc(func(chan<- prometheus.Metric) {
+		started <- struct{}{}
+		<-release
+	})
+	col := &compatibilityCollector{standalone: blocking, migrated: []prometheus.Collector{blocking}}
+	collected := make(chan struct{})
+	go func() {
+		col.Collect(make(chan prometheus.Metric))
+		close(collected)
+	}()
+	<-started
+	<-started
+
+	closed := make(chan struct{})
+	go func() {
+		col.CloseServers()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		t.Error("CloseServers returned before active collection finished")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+	<-closed
+	<-collected
+	col.Collect(make(chan prometheus.Metric))
+	require.Empty(t, started, "closed collectors must not call underlying collectors")
+}
