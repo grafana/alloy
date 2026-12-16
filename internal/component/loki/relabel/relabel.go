@@ -2,6 +2,7 @@ package relabel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	alloy_relabel "github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/livedebugging"
+	"github.com/grafana/alloy/syntax"
 	lru "github.com/hashicorp/golang-lru"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -28,6 +30,11 @@ func init() {
 		},
 	})
 }
+
+var (
+	_ syntax.Defaulter = (*Arguments)(nil)
+	_ syntax.Validator = (*Arguments)(nil)
+)
 
 // Arguments holds values which are used to configure the loki.relabel
 // component.
@@ -47,6 +54,14 @@ func (a *Arguments) SetToDefault() {
 	*a = Arguments{
 		MaxCacheSize: 10_000,
 	}
+}
+
+// Validate implements syntax.Validator.
+func (a *Arguments) Validate() error {
+	if a.MaxCacheSize <= 0 {
+		return errors.New("max_cache_size must be greater than 0")
+	}
+	return nil
 }
 
 // Exports holds values which are exported by the loki.relabel component.
