@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/grafana/alloy/internal/component/otelcol/exporter/prometheus/internal/convert"
 	"github.com/grafana/alloy/internal/util"
@@ -1743,6 +1744,55 @@ func TestMetadataWrittenAfterSeries(t *testing.T) {
 
 	require.Equal(t, 0, app.metadataErrorCount, "expected no metadata errors when HonorMetadata is false")
 	require.Equal(t, 0, app.metadataWriteCount, "expected no metadata writes when HonorMetadata is false")
+}
+
+// TestConverterGCMetadata checks GC through metadata writes: unchanged metadata
+// is written once, so a second write means GC evicted the cache entry.
+func TestConverterGCMetadata(t *testing.T) {
+	input := `{
+		"resource_metrics": [{
+			"scope_metrics": [{
+				"metrics": [{
+					"name": "test_metric",
+					"gauge": {
+						"data_points": [{
+							"time_unix_nano": 1000000000,
+							"as_double": 1234
+						}]
+					}
+				}]
+			}]
+		}]
+	}`
+
+	tt := []struct {
+		name       string
+		staleTime  time.Duration
+		wantWrites int
+	}{
+		{name: "fresh metadata is kept", staleTime: time.Hour, wantWrites: 1},
+		// A negative staleTime makes every entry stale without waiting on the clock.
+		{name: "stale metadata is evicted", staleTime: -time.Nanosecond, wantWrites: 2},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := (&pmetric.JSONUnmarshaler{}).UnmarshalMetrics([]byte(input))
+			require.NoError(t, err)
+
+			app := &strictMetadataAppender{metricFamilies: make(map[string]bool)}
+			conv := convert.New(util.TestAlloyLogger(t).Slog(), appenderAppendable{Inner: app}, convert.Options{
+				HonorMetadata: true,
+			})
+
+			require.NoError(t, conv.ConsumeMetrics(t.Context(), payload))
+			conv.GC(tc.staleTime)
+			require.NoError(t, conv.ConsumeMetrics(t.Context(), payload))
+
+			require.Equal(t, 0, app.metadataErrorCount)
+			require.Equal(t, tc.wantWrites, app.metadataWriteCount)
+		})
+	}
 }
 
 // strictMetadataAppender is a test appender that mimics the WAL behavior:
