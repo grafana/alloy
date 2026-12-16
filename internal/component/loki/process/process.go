@@ -352,15 +352,12 @@ func formatDebugEntry(prefix string, labels model.LabelSet, e push.Entry) string
 // and returns the encoding of next to store.
 func stagesChanged(prev []byte, next []stages.StageConfig) (bool, []byte) {
 	encoded, err := encodeStages(next)
-	// Treating the stages as changed only costs a rebuild.
 	if err != nil {
 		return true, nil
 	}
 	return !bytes.Equal(prev, encoded), encoded
 }
 
-// encodeStages returns the Alloy encoding of stages, which is equal for
-// equal stage configs.
 func encodeStages(s []stages.StageConfig) ([]byte, error) {
 	type config struct {
 		Stages []stages.StageConfig `alloy:"stage,enum,optional"`
