@@ -2,7 +2,9 @@
 # fork) against small hand-made procfs, sysfs and rootfs trees, so the
 # metric names and labels can be compared after a node_exporter update.
 # Paths are relative to the pipelinetest package directory, which is the
-# working directory of the test.
+# working directory of the test. Linux only (see pipeline_test.go). Only one
+# unix exporter runs per pipeline test because the version injection is global;
+# the edited collector set is in ../prometheus-exporter-unix-edited.
 config: |
   // Linux collectors reading the fixture trees.
   prometheus.exporter.unix "core" {
@@ -21,20 +23,7 @@ config: |
     }
   }
 
-  // The collector set is edited rather than replaced: netdev is added and
-  // meminfo is removed again.
-  prometheus.exporter.unix "edited" {
-    procfs_path = "tests/prometheus-exporter-unix/fixtures/proc"
-    sysfs_path  = "tests/prometheus-exporter-unix/fixtures/sys"
-    rootfs_path = "tests/prometheus-exporter-unix/fixtures/rootfs"
-
-    set_collectors     = ["meminfo", "loadavg", "cpufreq"]
-    enable_collectors  = ["netdev"]
-    disable_collectors = ["cpufreq", "loadavg"]
-  }
-
-  // The instance label is the host name, so tag each exporter's targets to
-  // tell them apart.
+  // Tag the targets so the series can be told apart from the edited test.
   discovery.relabel "core" {
     targets = prometheus.exporter.unix.core.targets
 
@@ -44,17 +33,8 @@ config: |
     }
   }
 
-  discovery.relabel "edited" {
-    targets = prometheus.exporter.unix.edited.targets
-
-    rule {
-      target_label = "exporter"
-      replacement  = "edited"
-    }
-  }
-
   prometheus.scrape "default" {
-    targets    = array.concat(discovery.relabel.core.output, discovery.relabel.edited.output)
+    targets    = discovery.relabel.core.output
     forward_to = [pipelinetest.prometheus.receiver]
 
     scrape_interval = "1s"
@@ -353,33 +333,3 @@ assert:
             exporter: core
             collector: "netdev"
         value: 1
-
-    # enable_collectors adds netdev; disable_collectors removes cpufreq and loadavg,
-    # so their series never appear. veth1 is only dropped by core's device_exclude.
-    - type: contains
-      match:
-        labels:
-          mode: partial
-          values:
-            __name__: node_scrape_collector_success
-            exporter: edited
-            collector: "meminfo"
-        value: 1
-    - type: contains
-      match:
-        labels:
-          mode: partial
-          values:
-            __name__: node_scrape_collector_success
-            exporter: edited
-            collector: "netdev"
-        value: 1
-    - type: contains
-      match:
-        labels:
-          mode: partial
-          values:
-            __name__: node_network_receive_bytes_total
-            exporter: edited
-            device: "veth1"
-        value: 555

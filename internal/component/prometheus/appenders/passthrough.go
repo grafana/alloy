@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/histogram"
@@ -112,6 +113,8 @@ func (p *passthrough) AppendSTZeroSample(ref storage.SeriesRef, l labels.Labels,
 }
 
 // passthroughV2 is the storage.AppenderV2 counterpart of passthrough.
+var _ storage.ExemplarAppenderV2 = (*passthroughV2)(nil)
+
 type passthroughV2 struct {
 	wrapping         storage.AppenderV2
 	start            time.Time
@@ -142,11 +145,22 @@ func (p *passthroughV2) Append(ref storage.SeriesRef, l labels.Labels, st, t int
 
 	// Only float samples are counted, to match the V1 passthrough which only
 	// counts calls to Append.
-	if h == nil && fh == nil && sampleAppended(err) {
+	if h == nil && fh == nil && SampleAppended(err) {
 		p.samplesForwarded.Inc()
 	}
 
 	return ref, err
+}
+
+// AppendExemplars satisfies the storage.ExemplarAppenderV2 interface.
+func (p *passthroughV2) AppendExemplars(ref storage.SeriesRef, l labels.Labels, exemplars []exemplar.Exemplar) (storage.SeriesRef, error) {
+	if p.start.IsZero() {
+		p.start = time.Now()
+	}
+	if ref != 0 && ref < p.deadRefThreshold {
+		ref = 0
+	}
+	return adapter.AppendExemplars(p.wrapping, ref, l, exemplars)
 }
 
 func (p *passthroughV2) Commit() error {
@@ -167,10 +181,10 @@ func (p *passthroughV2) recordLatency() {
 	p.writeLatency.Observe(duration.Seconds())
 }
 
-// sampleAppended reports whether a storage.AppenderV2.Append call that
+// SampleAppended reports whether a storage.AppenderV2.Append call that
 // returned err still appended its sample. A *storage.AppendPartialError means
 // the sample was appended but some of its exemplars were not.
-func sampleAppended(err error) bool {
+func SampleAppended(err error) bool {
 	if err == nil {
 		return true
 	}

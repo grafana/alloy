@@ -1,0 +1,66 @@
+# Pins how enable_collectors and disable_collectors edit the default
+# collector set of prometheus.exporter.unix. Split from prometheus-exporter-unix
+# because only one unix exporter can run per pipeline test (the version
+# injection is global). Uses that test's fixtures. Linux only (see
+# pipeline_test.go).
+config: |
+  // The collector set is edited rather than replaced: netdev is added and
+  // meminfo is removed again.
+  prometheus.exporter.unix "edited" {
+    procfs_path = "tests/prometheus-exporter-unix/fixtures/proc"
+    sysfs_path  = "tests/prometheus-exporter-unix/fixtures/sys"
+    rootfs_path = "tests/prometheus-exporter-unix/fixtures/rootfs"
+
+    set_collectors     = ["meminfo", "loadavg", "cpufreq"]
+    enable_collectors  = ["netdev"]
+    disable_collectors = ["cpufreq", "loadavg"]
+  }
+
+  discovery.relabel "edited" {
+    targets = prometheus.exporter.unix.edited.targets
+
+    rule {
+      target_label = "exporter"
+      replacement  = "edited"
+    }
+  }
+
+  prometheus.scrape "default" {
+    targets    = discovery.relabel.edited.output
+    forward_to = [pipelinetest.prometheus.receiver]
+
+    scrape_interval = "1s"
+    scrape_timeout  = "500ms"
+  }
+
+assert:
+  prometheus:
+    # enable_collectors adds netdev; disable_collectors removes cpufreq and loadavg,
+    # so their series never appear. veth1 is not dropped here because no device_exclude is set.
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: edited
+            collector: "meminfo"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: edited
+            collector: "netdev"
+        value: 1
+    - type: contains
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_network_receive_bytes_total
+            exporter: edited
+            device: "veth1"
+        value: 555

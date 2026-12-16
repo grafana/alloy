@@ -1,7 +1,5 @@
 package metric
 
-// NOTE: This code is copied from Promtail (07cbef92268aecc0f20d1791a6df390c2df5c072) with changes kept to the minimum.
-
 import (
 	"testing"
 	"testing/synctest"
@@ -10,113 +8,23 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/alloy/syntax"
 )
-
-var (
-	counterTestTrue  = true
-	counterTestFalse = false
-	counterTestVal   = "some val"
-)
-
-func Test_validateCounterConfig(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name   string
-		config CounterConfig
-		err    string
-	}{
-		{"invalid action",
-			CounterConfig{
-				Action:  "del",
-				MaxIdle: 1 * time.Second,
-			},
-			"the 'action' counter field must be either 'inc' or 'add'",
-		},
-		{"invalid counter match all",
-			CounterConfig{
-				MatchAll: counterTestTrue,
-				Value:    counterTestVal,
-				Action:   "inc",
-				MaxIdle:  1 * time.Second,
-			},
-			"a 'counter' metric supports either 'match_all' or a 'value', but not both",
-		},
-		{"invalid counter match bytes",
-			CounterConfig{
-				MatchAll:        counterTestFalse,
-				CountEntryBytes: counterTestTrue,
-				Action:          "inc",
-				MaxIdle:         1 * time.Second,
-			},
-			"the 'count_entry_bytes' counter field must be specified along with match_all set to true or action set to 'add'",
-		},
-		{"invalid counter match bytes action",
-			CounterConfig{
-				MatchAll:        counterTestTrue,
-				CountEntryBytes: counterTestTrue,
-				Action:          "inc",
-				MaxIdle:         1 * time.Second,
-			},
-			"the 'count_entry_bytes' counter field must be specified along with match_all set to true or action set to 'add'",
-		},
-		{"valid counter match bytes",
-			CounterConfig{
-				MatchAll:        counterTestTrue,
-				CountEntryBytes: counterTestTrue,
-				Action:          "add",
-				MaxIdle:         1 * time.Second,
-			},
-			"",
-		},
-		{"valid",
-			CounterConfig{
-				Value:   counterTestVal,
-				Action:  "inc",
-				MaxIdle: 1 * time.Second,
-			},
-			"",
-		},
-		{"valid match all is false",
-			CounterConfig{
-				MatchAll: counterTestFalse,
-				Value:    counterTestVal,
-				Action:   "inc",
-				MaxIdle:  1 * time.Second,
-			},
-			"",
-		},
-	}
-	for _, tt := range tests {
-		tt := tt
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			err := tt.config.Validate()
-
-			if err == nil {
-				if tt.err != "" {
-					t.Fatalf("Metrics stage validation error, expected error to cointain %q, but got no error", tt.err)
-				}
-			} else {
-				if tt.err == "" {
-					t.Fatalf("Metrics stage validation error, expected no error, but got %q", err)
-				}
-				assert.Contains(t, err.Error(), tt.err)
-			}
-		})
-	}
-}
 
 func TestCounterExpiration(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := &CounterConfig{
-			Action:      "inc",
-			Description: "HELP ME!!!!!",
-			MaxIdle:     1 * time.Second,
+			Common: CommonConfig{
+				Description: "HELP ME!!!!!",
+				MaxIdle:     1 * time.Second,
+			},
+			Action: "inc",
 		}
 
-		cnt, err := NewCounters("test1", cfg)
-		assert.Nil(t, err)
+		cnt := NewCounters("test1", cfg)
 
 		// Create a label and increment the counter
 		lbl1 := model.LabelSet{}
@@ -156,5 +64,143 @@ func collect(c prometheus.Collector) {
 		case <-done:
 			return
 		}
+	}
+}
+
+func TestUnmarshalCounterConfig(t *testing.T) {
+	type testCase struct {
+		name      string
+		cfg       string
+		expectErr bool
+	}
+
+	tests := []testCase{
+		{
+			name: "action inc",
+			cfg: `
+				name   = "counter"
+				action = "inc"
+			`,
+		},
+		{
+			name: "action add",
+			cfg: `
+				name   = "counter"
+				action = "add"
+			`,
+		},
+		{
+			name: "match all",
+			cfg: `
+				name      = "counter"
+				action    = "inc"
+				match_all = true
+			`,
+		},
+		{
+			name: "count entry bytes",
+			cfg: `
+				name              = "counter"
+				action            = "add"
+				match_all         = true
+				count_entry_bytes = true
+			`,
+		},
+		{
+			name: "empty name",
+			cfg: `
+				name   = ""
+				action = "inc"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "missing name",
+			cfg: `
+				action = "inc"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "missing action",
+			cfg: `
+				name = "counter"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "invalid action",
+			cfg: `
+				name   = "counter"
+				action = "foo"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "gauge only action",
+			cfg: `
+				name   = "counter"
+				action = "dec"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "uppercase action",
+			cfg: `
+				name   = "counter"
+				action = "INC"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "max idle duration below 1s",
+			cfg: `
+				name              = "counter"
+				action            = "inc"
+				max_idle_duration = "500ms"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "match all and value",
+			cfg: `
+				name      = "counter"
+				action    = "inc"
+				match_all = true
+				value     = "foo"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "count entry bytes without match all",
+			cfg: `
+				name              = "counter"
+				action            = "add"
+				count_entry_bytes = true
+			`,
+			expectErr: true,
+		},
+		{
+			name: "count entry bytes with inc",
+			cfg: `
+				name              = "counter"
+				action            = "inc"
+				match_all         = true
+				count_entry_bytes = true
+			`,
+			expectErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cfg CounterConfig
+			err := syntax.Unmarshal([]byte(tt.cfg), &cfg)
+			if tt.expectErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
 	}
 }

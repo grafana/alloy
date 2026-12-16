@@ -88,7 +88,7 @@ Choose the engine that best matches your existing configuration and collection w
 
 - **{{< param "DEFAULT_ENGINE" >}}**: The standard way to run {{< param "PRODUCT_NAME" >}}.
   It uses [{{< param "PRODUCT_NAME" >}} configuration syntax](../../get-started/syntax/) and {{< param "PRODUCT_NAME" >}} components.
-  It remains the stable, most polished experience for getting the most from Grafana Cloud, with [backward compatibility](../backward-compatibility/) guarantees, a built-in UI, live debugging, support bundles, clustering, and broad Grafana integrations.
+  It remains the stable, most polished experience for getting the most from Grafana Cloud, with [backward compatibility](../../reference/release-information/backward-compatibility/) guarantees, a built-in UI, live debugging, support bundles, clustering, and broad Grafana integrations.
 - **{{< param "OTEL_ENGINE" >}}**: The upstream OpenTelemetry Collector runtime embedded in {{< param "PRODUCT_NAME" >}}.
   It uses [Collector YAML configuration](https://opentelemetry.io/docs/collector/configuration/) and standard Collector command-line arguments.
   It provides a direct path for OpenTelemetry-native pipelines and existing Collector configurations.

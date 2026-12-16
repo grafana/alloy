@@ -81,31 +81,24 @@ func Handler(w http.ResponseWriter, r *http.Request, logger *slog.Logger, snmpCf
 
 	var nmodules []*collector.NamedModule
 	for _, moduleName := range strings.Split(moduleParam, ",") {
-		module, ok := (*snmpCfg).Modules[moduleName]
+		sharedModule, ok := (*snmpCfg).Modules[moduleName]
 		if !ok {
 			http.Error(w, fmt.Sprintf("Unknown module '%s'", moduleName), http.StatusBadRequest)
 			return
 		}
+		// Copy so walk params only apply to this scrape, not every later scrape of the module.
+		module := *sharedModule
 
 		// override module connection details with custom walk params if provided
 		if walkParams != "" {
-			zeroRetries := 0
 			if wp, ok := wParams[walkParams]; ok {
-				if wp.MaxRepetitions != 0 {
-					module.WalkParams.MaxRepetitions = wp.MaxRepetitions
-				}
-				if wp.Retries != nil && wp.Retries != &zeroRetries {
-					module.WalkParams.Retries = wp.Retries
-				}
-				if wp.Timeout != 0 {
-					module.WalkParams.Timeout = wp.Timeout
-				}
+				module.WalkParams = overrideWalkParams(module.WalkParams, wp)
 			} else {
 				http.Error(w, fmt.Sprintf("Unknown walk_params '%s'", walkParams), http.StatusBadRequest)
 				return
 			}
 		}
-		nmodules = append(nmodules, collector.NewNamedModule(moduleName, module))
+		nmodules = append(nmodules, collector.NewNamedModule(moduleName, &module))
 	}
 	if walkParams != "" {
 		logger = logger.With("module_param", moduleParam, "target", target, "walk_params", walkParams)
@@ -130,6 +123,23 @@ func Handler(w http.ResponseWriter, r *http.Request, logger *slog.Logger, snmpCf
 	h.ServeHTTP(w, r)
 	duration := time.Since(start).Seconds()
 	logger.Debug("Finished scrape", "duration_seconds", duration)
+}
+
+// overrideWalkParams applies the settings a walk_param profile sets. Unset settings keep the module's value.
+func overrideWalkParams(module, wp snmp_config.WalkParams) snmp_config.WalkParams {
+	if wp.MaxRepetitions != 0 {
+		module.MaxRepetitions = wp.MaxRepetitions
+	}
+	if wp.Retries != nil {
+		module.Retries = wp.Retries
+	}
+	if wp.Timeout != 0 {
+		module.Timeout = wp.Timeout
+	}
+	if wp.UseUnconnectedUDPSocket {
+		module.UseUnconnectedUDPSocket = true
+	}
+	return module
 }
 
 func (sh snmpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

@@ -45,6 +45,9 @@ func (d Discovery) Convert() map[string]any {
 	if v := d.PollInterval; v != 0 {
 		m["poll_interval"] = v.String()
 	}
+	if v := d.ProcessContextPollInterval; v != nil {
+		m["process_context_poll_interval"] = v.String()
+	}
 	{
 		m1 := make(map[string]any)
 		if v := d.RouteHarvesterAdvanced.JavaHarvestDelay; v != 0 {
@@ -86,6 +89,9 @@ func (e EBPF) Convert() map[string]any {
 	}
 	{
 		m1 := make(map[string]any)
+		if v := e.BufferSizes.Aerospike; v != 0 {
+			m1["aerospike"] = v
+		}
 		if v := e.BufferSizes.Http; v != 0 {
 			m1["http"] = v
 		}
@@ -146,39 +152,6 @@ func (e EBPF) Convert() map[string]any {
 	}
 	if v := e.KafkaTopicUuidCacheSize; v != 0 {
 		m["kafka_topic_uuid_cache_size"] = v
-	}
-	{
-		m1 := make(map[string]any)
-		if v := e.LogEnricher.AsyncWriterChannelLen; v != 0 {
-			m1["async_writer_channel_len"] = v
-		}
-		if v := e.LogEnricher.AsyncWriterWorkers; v != 0 {
-			m1["async_writer_workers"] = v
-		}
-		if v := e.LogEnricher.CacheSize; v != 0 {
-			m1["cache_size"] = v
-		}
-		if v := e.LogEnricher.CacheTtl; v != 0 {
-			m1["cache_ttl"] = v.String()
-		}
-		{
-			list2 := make([]map[string]any, 0, len(e.LogEnricher.Services))
-			for _, item2 := range e.LogEnricher.Services {
-				m2 := make(map[string]any)
-				if len(item2.Service) > 0 {
-					m2["service"] = item2.Service.Convert()
-				}
-				if len(m2) > 0 {
-					list2 = append(list2, m2)
-				}
-			}
-			if len(list2) > 0 {
-				m1["services"] = list2
-			}
-		}
-		if len(m1) > 0 {
-			m["log_enricher"] = m1
-		}
 	}
 	{
 		m1 := make(map[string]any)
@@ -256,11 +229,15 @@ func (e EBPF) Convert() map[string]any {
 					list4 := make([]map[string]any, 0, len(e.PayloadExtraction.HTTP.Enrichment.Rules))
 					for _, item4 := range e.PayloadExtraction.HTTP.Enrichment.Rules {
 						m4 := make(map[string]any)
+						if v := item4.ObfuscationString; v != nil {
+							m4["obfuscation_string"] = *v
+						}
 						if v := item4.Action; v != "" {
 							m4["action"] = v
 						}
 						{
 							m5 := make(map[string]any)
+							set(m5, "response_status_code", item4.Match.ResponseStatusCode.Convert())
 							if item4.Match.CaseSensitive {
 								m5["case_sensitive"] = true
 							}
@@ -390,6 +367,8 @@ func (e EBPF) Convert() map[string]any {
 						m3["retrieval"] = m4
 					}
 				}
+				set(m3, "ollama", e.PayloadExtraction.HTTP.Ollama.Convert())
+				set(m3, "openai_compatible", e.PayloadExtraction.HTTP.OpenAICompatible.Convert())
 				if len(m3) > 0 {
 					m2["genai"] = m3
 				}
@@ -743,8 +722,20 @@ func (p PeerMetadata) Convert() map[string]any {
 // Convert builds the nodejs configuration.
 func (n Nodejs) Convert() map[string]any {
 	m := make(map[string]any)
+	if n.ManualSpans {
+		m["manual_spans"] = true
+	}
 	if v := n.Enabled; v != nil {
 		m["enabled"] = *v
+	}
+	return m
+}
+
+// Convert builds the rust configuration.
+func (r Rust) Convert() map[string]any {
+	m := make(map[string]any)
+	if r.Enabled {
+		m["enabled"] = true
 	}
 	return m
 }
@@ -1048,6 +1039,20 @@ func (s SurveyServices) Convert() []map[string]any {
 // Convert builds the YAML for one selector entry.
 func (item Service) Convert() map[string]any {
 	m := make(map[string]any)
+	if v := item.ServiceName; v != nil {
+		m["service_name"] = *v
+	}
+	if v := item.ServiceNamespace; v != nil {
+		m["service_namespace"] = *v
+	}
+	if v := item.ContainerName; v != "" {
+		m["container_name"] = v
+	}
+	if len(item.TargetPIDs) > 0 {
+		m["target_pids"] = item.TargetPIDs
+	}
+	set(m, "metrics", item.Metrics.Convert())
+	set(m, "routes", item.Routes.Convert())
 	if v := item.CmdArgs; v != "" {
 		m["cmd_args"] = v
 	}
@@ -1059,6 +1064,15 @@ func (item Service) Convert() map[string]any {
 	}
 	if v := item.ExportModes; len(v) > 0 {
 		m["exports"] = v
+	}
+	if v := item.Kubernetes.ContainerName; v != "" {
+		m["k8s_container_name"] = v
+	}
+	if v := item.Kubernetes.CronJobName; v != "" {
+		m["k8s_cronjob_name"] = v
+	}
+	if v := item.Kubernetes.JobName; v != "" {
+		m["k8s_job_name"] = v
 	}
 	if v := item.Kubernetes.DaemonSetName; v != "" {
 		m["k8s_daemonset_name"] = v
@@ -1110,6 +1124,118 @@ func (item Service) Convert() map[string]any {
 		if len(m1) > 0 {
 			m["sampler"] = m1
 		}
+	}
+	return m
+}
+
+func (c SensitiveQueryParams) Convert() map[string]any {
+	m := make(map[string]any)
+	if v := c.Add; len(v) > 0 {
+		m["add"] = v
+	}
+	if v := c.Remove; len(v) > 0 {
+		m["remove"] = v
+	}
+	return m
+}
+
+func (c MetaSourceLabels) Convert() map[string]any {
+	m := make(map[string]any)
+	if v := c.ServiceName; v != "" {
+		m["service_name"] = v
+	}
+	if v := c.ServiceNamespace; v != "" {
+		m["service_namespace"] = v
+	}
+	return m
+}
+
+func (c ServiceMetrics) Convert() map[string]any {
+	m := make(map[string]any)
+	if v := c.Features; v != nil {
+		m["features"] = v
+	}
+	return m
+}
+
+func (c ServiceRoutes) Convert() map[string]any {
+	m := make(map[string]any)
+	if v := c.Incoming; len(v) > 0 {
+		m["incoming"] = v
+	}
+	if v := c.Outgoing; len(v) > 0 {
+		m["outgoing"] = v
+	}
+	return m
+}
+
+func (c NumericRange) Convert() map[string]any {
+	m := make(map[string]any)
+	if v := c.GreaterThan; v != nil {
+		m["greater_than"] = *v
+	}
+	if v := c.GreaterEquals; v != nil {
+		m["greater_equals"] = *v
+	}
+	if v := c.Equals; v != nil {
+		m["equals"] = *v
+	}
+	if v := c.NotEquals; v != nil {
+		m["not_equals"] = *v
+	}
+	if v := c.LessEquals; v != nil {
+		m["less_equals"] = *v
+	}
+	if v := c.LessThan; v != nil {
+		m["less_than"] = *v
+	}
+	return m
+}
+
+func (c OllamaConfig) Convert() map[string]any {
+	m := make(map[string]any)
+	if v := c.Enabled; v {
+		m["enabled"] = v
+	}
+	return m
+}
+
+func (c OpenAICompatibleGateway) Convert() map[string]any {
+	m := make(map[string]any)
+	if v := c.Host; v != "" {
+		m["host"] = v
+	}
+	if v := c.Port; v != 0 {
+		m["port"] = v
+	}
+	if v := c.Provider; v != "" {
+		m["provider"] = v
+	}
+	return m
+}
+
+func (c AvoidedServices) Convert() map[string]any {
+	m := make(map[string]any)
+	if v := c.Disabled; v {
+		m["disabled"] = v
+	}
+	if v := c.Limit; v != nil {
+		m["limit"] = *v
+	}
+	return m
+}
+
+func (c OpenAICompatibleConfig) Convert() map[string]any {
+	m := make(map[string]any)
+	if c.Enabled {
+		m["enabled"] = true
+	}
+	if len(c.Gateways) > 0 {
+		gateways := make([]map[string]any, 0, len(c.Gateways))
+		for _, gateway := range c.Gateways {
+			gateways = append(gateways, gateway.Convert())
+		}
+		m["gateways"] = gateways
 	}
 	return m
 }

@@ -73,7 +73,7 @@ func TestOtelcolReceiverKafkaAzure(t *testing.T) {
 	}
 	kafka.Produce(t, topic, messages...)
 
-	loki.QueryLogs(t, testName,
+	loki.AssertLogCounts(t, testName,
 		deps.ExpectedLogResult{
 			EntryCount: messageCount,
 			Labels: map[string]string{

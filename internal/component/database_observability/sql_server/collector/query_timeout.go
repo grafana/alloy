@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const DefaultQueryTimeout = 10 * time.Second
+const DefaultQueryTimeout = 30 * time.Second
 
 func queryTimeoutOrDefault(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
