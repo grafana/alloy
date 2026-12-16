@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -404,6 +405,12 @@ func (c *Config) mapConfigToNodeConfig() *collector.NodeCollectorConfig {
 			Labels:    &joinedLabels,
 			LabelsSet: false,
 		}
+	}
+
+	// resctrl is mounted under sysfs, so follow sysfs_path (e.g. /host/sys).
+	resctrlPath := filepath.Join(c.SysFSPath, "fs/resctrl")
+	cfg.Resctrl = collector.ResctrlConfig{
+		Path: &resctrlPath,
 	}
 
 	cfg.NetClass = collector.NetClassConfig{

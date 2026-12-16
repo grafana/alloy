@@ -2,6 +2,7 @@ package node_exporter
 
 import (
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -14,6 +15,12 @@ func TestNodeExporter_Config(t *testing.T) {
 	err := yaml.Unmarshal([]byte("{}"), &c)
 	require.NoError(t, err)
 	require.Equal(t, DefaultConfig, c)
+
+	// The resctrl collector path must follow sysfs_path.
+	c.SysFSPath = "/host/sys"
+	nodeCfg := c.mapConfigToNodeConfig()
+	require.NotNil(t, nodeCfg.Resctrl.Path)
+	require.Equal(t, "/host/sys/fs/resctrl", filepath.ToSlash(*nodeCfg.Resctrl.Path))
 }
 
 func TestNodeExporter_ConfigMigrate(t *testing.T) {

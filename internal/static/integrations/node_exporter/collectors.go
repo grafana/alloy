@@ -101,6 +101,20 @@ const (
 	CollectorSELinux      = "selinux"
 	CollectorSlabInfo     = "slabinfo"
 	CollectorSysctl       = "sysctl"
+
+	// Added in node_exporter v1.8.0 through v1.13.0.
+	CollectorBCacheFS      = "bcachefs"
+	CollectorDMMultipath   = "dmmultipath"
+	CollectorKernelHung    = "kernel_hung"
+	CollectorNetInterface  = "netinterface"
+	CollectorNVMESubsystem = "nvmesubsystem"
+	CollectorPartition     = "partition"
+	CollectorPCIDevice     = "pcidevice"
+	CollectorResctrl       = "resctrl"
+	CollectorSwap          = "swap"
+	CollectorTainted       = "tainted"
+	CollectorWatchdog      = "watchdog"
+	CollectorXfrm          = "xfrm"
 )
 
 // Collectors holds a map of known collector names to their default
@@ -181,6 +195,20 @@ var Collectors = map[string]CollectorState{
 	CollectorXFS:          CollectorStateEnabled,
 	CollectorZFS:          CollectorStateEnabled,
 	CollectorZoneinfo:     CollectorStateDisabled,
+
+	// Added in node_exporter v1.8.0 through v1.13.0.
+	CollectorBCacheFS:      CollectorStateEnabled,
+	CollectorDMMultipath:   CollectorStateEnabled,
+	CollectorKernelHung:    CollectorStateEnabled,
+	CollectorNetInterface:  CollectorStateEnabled,
+	CollectorNVMESubsystem: CollectorStateDisabled,
+	CollectorPartition:     CollectorStateEnabled,
+	CollectorPCIDevice:     CollectorStateDisabled,
+	CollectorResctrl:       CollectorStateDisabled,
+	CollectorSwap:          CollectorStateDisabled,
+	CollectorTainted:       CollectorStateDisabled,
+	CollectorWatchdog:      CollectorStateEnabled,
+	CollectorXfrm:          CollectorStateDisabled,
 }
 
 // MapCollectorsToFlags takes in a map of collector keys and their states and
