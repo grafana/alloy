@@ -66,6 +66,10 @@ processors:
   - gomod: go.opentelemetry.io/collector/processor/memorylimiterprocessor v0.164.0
 
 receivers:
+  # The client of the tap extension's pull destinations.
+  - gomod: github.com/grafana/alloy v1.22.0 # x-release-please-version
+    import: github.com/grafana/alloy/extension/tap/tapreceiver
+    name: tapreceiver
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/awscloudwatchreceiver v0.164.1
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/awsecscontainermetricsreceiver v0.164.1
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/awss3receiver v0.164.1

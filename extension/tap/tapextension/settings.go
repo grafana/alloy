@@ -76,13 +76,8 @@ func readSettings(path string, destinations map[string]tap.Destination) (setting
 	s.destination = destination
 
 	// Sorted by name, which is the order the tap applies them in: filter, then probabilistic_sampler.
-	names := make([]string, 0, len(entry.Processors))
-	for name := range entry.Processors {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		s.processors = append(s.processors, tap.Processor{Name: name, Config: entry.Processors[name]})
+	if len(entry.Processors) > 0 {
+		s.processors = tap.ProcessorsFromMap(entry.Processors)
 	}
 	return s, nil
 }

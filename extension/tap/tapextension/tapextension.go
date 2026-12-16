@@ -38,10 +38,14 @@ type Config struct {
 	// to the copy, by name (`filter`, `probabilistic_sampler`). Missing or empty
 	// means there is no session, and the tap is off. For now there is one session.
 	Session string `mapstructure:"session"`
-	// Destinations are the places a session may send to, by name. Each takes the
-	// settings of an OTLP/HTTP client, as the otlphttp exporter does: `endpoint`,
-	// `tls`, `auth`, `headers`, `timeout`... They are in the collector's
-	// configuration, not in the session file, on purpose.
+	// Destinations are the places a session may send to, by name. They are in
+	// the collector's configuration, not in the session file, on purpose. A
+	// destination is either:
+	//   - push: the settings of an OTLP/HTTP client, as the otlphttp exporter
+	//     takes them: `endpoint`, `tls`, `auth`, `headers`, `timeout`...
+	//   - pull: `listen`, the settings of a gRPC server, such as `endpoint`
+	//     (localhost:4320 by default), `tls` and `auth`. Clients connect to it, say
+	//     what they want to record, and receive the copy on the same stream.
 	Destinations map[string]map[string]any `mapstructure:"destinations"`
 	// ReloadInterval is how often the file is read.
 	ReloadInterval time.Duration `mapstructure:"reload_interval"`
@@ -91,7 +95,7 @@ func NewFactory() extension.Factory {
 			if err != nil {
 				return nil, err
 			}
-			return &tapExtension{cfg: c, destinations: destinations, logger: set.Logger}, nil
+			return &tapExtension{cfg: c, destinations: destinations, logger: set.Logger, telemetry: set.TelemetrySettings}, nil
 		},
 		component.StabilityLevelDevelopment)
 }
@@ -100,19 +104,36 @@ type tapExtension struct {
 	cfg          *Config
 	destinations map[string]tap.Destination
 	logger       *zap.Logger
+	telemetry    component.TelemetrySettings
 	server       *tap.Server
 	cancel       context.CancelFunc
 	done         chan struct{}
 }
 
 // Start implements component.Component.
-func (t *tapExtension) Start(context.Context, component.Host) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	t.cancel = cancel
-	t.done = make(chan struct{})
+func (t *tapExtension) Start(startCtx context.Context, host component.Host) error {
 	t.server = tap.NewServer()
 	t.server.QueueDirectory = t.cfg.QueueDirectory
 	t.server.Logger = t.logger
+	// A pull destination listens from the start, so a client can connect. It
+	// refuses clients until the session file names it.
+	for _, d := range t.destinations {
+		if !d.IsPull() {
+			continue
+		}
+		l, err := tap.NewListener(d, t.telemetry)
+		if err != nil {
+			return err
+		}
+		if err := l.Start(startCtx, host); err != nil {
+			t.server.Close()
+			return err
+		}
+		t.server.AddListener(l)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.cancel = cancel
+	t.done = make(chan struct{})
 	t.logger.Info("telemetry capture is on: waiting for a session file", zap.String("session", t.cfg.Session))
 	go t.watch(ctx)
 	return nil
@@ -121,6 +142,9 @@ func (t *tapExtension) Start(context.Context, component.Host) error {
 // Shutdown implements component.Component.
 func (t *tapExtension) Shutdown(context.Context) error {
 	if t.cancel == nil {
+		if t.server != nil {
+			t.server.Close()
+		}
 		return nil
 	}
 	t.cancel()

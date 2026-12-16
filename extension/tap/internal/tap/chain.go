@@ -2,6 +2,7 @@ package tap
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -114,4 +115,26 @@ func allowedNames() []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// ProcessorsFromMap turns the processors of a session, by name, into the order
+// the tap applies them in: sorted by name, which is filter, then
+// probabilistic_sampler.
+func ProcessorsFromMap(m map[string]map[string]any) []Processor {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	procs := make([]Processor, 0, len(names))
+	for _, name := range names {
+		procs = append(procs, Processor{Name: name, Config: m[name]})
+	}
+	return procs
+}
+
+// processorsKey tells two lists of processors apart.
+func processorsKey(procs []Processor) string {
+	b, _ := json.Marshal(procs) // Map keys are sorted.
+	return string(b)
 }

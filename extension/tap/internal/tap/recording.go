@@ -2,6 +2,7 @@ package tap
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,15 +22,50 @@ const (
 	queueLength    = 256
 )
 
-// current is the recording, or nil. The tap processors only read it, so a
-// dormant tap costs one atomic load per batch.
-var current atomic.Pointer[recording]
+// active is the list of recordings, or nil when there is none: a push
+// session, and a recording for each client of a pull destination. The tap
+// processors only read it, so a dormant tap costs one atomic load per batch.
+var (
+	active   atomic.Pointer[[]*recording]
+	activeMu sync.Mutex
+)
 
-// Offer hands a batch to the recording, if there is one. It never changes td,
-// never blocks, and never fails.
+// register adds r to the recordings that receive what the taps see.
+func register(r *recording) {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	var list []*recording
+	if old := active.Load(); old != nil {
+		list = append(list, *old...)
+	}
+	list = append(list, r)
+	active.Store(&list)
+}
+
+// unregister removes r. The last one leaves the tap dormant.
+func unregister(r *recording) {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	old := active.Load()
+	if old == nil {
+		return
+	}
+	list := slices.DeleteFunc(slices.Clone(*old), func(x *recording) bool { return x == r })
+	if len(list) == 0 {
+		active.Store(nil)
+		return
+	}
+	active.Store(&list)
+}
+
+// Offer hands a batch to every recording. It never changes td, never blocks,
+// and never fails. Each recording copies what it takes, so a slow one drops
+// only its own copy.
 func Offer(td ptrace.Traces) {
-	if r := current.Load(); r != nil {
-		r.offer(td)
+	if list := active.Load(); list != nil {
+		for _, r := range *list {
+			r.offer(td)
+		}
 	}
 }
 
@@ -39,11 +75,14 @@ type item struct {
 }
 
 type recording struct {
-	queue  chan item
-	next   consumer.Traces
-	chain  *chain
-	reader *sdkmetric.ManualReader
-	meters *sdkmetric.MeterProvider
+	queue chan item
+	next  consumer.Traces
+	// summarize, when set, sees every batch before the processors, so it
+	// describes all the traffic, not only what is kept.
+	summarize func(ptrace.Traces)
+	chain     *chain
+	reader    *sdkmetric.ManualReader
+	meters    *sdkmetric.MeterProvider
 
 	seen, skipped, kept, bytesReceived atomic.Uint64
 	bufferBytes                        atomic.Int64
@@ -113,6 +152,9 @@ func (r *recording) run() {
 		select {
 		case it := <-r.queue:
 			r.bufferBytes.Add(-it.size)
+			if r.summarize != nil {
+				r.summarize(it.td)
+			}
 			// A processor's errors are its own: a bad batch must not stop recording.
 			_ = r.chain.first.ConsumeTraces(context.Background(), it.td)
 		case <-r.quit:
@@ -124,7 +166,7 @@ func (r *recording) run() {
 // stop ends the recording. Only the first call does anything.
 func (r *recording) stop() {
 	r.stopOnce.Do(func() {
-		current.CompareAndSwap(r, nil)
+		unregister(r)
 		close(r.quit)
 		<-r.done
 		r.chain.shutdown(context.Background())
@@ -180,6 +222,9 @@ func (r *recording) metrics(instance string, started time.Time, exporterReader *
 // the items a processor received and sent, into the OTLP metrics. Each data
 // point keeps its attributes, including the component's name.
 func addSDKMetrics(reader *sdkmetric.ManualReader, out pmetric.MetricSlice, start, now pcommon.Timestamp) {
+	if reader == nil {
+		return
+	}
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(context.Background(), &rm); err != nil {
 		return

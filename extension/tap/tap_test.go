@@ -361,12 +361,11 @@ func TestTheExtensionFollowsTheFile(t *testing.T) {
 		tap.Offer(traces(1, "checkout"))
 		require.Eventually(t, func() bool { return sink.SpanCount() > count }, 5*time.Second, 100*time.Millisecond, invalid)
 	}
-	count := sink.SpanCount()
 
 	// An empty session file is the end of the session.
 	write(t, session, "")
 	time.Sleep(time.Second)
-	count = sink.SpanCount()
+	count := sink.SpanCount()
 	tap.Offer(traces(1, "checkout"))
 	time.Sleep(500 * time.Millisecond)
 	require.Equal(t, count, sink.SpanCount())

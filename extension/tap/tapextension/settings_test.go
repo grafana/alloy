@@ -125,11 +125,30 @@ func TestConfigValidation(t *testing.T) {
 		"bad name":        {"Capture Here": {"endpoint": "http://x:4318"}},
 		"unknown setting": {"capture": {"endpoint": "http://x:4318", "nope": 1}},
 		"one bad of two":  {"capture": {"endpoint": "http://x:4318"}, "other": {}},
+		"pull and push":   {"laptop": {"listen": map[string]any{}, "endpoint": "http://x:4318"}},
+		"pull not a map":  {"laptop": {"listen": "localhost:4320"}},
+		"unknown listen":  {"laptop": {"listen": map[string]any{"endpoint": "localhost:4320", "tsl": map[string]any{}}}},
+		"empty listen":    {"laptop": {"listen": map[string]any{"endpoint": ""}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Error(t, (&Config{Session: "/x", ReloadInterval: 1, Destinations: destinations}).Validate())
 		})
 	}
+
+	// A pull destination takes the settings of a gRPC server, and listens on
+	// loopback by default.
+	for name, listen := range map[string]any{
+		"defaults": nil,
+		"settings": map[string]any{"endpoint": "0.0.0.0:4320", "auth": map[string]any{"authenticator": "basicauth/tap"}, "keepalive": map[string]any{}},
+	} {
+		t.Run("pull "+name, func(t *testing.T) {
+			require.NoError(t, (&Config{Session: "/x", ReloadInterval: 1, Destinations: map[string]map[string]any{"laptop": {"listen": listen}}}).Validate())
+		})
+	}
+	d, err := tap.NewDestination("laptop", map[string]any{"listen": nil})
+	require.NoError(t, err)
+	require.True(t, d.IsPull())
+	require.Equal(t, tap.DefaultListenEndpoint, d.Endpoint())
 
 	// A destination takes the settings of an OTLP/HTTP client.
 	require.NoError(t, (&Config{Session: "/x", ReloadInterval: 1, Destinations: map[string]map[string]any{

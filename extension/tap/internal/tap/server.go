@@ -43,6 +43,8 @@ type Server struct {
 
 	mu   sync.Mutex
 	sess *session
+	// listeners are the pull destinations, by name.
+	listeners map[string]*Listener
 }
 
 // session is what Apply starts: the processors, and a stock OTLP exporter,
@@ -66,20 +68,46 @@ func NewServer() *Server {
 	return &Server{instance: instance, StatsInterval: statsInterval}
 }
 
-// Close ends the session, if any, because the collector shuts down. A
-// persistent queue stays, for the collector that starts next.
+// AddListener adds the listener of a pull destination. The server closes it.
+func (s *Server) AddListener(l *Listener) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listeners == nil {
+		s.listeners = map[string]*Listener{}
+	}
+	s.listeners[l.Name()] = l
+}
+
+// Close ends the session, if any, because the collector shuts down, and stops
+// the listeners. A persistent queue stays, for the collector that starts next.
 func (s *Server) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stopLocked(false)
+	for _, l := range s.listeners {
+		l.Close()
+	}
 }
 
 // Stop ends the session, if any, because the session is over. Its persistent
-// queue is deleted.
+// queue is deleted, and the clients of a pull destination are disconnected.
 func (s *Server) Stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stopLocked(true)
+	s.enableOnlyLocked("", nil)
+}
+
+// enableOnlyLocked lets the clients of the pull destination name stream with
+// these default processors, and disconnects those of the others.
+func (s *Server) enableOnlyLocked(name string, processors []Processor) {
+	for n, l := range s.listeners {
+		if n == name {
+			l.Enable(processors)
+		} else {
+			l.Disable()
+		}
+	}
 }
 
 // Validate reports why processors can't be used, without recording anything.
@@ -99,7 +127,23 @@ func Validate(processors []Processor) error {
 // processors, to the destination, over OTLP/HTTP. The same settings again change
 // nothing. Other settings replace the session. If the settings are not valid,
 // the session that runs keeps running, and the error says why.
+//
+// A pull destination sends nothing by itself: its clients connect to receive
+// the copy, with these processors unless they send their own.
 func (s *Server) Apply(ctx context.Context, destination Destination, processors []Processor) error {
+	if destination.IsPull() {
+		if err := Validate(processors); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.listeners[destination.Name]; !ok {
+			return fmt.Errorf("the pull destination %q doesn't listen", destination.Name)
+		}
+		s.stopLocked(true)
+		s.enableOnlyLocked(destination.Name, processors)
+		return nil
+	}
 	if destination.Client.Endpoint == "" {
 		return errors.New("the session has no destination")
 	}
@@ -107,6 +151,7 @@ func (s *Server) Apply(ctx context.Context, destination Destination, processors 
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.enableOnlyLocked("", nil)
 	if s.sess != nil && s.sess.key == key {
 		return nil
 	}
@@ -148,7 +193,7 @@ func (s *Server) Apply(ctx context.Context, destination Destination, processors 
 	sess := &session{key: key, rec: rec, exp: exp, mexp: mexp, meters: meters, reader: reader, storage: storage, started: time.Now(), quit: make(chan struct{})}
 	go s.report(sess)
 	s.sess = sess
-	current.Store(rec)
+	register(rec)
 	return nil
 }
 
