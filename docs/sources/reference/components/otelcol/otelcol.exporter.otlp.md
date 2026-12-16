@@ -86,7 +86,7 @@ The following arguments are supported:
 | `authority`         | `string`                   | Overrides the default `:authority` header in gRPC requests from the gRPC client. |                 | no       |
 | `balancer_name`     | `string`                   | Which gRPC client-side load balancer to use for requests.                        | `"round_robin"` | no       |
 | `compression`       | `string`                   | Compression mechanism to use for requests.                                       | `"gzip"`        | no       |
-| `headers`           | map(`string` or `secret`)  | Additional headers to send with the request.                                     | `{}`            | no       |
+| `headers`           | `map(string or secret)`    | Additional headers to send with the request.                                     | `{}`            | no       |
 | `read_buffer_size`  | `string`                   | Size of the read buffer the gRPC client to use for reading server responses.     |                 | no       |
 | `wait_for_ready`    | `boolean`                  | Waits for gRPC connection to be in the `READY` state before sending data.        | `false`         | no       |
 | `write_buffer_size` | `string`                   | Size of the write buffer the gRPC client to use for writing requests.            | `"512KiB"`      | no       |
