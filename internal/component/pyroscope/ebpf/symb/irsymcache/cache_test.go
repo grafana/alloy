@@ -3,10 +3,16 @@
 package irsymcache
 
 import (
+	"bytes"
+	"debug/pe"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"os"
 	"path"
+	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/grafana/pyroscope/lidia"
@@ -169,12 +175,12 @@ func TestResolver_ResolveAddress(t *testing.T) {
 					assert.Contains(t, err.Error(), o.expectedErr)
 					v, ok := resolver.cache.Get(o.fid)
 					assert.True(t, ok)
-					assert.Equal(t, erroredMarker, v)
+					assert.Equal(t, noTable, v)
 				} else {
 					require.NoError(t, err)
 					v, ok := resolver.cache.Get(o.fid)
 					assert.True(t, ok)
-					assert.NotEqual(t, erroredMarker, v)
+					assert.NotEqual(t, noTable, v)
 				}
 			}
 			for _, l := range tt.lookups {
@@ -191,6 +197,93 @@ func TestResolver_ResolveAddress(t *testing.T) {
 			}
 			err = resolver.Close()
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestResolver_ObserveExecutableFormats(t *testing.T) {
+	dosHeader := [128]byte{'M', 'Z', 0x90}
+	binary.LittleEndian.PutUint32(dosHeader[0x3c:], uint32(len(dosHeader)))
+	peImage := func(magic, optionalSize uint16) []byte {
+		var executable bytes.Buffer
+		executable.Write(dosHeader[:])
+		executable.WriteString("PE\x00\x00")
+		require.NoError(t, binary.Write(&executable, binary.LittleEndian, pe.FileHeader{
+			Machine:              0xd11d, // .NET ReadyToRun ARM64.
+			SizeOfOptionalHeader: optionalSize,
+			Characteristics:      pe.IMAGE_FILE_EXECUTABLE_IMAGE,
+		}))
+		optionalHeader := make([]byte, optionalSize)
+		binary.LittleEndian.PutUint16(optionalHeader, magic)
+		executable.Write(optionalHeader)
+		return executable.Bytes()
+	}
+	pe64 := peImage(0x20b, 240)
+	optionalOffset := len(dosHeader) + len("PE\x00\x00") + binary.Size(pe.FileHeader{})
+	malformedELF := [16]byte{0x7f, 'E', 'L', 'F', 0, 1, 1} // Invalid ELF class.
+
+	for _, tc := range []struct {
+		name       string
+		data       []byte
+		wantErr    string
+		wantIOErr  error
+		blockCache bool
+	}{
+		{name: "PE executable", data: pe64},
+		{name: "PE with unavailable cache directory", data: pe64, blockCache: true},
+		{name: "minimum PE32 optional header", data: peImage(0x10b, 96)},
+		{name: "minimum PE32+ optional header", data: peImage(0x20b, 112)},
+		{name: "undersized PE32 optional header", data: peImage(0x10b, 95), wantErr: "bad magic number"},
+		{name: "undersized PE32+ optional header", data: peImage(0x20b, 111), wantErr: "bad magic number"},
+		{name: "PE optional header truncated after magic", data: pe64[:optionalOffset+2], wantErr: "bad magic number"},
+		{name: "PE optional header truncated by one byte", data: pe64[:len(pe64)-1], wantErr: "bad magic number"},
+		{name: "DOS header only", data: dosHeader[:], wantErr: "bad magic number"},
+		{name: "malformed ELF", data: malformedELF[:], wantErr: "unknown ELF class"},
+		{name: "read error", wantIOErr: syscall.EISDIR},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := t.TempDir()
+			if tc.data != nil {
+				src = filepath.Join(src, "executable")
+				require.NoError(t, os.WriteFile(src, tc.data, 0o600))
+			}
+
+			var logs bytes.Buffer
+			cacheRoot := t.TempDir()
+			resolver, err := NewFSCache(slog.New(slog.NewTextHandler(&logs, nil)), tf, Options{
+				Path:        cacheRoot,
+				SizeEntries: 1,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+			cacheDir := filepath.Join(cacheRoot, tf.Name())
+			if tc.blockCache {
+				require.NoError(t, os.Remove(cacheDir))
+				require.NoError(t, os.WriteFile(cacheDir, nil, 0o600))
+			}
+
+			fid := testFileId(456)
+			err = resolver.ObserveExecutable(fid, testElfRef(src))
+			switch {
+			case tc.wantErr != "":
+				require.ErrorContains(t, err, tc.wantErr)
+			case tc.wantIOErr != nil:
+				require.ErrorIs(t, err, tc.wantIOErr)
+			default:
+				assert.NoError(t, err)
+				assert.Empty(t, logs.String())
+			}
+			if tc.wantErr != "" || tc.wantIOErr != nil {
+				assert.Contains(t, logs.String(), "level=ERROR msg=\"conversion failed\"")
+			}
+			assert.True(t, resolver.ExecutableKnown(fid))
+			_, err = resolver.ResolveAddress(fid, 0)
+			assert.ErrorIs(t, err, errUnknownFile)
+			if !tc.blockCache {
+				entries, err := os.ReadDir(cacheDir)
+				require.NoError(t, err)
+				assert.Empty(t, entries)
+			}
 		})
 	}
 }
