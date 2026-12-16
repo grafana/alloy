@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 
 	"github.com/grafana/alloy/internal/component"
@@ -12,6 +13,7 @@ import (
 	alloy_relabel "github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/livedebugging"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 	"github.com/grafana/alloy/syntax"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/prometheus/common/model"
@@ -73,17 +75,19 @@ type Exports struct {
 var (
 	_ component.Component     = (*Component)(nil)
 	_ component.LiveDebugging = (*Component)(nil)
+	_ loki.Consumer           = (*Component)(nil)
 )
 
 // Component implements the loki.relabel component.
 type Component struct {
-	opts    component.Options
-	metrics *metrics
-	cache   *lru.Cache[model.Fingerprint, []cacheItem]
+	opts       component.Options
+	pipelineV2 bool
+	metrics    *metrics
+	cache      *lru.Cache[model.Fingerprint, []cacheItem]
 
-	receiver    loki.LogsReceiver
-	fanout      *loki.Fanout
-	interceptor *loki.InterceptorConsumer
+	receiver loki.LogsReceiver
+	fanout   *loki.Fanout
+	fanoutV2 *loki.FanoutV2
 
 	mut          sync.RWMutex
 	stopped      bool
@@ -95,72 +99,39 @@ type Component struct {
 
 // New creates a new loki.relabel component.
 func New(o component.Options, args Arguments) (*Component, error) {
-	cache, err := lru.New[model.Fingerprint, []cacheItem](args.MaxCacheSize)
+	debugDataPublisher, err := o.GetServiceData(livedebugging.ServiceName)
 	if err != nil {
 		return nil, err
 	}
 
-	debugDataPublisher, err := o.GetServiceData(livedebugging.ServiceName)
+	svc, err := o.GetServiceData(lokipipelinev2.ServiceName)
 	if err != nil {
 		return nil, err
 	}
 
 	c := &Component{
 		opts:               o,
+		pipelineV2:         svc.(lokipipelinev2.Data).PipelineV2Enabled(),
 		metrics:            newMetrics(o.Registerer),
-		cache:              cache,
 		maxCacheSize:       args.MaxCacheSize,
 		debugDataPublisher: debugDataPublisher.(livedebugging.DebugDataPublisher),
-		fanout:             loki.NewFanout(args.ForwardTo),
-		receiver:           loki.NewLogsReceiver(loki.WithComponentID(o.ID)),
 	}
 
-	c.interceptor = loki.NewInterceptorConsumer(
-		o.ID,
-		// FIXME(kalleep): Forward entries through consumer interface once we have migrated at pipeline level.
-		// See https://github.com/grafana/alloy/issues/4953
-		loki.NewNopConsumer(),
-		func(ctx context.Context, batch loki.Batch) (loki.Batch, error) {
-			c.mut.RLock()
-			defer c.mut.RUnlock()
+	if c.pipelineV2 {
+		c.fanoutV2 = loki.NewFanoutV2(args.ForwardTo)
+		c.receiver = loki.NewLogsReceiverV2(c, o.ID)
+	} else {
+		c.fanout = loki.NewFanout(args.ForwardTo)
+		c.receiver = loki.NewLogsReceiver(loki.WithComponentID(o.ID))
+	}
 
-			if c.stopped {
-				return loki.Batch{}, loki.ErrConsumerStopped
-			}
+	// Export when New returns, also on failure. A failed New exports a stopped
+	// receiver, so dependents retry until the component is rebuilt.
+	defer o.OnStateChange(Exports{Receiver: c.receiver, Rules: args.RelabelConfigs})
 
-			c.metrics.entriesProcessed.Add(float64(batch.EntryLen()))
-
-			batch.FilterMapStreams(func(stream loki.Stream) (loki.Stream, bool) {
-				relabeled, ok := c.relabel(stream.Labels)
-
-				var count uint64
-				if ok {
-					count = uint64(len(stream.Entries))
-				}
-
-				c.debugDataPublisher.PublishIfActive(livedebugging.NewData(
-					livedebugging.ComponentID(c.opts.ID),
-					livedebugging.LokiLog,
-					count,
-					func() string {
-						if !ok {
-							return fmt.Sprintf("stream: %s => <dropped>", stream.Labels.String())
-						}
-						return fmt.Sprintf("stream: %s => %s", stream.Labels.String(), relabeled.String())
-					},
-				))
-
-				stream.Labels = relabeled
-				return stream, ok
-			})
-
-			c.metrics.entriesOutgoing.Add(float64(batch.EntryLen()))
-			return batch, nil
-		},
-	)
-
-	// Call to Update() to set the relabelling rules once at the start and export rules and receiver.
+	// Call to Update() to set the relabelling rules once at the start.
 	if err := c.Update(args); err != nil {
+		c.stopped = true
 		return nil, err
 	}
 
@@ -175,12 +146,17 @@ func (c *Component) Run(ctx context.Context) error {
 		c.stopped = true
 	}()
 
+	if c.pipelineV2 {
+		<-ctx.Done()
+		return nil
+	}
+
 	loki.ConsumeAndProcess(ctx, c.receiver, c.fanout, func(entry loki.Entry) (loki.Entry, bool) {
 		c.mut.RLock()
 		defer c.mut.RUnlock()
 		c.metrics.entriesProcessed.Inc()
 
-		relabeled, ok := c.relabel(entry.Labels)
+		relabeled, ok := c.relabeler().relabel(entry.Labels)
 		count := uint64(1)
 		if !ok {
 			count = 0
@@ -211,28 +187,115 @@ func (c *Component) Run(ctx context.Context) error {
 
 // Update implements component.Component.
 func (c *Component) Update(args component.Arguments) error {
+	newArgs := args.(Arguments)
+
+	if c.pipelineV2 {
+		c.fanoutV2.UpdateChildren(newArgs.ForwardTo)
+	} else {
+		c.fanout.UpdateChildren(newArgs.ForwardTo)
+	}
+
 	c.mut.Lock()
 	defer c.mut.Unlock()
 
-	newArgs := args.(Arguments)
 	newRCS := alloy_relabel.ComponentToPromRelabelConfigs(newArgs.RelabelConfigs)
-	if relabelingChanged(c.rcs, newRCS) {
-		c.opts.Logger.Debug("received new relabel configs, purging cache")
-		c.cache.Purge()
+	if relabelingChanged(c.rcs, newRCS) || c.cache == nil {
+		c.opts.Logger.Debug("received new relabel configs, replacing cache")
+
+		// A new cache, so a Consume still relabeling with the old rules adds its
+		// result to a cache that is no longer read.
+		cache, err := lru.New[model.Fingerprint, []cacheItem](newArgs.MaxCacheSize)
+
+		// lru.New only fails for a size <= 0, which Validate rejects.
+		if err != nil {
+			return err
+		}
+
+		c.cache = cache
+		c.maxCacheSize = newArgs.MaxCacheSize
 		c.metrics.cacheSize.Set(0)
-	}
-	if newArgs.MaxCacheSize != c.maxCacheSize {
+	} else if newArgs.MaxCacheSize != c.maxCacheSize {
 		c.maxCacheSize = newArgs.MaxCacheSize
 		evicted := c.cache.Resize(c.maxCacheSize)
 		if evicted > 0 {
 			c.opts.Logger.Debug("resizing the cache led to evicting items", "len_items_evicted", evicted)
 		}
 	}
+
 	c.rcs = newRCS
-	c.fanout.UpdateChildren(newArgs.ForwardTo)
 	c.opts.OnStateChange(Exports{Receiver: c.receiver, Rules: newArgs.RelabelConfigs})
 
 	return nil
+}
+
+// Consume implements loki.Consumer.
+func (c *Component) Consume(ctx context.Context, batch loki.Batch) error {
+	c.mut.RLock()
+	stopped, r := c.stopped, c.relabeler()
+	c.mut.RUnlock()
+
+	if stopped {
+		return fmt.Errorf("%s: %w", c.opts.ID, loki.ErrConsumerStopped)
+	}
+
+	c.metrics.entriesProcessed.Add(float64(batch.EntryLen()))
+
+	batch.FilterMapStreams(func(stream loki.Stream) (loki.Stream, bool) {
+		relabeled, ok := r.relabel(stream.Labels)
+
+		if c.debugDataPublisher.IsActive(livedebugging.ComponentID(c.opts.ID)) {
+			var count uint64
+			if ok {
+				count = uint64(len(stream.Entries))
+			}
+
+			c.debugDataPublisher.PublishIfActive(livedebugging.NewData(
+				livedebugging.ComponentID(c.opts.ID),
+				livedebugging.LokiLog,
+				count,
+				func() string {
+					if !ok {
+						return fmt.Sprintf("stream: %s => <dropped>", stream.Labels.String())
+					}
+					return fmt.Sprintf("stream: %s => %s", stream.Labels.String(), relabeled.String())
+				},
+			))
+		}
+
+		if !ok {
+			c.opts.Logger.Debug("dropping stream after relabeling", "labels", stream.Labels.String())
+			return stream, false
+		}
+
+		stream.Labels = relabeled
+		return stream, true
+	})
+
+	if batch.EntryLen() == 0 {
+		return nil
+	}
+
+	c.metrics.entriesOutgoing.Add(float64(batch.EntryLen()))
+	return c.fanoutV2.Consume(ctx, batch)
+}
+
+func (c *Component) LiveDebugging() {}
+
+// relabeler must be called with c.mut held.
+func (c *Component) relabeler() relabeler {
+	return relabeler{
+		cache:   c.cache,
+		rcs:     c.rcs,
+		metrics: c.metrics,
+	}
+}
+
+// relabeler holds the state needed to relabel label sets, so Consume can
+// relabel a batch without holding c.mut.
+type relabeler struct {
+	cache   *lru.Cache[model.Fingerprint, []cacheItem]
+	rcs     []*relabel.Config
+	metrics *metrics
 }
 
 type cacheItem struct {
@@ -240,22 +303,22 @@ type cacheItem struct {
 	relabeled model.LabelSet
 }
 
-func (c *Component) relabel(lset model.LabelSet) (model.LabelSet, bool) {
+func (r relabeler) relabel(lset model.LabelSet) (model.LabelSet, bool) {
 	hash := lset.FastFingerprint()
 
 	// Label sets can share a fingerprint, so each key holds every label set
 	// seen with it.
-	items, found := c.cache.Get(hash)
+	items, found := r.cache.Get(hash)
 	if found {
 		for _, ci := range items {
 			if lset.Equal(ci.original) {
-				c.metrics.cacheHits.Inc()
+				r.metrics.cacheHits.Inc()
 				return ci.relabeled, len(ci.relabeled) > 0
 			}
 		}
 	}
 
-	c.metrics.cacheMisses.Inc()
+	r.metrics.cacheMisses.Inc()
 
 	br := labels.NewBuilder(labels.EmptyLabels())
 	for k, v := range lset {
@@ -263,20 +326,20 @@ func (c *Component) relabel(lset model.LabelSet) (model.LabelSet, bool) {
 	}
 
 	var relabeled model.LabelSet
-	if relabel.ProcessBuilder(br, c.rcs...) {
+	if relabel.ProcessBuilder(br, r.rcs...) {
 		relabeled = make(model.LabelSet, len(lset))
 		br.Range(func(lbl labels.Label) {
 			relabeled[model.LabelName(lbl.Name)] = model.LabelValue(lbl.Value)
 		})
 	}
 
-	c.cache.Add(hash, append(items, cacheItem{original: lset, relabeled: relabeled}))
-	c.metrics.cacheSize.Set(float64(c.cache.Len()))
+	// Clip so append copies: a cached slice is read by concurrent callers and
+	// must never be written.
+	r.cache.Add(hash, append(slices.Clip(items), cacheItem{original: lset, relabeled: relabeled}))
+	r.metrics.cacheSize.Set(float64(r.cache.Len()))
 
 	return relabeled, len(relabeled) > 0
 }
-
-func (c *Component) LiveDebugging() {}
 
 func relabelingChanged(prev, next []*relabel.Config) bool {
 	if len(prev) != len(next) {

@@ -22,6 +22,7 @@ import (
 	lsf "github.com/grafana/alloy/internal/component/loki/source/file"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/internal/service/livedebugging"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
 	"github.com/grafana/loki/pkg/push"
@@ -570,12 +571,12 @@ func BenchmarkRelabeler(b *testing.B) {
 	b.Run("cache hit", func(b *testing.B) {
 		cache, err := lru.New[model.Fingerprint, []cacheItem](10)
 		require.NoError(b, err)
-		c := &Component{cache: cache, rcs: rcs, metrics: newMetrics(nil)}
-		c.relabel(lsets[0])
+		r := relabeler{cache: cache, rcs: rcs, metrics: newMetrics(nil)}
+		r.relabel(lsets[0])
 
 		b.ReportAllocs()
 		for b.Loop() {
-			c.relabel(lsets[0])
+			r.relabel(lsets[0])
 		}
 	})
 
@@ -583,11 +584,11 @@ func BenchmarkRelabeler(b *testing.B) {
 		// A cache of size 1 with two alternating label sets evicts on every call.
 		cache, err := lru.New[model.Fingerprint, []cacheItem](1)
 		require.NoError(b, err)
-		c := &Component{cache: cache, rcs: rcs, metrics: newMetrics(nil)}
+		r := relabeler{cache: cache, rcs: rcs, metrics: newMetrics(nil)}
 
 		b.ReportAllocs()
 		for i := 0; b.Loop(); i++ {
-			c.relabel(lsets[i%2])
+			r.relabel(lsets[i%2])
 		}
 	})
 }
@@ -596,6 +597,8 @@ func getServiceData(name string) (any, error) {
 	switch name {
 	case livedebugging.ServiceName:
 		return livedebugging.NewLiveDebugging(), nil
+	case lokipipelinev2.ServiceName:
+		return lokipipelinev2.New(lokipipelinev2.Options{PipelineV2: false}).Data(), nil
 	default:
 		return nil, fmt.Errorf("service not found %s", name)
 	}
