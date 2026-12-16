@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/relabel"
@@ -180,7 +181,6 @@ func TestComponent(t *testing.T) {
 
 // Rename the kubernetes_(.*) labels without the suffix and remove them,
 // then set the `environment` label to the value of the namespace.
-
 const rc = `rule {
          regex        = "kubernetes_(.*)"
          replacement  = "$1"
@@ -196,58 +196,6 @@ const rc = `rule {
          action        = "replace"
        }
 `
-
-func BenchmarkRelabelComponent(b *testing.B) {
-	type cfg struct {
-		Rcs []*alloy_relabel.Config `alloy:"rule,block,optional"`
-	}
-	var relabelConfigs cfg
-	_ = syntax.Unmarshal([]byte(rc), &relabelConfigs)
-	ch1 := loki.NewLogsReceiver()
-
-	// Create and run the component, so that it relabels and forwards logs.
-	logger := util.TestAlloyLogger(b)
-	opts := component.Options{
-		Logger:         logger.Slog(),
-		Registerer:     prometheus.NewRegistry(),
-		OnStateChange:  func(e component.Exports) {},
-		GetServiceData: getServiceData,
-	}
-	args := Arguments{
-		ForwardTo:      []loki.LogsReceiver{ch1},
-		RelabelConfigs: relabelConfigs.Rcs,
-		MaxCacheSize:   500_000,
-	}
-
-	c, _ := New(opts, args)
-	ctx, cancel := context.WithCancel(b.Context())
-	go c.Run(ctx)
-
-	var entry loki.Entry
-	go func() {
-		for e := range ch1.Chan() {
-			entry = e
-		}
-	}()
-
-	now := time.Now()
-	for i := 0; b.Loop(); i++ {
-		c.receiver.Chan() <- loki.NewEntry(
-			model.LabelSet{
-				"filename":             model.LabelValue(fmt.Sprintf("/var/log/pods/agent/agent/%d.log", i)),
-				"kubernetes_namespace": "dev",
-				"kubernetes_pod_name":  model.LabelValue(fmt.Sprintf("agent-%d", i)), "foo": "bar"},
-			push.Entry{
-				Timestamp: now,
-				Line:      "very important log",
-			},
-		)
-
-	}
-
-	_ = entry
-	cancel()
-}
 
 func TestCache(t *testing.T) {
 	type cfg struct {
@@ -293,7 +241,13 @@ func TestCache(t *testing.T) {
 		}
 	}()
 
-	e := getEntry()
+	e := loki.NewEntry(
+		model.LabelSet{},
+		push.Entry{
+			Timestamp: time.Now(),
+			Line:      "very important log",
+		},
+	)
 
 	lsets := []model.LabelSet{
 		{"name": "foo"},
@@ -323,10 +277,8 @@ func TestCache(t *testing.T) {
 
 	// Let's look into the cache's structure now!
 	// The cache should have stored each label set by its fingerprint.
-	for i := 0; i < 3; i++ {
-		val, ok := c.cache.Get(lsets[i].Fingerprint())
-		require.True(t, ok)
-		cached, ok := val.([]cacheItem)
+	for i := range 3 {
+		cached, ok := c.cache.Get(lsets[i].FastFingerprint())
 		require.True(t, ok)
 
 		// Each cache value should be a 1-item slice, with the correct initial
@@ -347,8 +299,7 @@ func TestCache(t *testing.T) {
 	}, 3*time.Second, 25*time.Millisecond)
 
 	require.Equal(t, c.cache.Len(), 3)
-	val, _ := c.cache.Get(lsets[0].Fingerprint())
-	cachedVal := val.([]cacheItem)
+	cachedVal, _ := c.cache.Get(lsets[0].FastFingerprint())
 	require.Len(t, cachedVal, 1)
 	require.Equal(t, cachedVal[0].original, lsets[0])
 	require.Equal(t, cachedVal[0].relabeled, rlsets[0])
@@ -359,7 +310,7 @@ func TestCache(t *testing.T) {
 	ls1 := model.LabelSet{"A": "K6sjsNNczPl"}
 	ls2 := model.LabelSet{"A": "cswpLMIZpwt"}
 	envls := model.LabelSet{"env": "staging"}
-	require.Equal(t, ls1.Fingerprint(), ls2.Fingerprint(), "expected labelset fingerprints to collide; have we changed the hashing algorithm?")
+	require.Equal(t, ls1.FastFingerprint(), ls2.FastFingerprint(), "expected labelset fingerprints to collide; have we changed the hashing algorithm?")
 
 	e.Labels = ls1
 	c.receiver.Chan() <- e
@@ -374,9 +325,8 @@ func TestCache(t *testing.T) {
 	// Both of these should be under a single, new cache key which will contain
 	// both entries.
 	require.Equal(t, c.cache.Len(), 4)
-	val, ok := c.cache.Get(ls1.Fingerprint())
+	cachedVal, ok := c.cache.Get(ls1.FastFingerprint())
 	require.True(t, ok)
-	cachedVal = val.([]cacheItem)
 	require.Len(t, cachedVal, 2)
 
 	require.Equal(t, cachedVal[0].original, ls1)
@@ -396,14 +346,9 @@ func TestCache(t *testing.T) {
 	}, 3*time.Second, 25*time.Millisecond)
 
 	require.Equal(t, c.cache.Len(), 4)
-	wantKeys := []model.Fingerprint{lsets[0].Fingerprint(), ls1.Fingerprint(), lsets[3].Fingerprint(), lsets[4].Fingerprint()}
-	actualKeys := make([]model.Fingerprint, 0, len(wantKeys))
-	for _, k := range c.cache.Keys() { // Returns the cache keys in LRU order.
-		f, ok := k.(model.Fingerprint)
-		require.True(t, ok)
-		actualKeys = append(actualKeys, f)
-	}
-	require.Equal(t, wantKeys, actualKeys)
+	wantKeys := []model.Fingerprint{lsets[0].FastFingerprint(), ls1.FastFingerprint(), lsets[3].FastFingerprint(), lsets[4].FastFingerprint()}
+	// Keys returns the cache keys in LRU order.
+	require.Equal(t, wantKeys, c.cache.Keys())
 }
 
 func TestEntrySentToTwoRelabelComponents(t *testing.T) {
@@ -484,7 +429,7 @@ rule {
 	}
 
 	// The two entries have been modified without a race condition.
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		select {
 		case logEntry := <-ch1.Chan():
 			require.WithinDuration(t, time.Now(), logEntry.Timestamp, 1*time.Second)
@@ -547,14 +492,104 @@ func TestRuleGetter(t *testing.T) {
 	require.Equal(t, gotUpdated[0].Regex, gotOriginal[0].Regex)
 }
 
-func getEntry() loki.Entry {
-	return loki.NewEntry(
-		model.LabelSet{},
-		push.Entry{
-			Timestamp: time.Now(),
-			Line:      "very important log",
+func BenchmarkRelabelComponent(b *testing.B) {
+	type cfg struct {
+		Rcs []*alloy_relabel.Config `alloy:"rule,block,optional"`
+	}
+	var relabelConfigs cfg
+	_ = syntax.Unmarshal([]byte(rc), &relabelConfigs)
+	ch1 := loki.NewLogsReceiver()
+
+	// Create and run the component, so that it relabels and forwards logs.
+	logger := util.TestAlloyLogger(b)
+	opts := component.Options{
+		Logger:         logger.Slog(),
+		Registerer:     prometheus.NewRegistry(),
+		OnStateChange:  func(e component.Exports) {},
+		GetServiceData: getServiceData,
+	}
+	args := Arguments{
+		ForwardTo:      []loki.LogsReceiver{ch1},
+		RelabelConfigs: relabelConfigs.Rcs,
+		MaxCacheSize:   500_000,
+	}
+
+	c, _ := New(opts, args)
+	ctx, cancel := context.WithCancel(b.Context())
+	go c.Run(ctx)
+
+	var entry loki.Entry
+	go func() {
+		for e := range ch1.Chan() {
+			entry = e
+		}
+	}()
+
+	now := time.Now()
+	for i := 0; b.Loop(); i++ {
+		c.receiver.Chan() <- loki.NewEntry(
+			model.LabelSet{
+				"filename":             model.LabelValue(fmt.Sprintf("/var/log/pods/agent/agent/%d.log", i)),
+				"kubernetes_namespace": "dev",
+				"kubernetes_pod_name":  model.LabelValue(fmt.Sprintf("agent-%d", i)), "foo": "bar"},
+			push.Entry{
+				Timestamp: now,
+				Line:      "very important log",
+			},
+		)
+
+	}
+
+	_ = entry
+	cancel()
+}
+
+func BenchmarkRelabeler(b *testing.B) {
+	type cfg struct {
+		Rcs []*alloy_relabel.Config `alloy:"rule,block,optional"`
+	}
+	var relabelConfigs cfg
+	require.NoError(b, syntax.Unmarshal([]byte(rc), &relabelConfigs))
+	rcs := alloy_relabel.ComponentToPromRelabelConfigs(relabelConfigs.Rcs)
+
+	lsets := []model.LabelSet{
+		{
+			"filename":             "/var/log/pods/agent/agent/1.log",
+			"kubernetes_namespace": "dev",
+			"kubernetes_pod_name":  "agent-1",
+			"foo":                  "bar",
 		},
-	)
+		{
+			"filename":             "/var/log/pods/agent/agent/2.log",
+			"kubernetes_namespace": "dev",
+			"kubernetes_pod_name":  "agent-2",
+			"foo":                  "bar",
+		},
+	}
+
+	b.Run("cache hit", func(b *testing.B) {
+		cache, err := lru.New[model.Fingerprint, []cacheItem](10)
+		require.NoError(b, err)
+		c := &Component{cache: cache, rcs: rcs, metrics: newMetrics(nil)}
+		c.relabel(lsets[0])
+
+		b.ReportAllocs()
+		for b.Loop() {
+			c.relabel(lsets[0])
+		}
+	})
+
+	b.Run("cache miss", func(b *testing.B) {
+		// A cache of size 1 with two alternating label sets evicts on every call.
+		cache, err := lru.New[model.Fingerprint, []cacheItem](1)
+		require.NoError(b, err)
+		c := &Component{cache: cache, rcs: rcs, metrics: newMetrics(nil)}
+
+		b.ReportAllocs()
+		for i := 0; b.Loop(); i++ {
+			c.relabel(lsets[i%2])
+		}
+	})
 }
 
 func getServiceData(name string) (any, error) {

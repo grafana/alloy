@@ -13,7 +13,7 @@ import (
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/livedebugging"
 	"github.com/grafana/alloy/syntax"
-	lru "github.com/hashicorp/golang-lru"
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/relabel"
@@ -79,7 +79,7 @@ var (
 type Component struct {
 	opts    component.Options
 	metrics *metrics
-	cache   *lru.Cache
+	cache   *lru.Cache[model.Fingerprint, []cacheItem]
 
 	receiver    loki.LogsReceiver
 	fanout      *loki.Fanout
@@ -95,7 +95,7 @@ type Component struct {
 
 // New creates a new loki.relabel component.
 func New(o component.Options, args Arguments) (*Component, error) {
-	cache, err := lru.New(args.MaxCacheSize)
+	cache, err := lru.New[model.Fingerprint, []cacheItem](args.MaxCacheSize)
 	if err != nil {
 		return nil, err
 	}
@@ -240,67 +240,40 @@ type cacheItem struct {
 	relabeled model.LabelSet
 }
 
-// TODO(@tpaschalis) It's unfortunate how we have to cast back and forth
-// between model.LabelSet (map) and labels.Labels (slice). Promtail does
-// not have this issue as relabel config rules are only applied to targets.
-// Do we want to use labels.Labels in loki.Entry instead?
 func (c *Component) relabel(lset model.LabelSet) (model.LabelSet, bool) {
-	hash := lset.Fingerprint()
+	hash := lset.FastFingerprint()
 
-	// Let's look in the cache for the hash of the entry's labels.
-	val, found := c.cache.Get(hash)
-
-	// We've seen this hash before; let's see if we've already relabeled this
-	// specific entry before and can return early, or if it's a collision.
+	// Label sets can share a fingerprint, so each key holds every label set
+	// seen with it.
+	items, found := c.cache.Get(hash)
 	if found {
-		for _, ci := range val.([]cacheItem) {
+		for _, ci := range items {
 			if lset.Equal(ci.original) {
 				c.metrics.cacheHits.Inc()
-				if len(ci.relabeled) == 0 {
-					return nil, false
-				}
-				return ci.relabeled, true
+				return ci.relabeled, len(ci.relabeled) > 0
 			}
 		}
 	}
 
-	// Seems like it's either a new entry or a hash collision.
 	c.metrics.cacheMisses.Inc()
-	relabeled := c.process(lset)
 
-	// In case it's a new hash, initialize it as a new cacheItem.
-	// If it was a collision, append the result to the cached slice.
-	if !found {
-		val = []cacheItem{{lset, relabeled}}
-	} else {
-		val = append(val.([]cacheItem), cacheItem{lset, relabeled})
-	}
-
-	c.cache.Add(hash, val)
-	c.metrics.cacheSize.Set(float64(c.cache.Len()))
-
-	if len(relabeled) == 0 {
-		return nil, false
-	}
-
-	return relabeled, true
-}
-
-func (c *Component) process(lset model.LabelSet) model.LabelSet {
 	br := labels.NewBuilder(labels.EmptyLabels())
 	for k, v := range lset {
 		br.Set(string(k), string(v))
 	}
 
-	if !relabel.ProcessBuilder(br, c.rcs...) {
-		return nil
+	var relabeled model.LabelSet
+	if relabel.ProcessBuilder(br, c.rcs...) {
+		relabeled = make(model.LabelSet, len(lset))
+		br.Range(func(lbl labels.Label) {
+			relabeled[model.LabelName(lbl.Name)] = model.LabelValue(lbl.Value)
+		})
 	}
 
-	relabeled := make(model.LabelSet, len(lset))
-	br.Range(func(lbl labels.Label) {
-		relabeled[model.LabelName(lbl.Name)] = model.LabelValue(lbl.Value)
-	})
-	return relabeled
+	c.cache.Add(hash, append(items, cacheItem{original: lset, relabeled: relabeled}))
+	c.metrics.cacheSize.Set(float64(c.cache.Len()))
+
+	return relabeled, len(relabeled) > 0
 }
 
 func (c *Component) LiveDebugging() {}
