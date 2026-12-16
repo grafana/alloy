@@ -26,20 +26,13 @@ type tailer struct {
 	batcher   loki.StreamBatcher
 	positions positions.Positions
 
-	key                positions.Entry
-	legacyPositionUsed bool
+	opts sourceOptions
+	key  positions.Entry
 
-	tailFromEnd          bool
-	onPositionsFileError OnPositionsFileError
-	watcherConfig        tail.WatcherConfig
-
+	report  sync.Once
 	running *atomic.Bool
 
-	report sync.Once
-
-	file          *tail.File
-	encoding      string
-	decompression DecompressionConfig
+	file *tail.File
 }
 
 func newTailer(
@@ -53,22 +46,13 @@ func newTailer(
 	labels := opts.labels.Merge(model.LabelSet{labelFilename: model.LabelValue(opts.path)})
 
 	return &tailer{
-		metrics:              metrics,
-		logger:               logger.With("component", "tailer", "path", opts.path),
-		batcher:              newBatcher(labels),
-		positions:            pos,
-		key:                  positions.Entry{Path: opts.path, Labels: opts.labels.String()},
-		running:              atomic.NewBool(false),
-		tailFromEnd:          opts.tailFromEnd,
-		legacyPositionUsed:   opts.legacyPositionUsed,
-		onPositionsFileError: opts.onPositionsFileError,
-		watcherConfig: tail.WatcherConfig{
-			MinPollFrequency: opts.fileWatch.MinPollFrequency,
-			MaxPollFrequency: opts.fileWatch.MaxPollFrequency,
-		},
-		report:        sync.Once{},
-		encoding:      opts.encoding,
-		decompression: opts.decompressionConfig,
+		metrics:   metrics,
+		logger:    logger.With("component", "tailer", "path", opts.path),
+		batcher:   newBatcher(labels),
+		positions: pos,
+		key:       positions.Entry{Path: opts.path, Labels: opts.labels.String()},
+		running:   atomic.NewBool(false),
+		opts:      opts,
 	}
 }
 
@@ -101,12 +85,16 @@ func (t *tailer) initRun() error {
 	}
 
 	file, err := tail.NewFile(t.logger, &tail.Config{
-		Filename:      t.key.Path,
-		Offset:        pos,
-		StartFromEnd:  startFromEnd,
-		Encoding:      t.encoding,
-		Compression:   t.decompression.GetFormat(),
-		WatcherConfig: t.watcherConfig,
+		Filename:     t.key.Path,
+		Offset:       pos,
+		StartFromEnd: startFromEnd,
+		MaxLineSize:  int(t.opts.lineConfig.MaxSize),
+		Encoding:     t.opts.encoding,
+		Compression:  t.opts.decompressionConfig.GetFormat(),
+		WatcherConfig: tail.WatcherConfig{
+			MinPollFrequency: t.opts.fileWatch.MinPollFrequency,
+			MaxPollFrequency: t.opts.fileWatch.MaxPollFrequency,
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("failed to tail the file: %w", err)
@@ -123,7 +111,7 @@ func (t *tailer) startPosition() (int64, bool, error) {
 
 	// If we translated legacy positions we should try to get position offset without labels
 	// when no other position was matched.
-	if !found && t.legacyPositionUsed && t.positions.Has(t.key.Path, "{}") {
+	if !found && t.opts.legacyPositionUsed && t.positions.Has(t.key.Path, "{}") {
 		pos, err := t.positions.Get(t.key.Path, "{}")
 		if err != nil {
 			return 0, false, fmt.Errorf("failed to get file position with empty labels: %w", err)
@@ -132,12 +120,12 @@ func (t *tailer) startPosition() (int64, bool, error) {
 	}
 
 	if !found {
-		return 0, t.tailFromEnd, nil
+		return 0, t.opts.tailFromEnd, nil
 	}
 
 	pos, err := t.positions.Get(t.key.Path, t.key.Labels)
 	if err != nil {
-		switch t.onPositionsFileError {
+		switch t.opts.onPositionsFileError {
 		case OnPositionsFileErrorSkip:
 			return 0, false, fmt.Errorf("failed to get file position: %w", err)
 		case OnPositionsFileErrorRestartEnd:
@@ -161,9 +149,9 @@ func (t *tailer) tail(ctx, stop context.Context) {
 	t.metrics.filesActive.Add(1.)
 	t.logger.Info("start tailing file")
 
-	if t.decompression.Enabled && t.decompression.InitialDelay > 0 {
-		t.logger.Info("sleeping before reading file", "duration", t.decompression.InitialDelay.String())
-		time.Sleep(t.decompression.InitialDelay)
+	if t.opts.decompressionConfig.Enabled && t.opts.decompressionConfig.InitialDelay > 0 {
+		t.logger.Info("sleeping before reading file", "duration", t.opts.decompressionConfig.InitialDelay.String())
+		time.Sleep(t.opts.decompressionConfig.InitialDelay)
 	}
 
 	// metricsInterval is how often the file metrics are updated while the tailer is delivering entries.
@@ -302,7 +290,7 @@ func (t *tailer) shouldKeepPosition(stop context.Context) bool {
 
 // readOnce reports whether the file is read to the end once and then the tailer exits.
 func (t *tailer) readOnce() bool {
-	return t.decompression.Enabled
+	return t.opts.decompressionConfig.Enabled
 }
 
 func (t *tailer) updateMetrics(f *tail.File, offset int64) {

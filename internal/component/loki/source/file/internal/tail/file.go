@@ -44,7 +44,7 @@ func NewFile(logger *slog.Logger, cfg *Config) (*File, error) {
 		return nil, err
 	}
 
-	reader, err := newReader(logger, f, offset, encoding, cfg.Compression, startFromEnd)
+	reader, err := newReader(logger, f, offset, cfg.MaxLineSize, encoding, cfg.Compression, startFromEnd)
 	if err != nil {
 		f.Close()
 		return nil, err
