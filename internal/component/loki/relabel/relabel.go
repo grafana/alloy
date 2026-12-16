@@ -42,15 +42,11 @@ type Arguments struct {
 	MaxCacheSize int `alloy:"max_cache_size,attr,optional"`
 }
 
-// DefaultArguments provides the default arguments for the loki.relabel
-// component.
-var DefaultArguments = Arguments{
-	MaxCacheSize: 10_000,
-}
-
 // SetToDefault implements syntax.Defaulter.
 func (a *Arguments) SetToDefault() {
-	*a = DefaultArguments
+	*a = Arguments{
+		MaxCacheSize: 10_000,
+	}
 }
 
 // Exports holds values which are exported by the loki.relabel component.
