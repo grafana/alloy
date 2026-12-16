@@ -99,10 +99,7 @@ func newStageWithOpts(
 	case cfg.LabelKeepConfig != nil:
 		s = newLabelKeepStage(*cfg.LabelKeepConfig, opts)
 	case cfg.LabelDropConfig != nil:
-		s, err = newLabelDropStage(*cfg.LabelDropConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newLabelDropStage(*cfg.LabelDropConfig, opts)
 	case cfg.StaticLabelsConfig != nil:
 		s = newStaticLabelsStage(*cfg.StaticLabelsConfig, opts)
 	case cfg.GeoIPConfig != nil:
