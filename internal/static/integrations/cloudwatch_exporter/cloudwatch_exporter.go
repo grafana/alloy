@@ -5,9 +5,11 @@ import (
 	"log/slog"
 	"net/http"
 
-	yace "github.com/prometheus-community/yet-another-cloudwatch-exporter/pkg"
 	yaceClients "github.com/prometheus-community/yet-another-cloudwatch-exporter/pkg/clients"
+	yaceConfig "github.com/prometheus-community/yet-another-cloudwatch-exporter/pkg/config"
+	yaceMetrics "github.com/prometheus-community/yet-another-cloudwatch-exporter/pkg/metrics"
 	yaceModel "github.com/prometheus-community/yet-another-cloudwatch-exporter/pkg/model"
+	"github.com/prometheus-community/yet-another-cloudwatch-exporter/pkg/promutil"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
@@ -24,62 +26,91 @@ type cachingFactory interface {
 
 var _ cachingFactory = &yaceClients.CachingFactory{}
 
-// exporter wraps YACE entrypoint around an Integration implementation
-type exporter struct {
-	name                 string
+// yaceScraper is one exporter instance's YACE clients, scraper, and self-metrics.
+type yaceScraper struct {
 	logger               *slog.Logger
 	cachingClientFactory cachingFactory
-	scrapeConf           yaceModel.JobsConfig
-	labelsSnakeCase      bool
+	scraper              *yaceMetrics.Scraper
+	scrapeMetrics        *promutil.ScrapeMetrics
 }
 
-// NewCloudwatchExporter creates a new YACE wrapper, that implements Integration
-func NewCloudwatchExporter(name string, logger *slog.Logger, conf yaceModel.JobsConfig, fipsEnabled, labelsSnakeCase bool) (*exporter, error) {
-	var factory cachingFactory
-	var err error
+func newYACEScraper(logger *slog.Logger, conf yaceModel.JobsConfig, fipsEnabled, labelsSnakeCase bool) (*yaceScraper, error) {
+	cfg := yaceConfig.DefaultConfig()
+	cfg.MetricsPerQuery = metricsPerQuery
+	cfg.LabelsSnakeCase = labelsSnakeCase
+	cfg.TaggingAPIConcurrency = tagConcurrency
+	cfg.CloudwatchConcurrency.SingleLimit = cloudWatchConcurrency
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 
-	factory, err = yaceClients.NewFactory(logger, conf, fipsEnabled)
+	// Not registered anywhere: each scrape adds these collectors to that scrape's registry, so the
+	// yace_* counters stay per instance instead of shared process-wide.
+	scrapeMetrics := promutil.NewScrapeMetrics(nil)
+
+	factory, err := yaceClients.NewFactory(logger, scrapeMetrics, conf, fipsEnabled)
+	if err != nil {
+		return nil, err
+	}
+	scraper, err := yaceMetrics.NewScraper(logger, scrapeMetrics, cfg, conf, factory)
 	if err != nil {
 		return nil, err
 	}
 
-	return &exporter{
-		name:                 name,
+	return &yaceScraper{
 		logger:               logger,
 		cachingClientFactory: factory,
-		scrapeConf:           conf,
-		labelsSnakeCase:      labelsSnakeCase,
+		scraper:              scraper,
+		scrapeMetrics:        scrapeMetrics,
 	}, nil
+}
+
+// scrape runs one YACE scrape. The returned registry always holds the self-metrics, even when err is set.
+func (s *yaceScraper) scrape(ctx context.Context) (*prometheus.Registry, error) {
+	s.logger.Debug("Running collect in cloudwatch_exporter")
+
+	// since we have called refresh, we have loaded all the credentials
+	// into the clients and it is now safe to call concurrently. Defer the
+	// clearing, so we always clear credentials before the next scrape
+	s.cachingClientFactory.Refresh()
+	defer s.cachingClientFactory.Clear()
+
+	reg := prometheus.NewRegistry()
+	for _, c := range s.scrapeMetrics.Collectors() {
+		if err := reg.Register(c); err != nil {
+			s.logger.Debug("Could not register cloudwatch api metric", "err", err)
+		}
+	}
+
+	metrics, err := s.scraper.Scrape(ctx)
+	if err != nil {
+		return reg, err
+	}
+	if err := reg.Register(promutil.NewPrometheusCollector(metrics)); err != nil {
+		return reg, err
+	}
+	return reg, nil
+}
+
+// exporter wraps YACE entrypoint around an Integration implementation
+type exporter struct {
+	*yaceScraper
+	name string
+}
+
+// NewCloudwatchExporter creates a new YACE wrapper, that implements Integration
+func NewCloudwatchExporter(name string, logger *slog.Logger, conf yaceModel.JobsConfig, fipsEnabled, labelsSnakeCase bool) (*exporter, error) {
+	s, err := newYACEScraper(logger, conf, fipsEnabled, labelsSnakeCase)
+	if err != nil {
+		return nil, err
+	}
+	return &exporter{yaceScraper: s, name: name}, nil
 }
 
 func (e *exporter) MetricsHandler() (http.Handler, error) {
 	// Wrapping in a handler so in every execution, a new registry is created and yace's entrypoint called
 	h := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		e.logger.Debug("Running collect in cloudwatch_exporter")
-
-		// since we have called refresh, we have loaded all the credentials
-		// into the clients and it is now safe to call concurrently. Defer the
-		// clearing, so we always clear credentials before the next scrape
-		e.cachingClientFactory.Refresh()
-		defer e.cachingClientFactory.Clear()
-
-		reg := prometheus.NewRegistry()
-		for _, metric := range yace.Metrics {
-			if err := reg.Register(metric); err != nil {
-				e.logger.Debug("Could not register cloudwatch api metric")
-			}
-		}
-		err := yace.UpdateMetrics(
-			context.Background(),
-			e.logger,
-			e.scrapeConf,
-			reg,
-			e.cachingClientFactory,
-			yace.MetricsPerQuery(metricsPerQuery),
-			yace.LabelsSnakeCase(e.labelsSnakeCase),
-			yace.CloudWatchAPIConcurrency(cloudWatchConcurrency),
-			yace.TaggingAPIConcurrency(tagConcurrency),
-		)
+		reg, err := e.scrape(context.Background())
 		if err != nil {
 			e.logger.Error("Error collecting cloudwatch metrics", "err", err)
 			w.WriteHeader(http.StatusInternalServerError)
