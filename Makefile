@@ -40,7 +40,6 @@
 ##
 ## Targets for packaging:
 ##
-##   dist                 Produce release assets for everything except macOS.
 ##   dist-alloy-binaries  Produce release-ready Alloy binaries (except macOS).
 ##   dist-alloy-packages  Produce release-ready DEB and RPM packages.
 ##   dist-alloy-installer Produce a Windows installer for Alloy.

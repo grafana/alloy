@@ -1599,3 +1599,200 @@ func TestMetricsStageRefresh(t *testing.T) {
 		})
 	})
 }
+
+func TestUnmarshalArguments(t *testing.T) {
+	type testCase struct {
+		name      string
+		cfg       string
+		expectErr bool
+	}
+
+	tests := []testCase{
+		{
+			name: "distinct names across stages",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						action = "inc"
+					}
+				}
+
+				stage.metrics {
+					metric.counter {
+						name   = "bar"
+						action = "inc"
+					}
+				}
+			`,
+		},
+		{
+			name: "same name with different prefixes across stages",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						prefix = "a_"
+						action = "inc"
+					}
+				}
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						prefix = "b_"
+						action = "inc"
+					}
+				}
+			`,
+		},
+		{
+			name: "distinct names in nested match",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						action = "inc"
+					}
+				}
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.match {
+						selector = "{app=\"foo\"}"
+
+						stage.metrics {
+							metric.counter {
+								name   = "bar"
+								action = "inc"
+							}
+						}
+					}
+				}
+			`,
+		},
+		{
+			name: "duplicate across stages",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						action = "inc"
+					}
+				}
+
+				stage.metrics {
+					metric.gauge {
+						name   = "foo"
+						action = "set"
+					}
+				}
+			`,
+			expectErr: true,
+		},
+		{
+			name: "duplicate between outer stage and match",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						action = "inc"
+					}
+				}
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.metrics {
+						metric.counter {
+							name   = "foo"
+							action = "inc"
+						}
+					}
+				}
+			`,
+			expectErr: true,
+		},
+		{
+			name: "duplicate across match stages",
+			cfg: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.metrics {
+						metric.counter {
+							name   = "foo"
+							action = "inc"
+						}
+					}
+				}
+
+				stage.match {
+					selector = "{app=\"bar\"}"
+
+					stage.metrics {
+						metric.counter {
+							name   = "foo"
+							action = "inc"
+						}
+					}
+				}
+			`,
+			expectErr: true,
+		},
+		{
+			name: "duplicate in nested match",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						action = "inc"
+					}
+				}
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.match {
+						selector = "{app=\"foo\"}"
+
+						stage.metrics {
+							metric.counter {
+								name   = "foo"
+								action = "inc"
+							}
+						}
+					}
+				}
+			`,
+			expectErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var args Arguments
+			err := syntax.Unmarshal([]byte(tt.cfg), &args)
+			if tt.expectErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}

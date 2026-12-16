@@ -64,10 +64,7 @@ func newStageWithOpts(
 	case cfg.LuhnFilterConfig != nil:
 		s = newLuhnFilterStage(*cfg.LuhnFilterConfig, opts)
 	case cfg.MetricsConfig != nil:
-		s, err = newMetricStage(*cfg.MetricsConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newMetricStage(*cfg.MetricsConfig, opts)
 	case cfg.LabelsConfig != nil:
 		s = newLabelStage(*cfg.LabelsConfig, opts)
 	case cfg.StructuredMetadata != nil:
