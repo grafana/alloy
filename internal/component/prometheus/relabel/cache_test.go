@@ -134,10 +134,10 @@ func TestTTLRelabelCache_StaleRemove(t *testing.T) {
 	require.Equal(t, 0, c.len())
 }
 
-// TestTTLRelabelCache_GetSlidesExpiry asserts that a successful Get
+// TestTTLRelabelCache_GetKeepsEntryCached asserts that a successful Get
 // restarts the entry's TTL, so series that stay active stay cached
 // without ever paying for re-relabeling.
-func TestTTLRelabelCache_GetSlidesExpiry(t *testing.T) {
+func TestTTLRelabelCache_GetKeepsEntryCached(t *testing.T) {
 	evictions := newTestEvictionsCounter()
 	c := newTTLRelabelCache(time.Minute, evictions)
 	defer c.close()

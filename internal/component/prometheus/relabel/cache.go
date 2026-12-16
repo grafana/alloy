@@ -81,15 +81,11 @@ const ttlScanGenerations = 4
 // Get marks the entry as used, so active series stay cached while
 // inactive entries are reaped after cache_ttl.
 //
-// The cache does not read the clock to track age. It keeps a generation
-// counter that scan bumps once per scanInterval (ttl/4); Get and Add
-// stamp the entry with the current generation, and scan evicts entries
-// that are more than ttlScanGenerations behind. An unused entry is
-// therefore evicted between ttl and ttl+scanInterval after its last
-// use, never earlier. Reading the clock on every hit was the largest
-// single cost of the component on hosts whose clocksource is not TSC
-// (Xen pvclock, HPET, acpi_pm), where a read costs hundreds of
-// nanoseconds.
+// The cache tracks age with a generation counter instead of the clock.
+// scan bumps it once per scanInterval (ttl/4), Get and Add stamp the
+// entry with the current generation, and scan evicts entries that are
+// more than ttlScanGenerations behind. An unused entry is evicted
+// between ttl and ttl+scanInterval after its last use, never earlier.
 //
 // Go maps don't release bucket memory on delete, so a transient
 // cardinality spike would otherwise pin the map at its peak footprint
@@ -151,8 +147,8 @@ func (c *ttlRelabelCache) get(hash uint64) (labels.Labels, bool) {
 	if !ok {
 		return labels.EmptyLabels(), false
 	}
-	// Mark the entry as used without upgrading to the write lock and
-	// without reading the clock: this runs once per sample on a hit.
+	// Mark the entry as used without taking the write lock or reading
+	// the clock.
 	entry.gen.Store(c.gen.Load())
 	return entry.lbls, true
 }
@@ -220,23 +216,23 @@ func (c *ttlRelabelCache) close() {
 // worthwhile.
 func (c *ttlRelabelCache) scan() {
 	gen := c.gen.Add(1)
-	expired := func(e *ttlEntry) bool {
+	isExpired := func(e *ttlEntry) bool {
 		return gen-e.gen.Load() > ttlScanGenerations
 	}
 	// Phase 1: collect expired keys under RLock. Also peek at the
 	// shrink condition so a drain-only cycle (entries removed via stale
 	// markers, nothing expired) still triggers the write lock.
 	c.mu.RLock()
-	var stale []uint64
+	var expired []uint64
 	for h, e := range c.entries {
-		if expired(e) {
-			stale = append(stale, h)
+		if isExpired(e) {
+			expired = append(expired, h)
 		}
 	}
-	maybeShrink := shouldShrink(c.peak, len(c.entries)-len(stale))
+	maybeShrink := shouldShrink(c.peak, len(c.entries)-len(expired))
 	c.mu.RUnlock()
 
-	if len(stale) == 0 && !maybeShrink {
+	if len(expired) == 0 && !maybeShrink {
 		return
 	}
 
@@ -245,8 +241,8 @@ func (c *ttlRelabelCache) scan() {
 
 	// Phase 2: prune. Re-check per key in case a concurrent Get or Add
 	// marked the entry as used between the phases.
-	for _, h := range stale {
-		if e, ok := c.entries[h]; ok && expired(e) {
+	for _, h := range expired {
+		if e, ok := c.entries[h]; ok && isExpired(e) {
 			delete(c.entries, h)
 			c.evictions.Inc()
 		}
