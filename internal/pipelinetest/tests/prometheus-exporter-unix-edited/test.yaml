@@ -64,3 +64,31 @@ assert:
             exporter: edited
             device: "veth1"
         value: 555
+    # Disabled collectors must be absent. A count of 0 is evaluated on the same
+    # snapshot as the assertions above, so it only passes after a scrape landed.
+    - type: count
+      count: 0
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: edited
+            collector: "cpufreq"
+    - type: count
+      count: 0
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_scrape_collector_success
+            exporter: edited
+            collector: "loadavg"
+    - type: count
+      count: 0
+      match:
+        labels:
+          mode: partial
+          values:
+            __name__: node_load1
+            exporter: edited
