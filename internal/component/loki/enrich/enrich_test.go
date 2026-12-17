@@ -227,22 +227,51 @@ func TestEnricher(t *testing.T) {
 
 func TestUpdate(t *testing.T) {
 	lokitest.Test(t, func(t *testing.T, env lokitest.Env) {
-		ctrl, _ := env.Run(t, "loki.enrich", Arguments{})
-
-		// Test updating targets
-		newTargets := []discovery.Target{
-			discovery.NewTargetFromMap(map[string]string{
-				"service": "new-service",
-				"env":     "prod",
-			}),
-		}
-
-		err := ctrl.Update(Arguments{
-			Targets:          newTargets,
+		recv := env.NewReceiver(t)
+		ctrl, _ := env.Run(t, "loki.enrich", Arguments{
+			Targets: []discovery.Target{
+				discovery.NewTargetFromMap(map[string]string{
+					"service": "svc-a",
+					"env":     "prod",
+					"owner":   "team-a",
+				}),
+			},
 			TargetToLogMatch: map[string]string{"service": "service_name"},
 			LabelsToCopy:     []string{"env"},
+			ForwardTo:        []loki.LogsReceiver{recv},
 		})
-		require.NoError(t, err)
+		receiver := ctrl.Exports().(Exports).Receiver
+
+		require.NoError(t, env.Send(t.Context(), receiver, loki.NewEntry(
+			model.LabelSet{"service_name": "svc-a"},
+			push.Entry{Timestamp: time.Now(), Line: "before update"},
+		)))
+
+		received := recv.Next(t, 1)
+		require.Equal(t, model.LabelSet{"service_name": "svc-a", "env": "prod"}, received[0].Labels)
+		require.Equal(t, "before update", received[0].Line)
+
+		require.NoError(t, ctrl.Update(Arguments{
+			Targets: []discovery.Target{
+				discovery.NewTargetFromMap(map[string]string{
+					"service": "svc-a",
+					"env":     "staging",
+					"owner":   "team-b",
+				}),
+			},
+			TargetToLogMatch: map[string]string{"service": "service_name"},
+			LabelsToCopy:     []string{"env", "owner"},
+			ForwardTo:        []loki.LogsReceiver{recv},
+		}))
+
+		require.NoError(t, env.Send(t.Context(), receiver, loki.NewEntry(
+			model.LabelSet{"service_name": "svc-a"},
+			push.Entry{Timestamp: time.Now(), Line: "after update"},
+		)))
+
+		received = recv.Next(t, 1)
+		require.Equal(t, model.LabelSet{"service_name": "svc-a", "env": "staging", "owner": "team-b"}, received[0].Labels)
+		require.Equal(t, "after update", received[0].Line)
 	})
 }
 
