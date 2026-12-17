@@ -37,7 +37,7 @@ func (clickhouseExporterConverter) ConvertAndAppend(state *State, id componentst
 		switch val.(type) {
 		case extension.ExtensionHandler:
 			queue := cfg.(*clickhouseexporter.Config).QueueSettings.GetOrInsertDefault()
-			ext := state.LookupExtension(*queue.StorageID)
+			ext := state.LookupExtension(queue.StorageID.Get().ComponentID())
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		}
 		return common.GetAlloyTypesOverrideHook()(val)
