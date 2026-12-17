@@ -85,11 +85,34 @@ func newTailer(
 
 func (t *tailer) Run(ctx, stop context.Context) {
 	defer func() {
-		// stop is only canceled on shutdown or reset. Otherwise the target or
-		// container is gone and its position is no longer needed.
+		// stop is only canceled on scheduler shutdown. ctx is canceled when
+		// the target is removed from discovery (container stopped or removed).
+		// We should only remove the position if the container was actually
+		// removed from Docker, not just stopped.
 		if stop.Err() == nil {
+			// Scheduler is stopping - remove position as before
 			t.positions.Remove(positions.CursorKey(t.containerID), t.labelsStr)
+			return
 		}
+
+		// ctx was canceled (target removed from discovery), but scheduler is still running.
+		// Check if the container still exists in Docker.
+		// If it exists (even if stopped/exited), keep the position.
+		// If it doesn't exist (IsErrNotFound), remove the position.
+		res, err := t.client.ContainerInspect(ctx, t.containerID, client.ContainerInspectOptions{})
+		if err != nil {
+			if cerrdefs.IsNotFound(err) {
+				t.logger.Info("container no longer exists, removing cursor")
+				t.positions.Remove(positions.CursorKey(t.containerID), t.labelsStr)
+				return
+			}
+			// Other error (network, etc.) - log but keep position to be safe
+			t.logger.Error("error inspecting container during cleanup, keeping cursor", "error", err)
+			return
+		}
+
+		// Container exists (running, exited, paused, created) - keep cursor
+		t.logger.Debug("container still exists, keeping cursor", "state", res.Container.State.Status)
 	}()
 
 	bo := backoff.New(ctx, t.restartBackoff)
