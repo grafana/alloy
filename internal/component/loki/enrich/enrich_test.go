@@ -2,6 +2,7 @@ package enrich
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/discovery"
 	"github.com/grafana/alloy/internal/runtime/logging"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 )
 
 func TestEnricher(t *testing.T) {
@@ -234,6 +236,12 @@ func TestEnricher(t *testing.T) {
 			opts := component.Options{
 				Logger:        logging.NewSlogNop(),
 				OnStateChange: func(e component.Exports) {},
+				GetServiceData: func(name string) (any, error) {
+					if name == lokipipelinev2.ServiceName {
+						return lokipipelinev2.New(lokipipelinev2.Options{PipelineV2: false}).Data(), nil
+					}
+					return nil, fmt.Errorf("service not found %s", name)
+				},
 			}
 			opts.OnStateChange = func(e component.Exports) {
 				exports = e.(Exports)
@@ -313,6 +321,12 @@ func TestUpdate(t *testing.T) {
 	comp, err := New(component.Options{
 		Logger:        logging.NewSlogNop(),
 		OnStateChange: func(e component.Exports) {},
+		GetServiceData: func(name string) (any, error) {
+			if name == lokipipelinev2.ServiceName {
+				return lokipipelinev2.New(lokipipelinev2.Options{PipelineV2: false}).Data(), nil
+			}
+			return nil, fmt.Errorf("service not found %s", name)
+		},
 	}, Arguments{})
 	require.NoError(t, err)
 
