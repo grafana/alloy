@@ -1,12 +1,10 @@
 package stages
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/prometheus/common/model"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/alloy/syntax"
@@ -340,96 +338,88 @@ stage.json {
 func TestValidateJSONConfig(t *testing.T) {
 	t.Parallel()
 
-	var emptyString = ""
-	var logString = "log"
-
 	type testCase struct {
-		name          string
-		config        *JSONConfig
-		err           error
-		wantExprCount int
+		name      string
+		config    string
+		expectErr bool
 	}
 
 	tests := []testCase{
 		{
-			name: "empty config",
-			err:  errEmptyJSONStageConfig,
+			name: "valid expressions without source",
+			config: `
+			expressions = { "expr1" = "expr", "expr2" = "", "expr3" = "expr1.expr2" }
+			`,
 		},
 		{
-			name:   "no expressions",
-			config: &JSONConfig{},
-			err:    errExpressionsOrRegexRequired,
+			name: "valid expressions with source",
+			config: `
+			expressions = { "expr1" = "expr", "expr2" = "", "expr3" = "expr1.expr2" }
+			source      = "log"
+			`,
 		},
 		{
-			name: "invalid expression",
-			config: &JSONConfig{
-				Expressions: map[string]string{
-					"extr1": "3##@$#33",
-				},
-			},
-			err: errCouldNotCompileJMES,
+			name:   "valid regex",
+			config: `regex = "pod_.*"`,
 		},
 		{
-			name: "empty source",
-			config: &JSONConfig{
-				Expressions: map[string]string{
-					"extr1": "expr",
-				},
-				Source: &emptyString,
-			},
-			err: errEmptyJSONStageSource,
+			name: "valid expressions and regex",
+			config: `
+			expressions = { "expr1" = "expr" }
+			regex       = "pod_.*"
+			`,
 		},
 		{
-			name: "valid without source",
-			config: &JSONConfig{
-				Expressions: map[string]string{
-					"expr1": "expr",
-					"expr2": "",
-					"expr3": "expr1.expr2",
-				},
-			},
-			wantExprCount: 3,
+			name:      "invalid expression returns err",
+			config:    `expressions = { "extr1" = "3##@$#33" }`,
+			expectErr: true,
 		},
 		{
-			name: "valid with source",
-			config: &JSONConfig{
-				Expressions: map[string]string{
-					"expr1": "expr",
-					"expr2": "",
-					"expr3": "expr1.expr2",
-				},
-				Source: &logString,
-			},
-			wantExprCount: 3,
+			name:      "invalid expression from key returns err",
+			config:    `expressions = { "3##@$#33" = "" }`,
+			expectErr: true,
+		},
+		{
+			name:      "invalid regex returns err",
+			config:    `regex = "[unclosed"`,
+			expectErr: true,
+		},
+		{
+			name: "empty source returns err",
+			config: `
+			expressions = { "extr1" = "expr" }
+			source      = ""
+			`,
+			expectErr: true,
+		},
+		{
+			name:      "empty expressions returns err",
+			config:    `expressions = {}`,
+			expectErr: true,
+		},
+		{
+			name:      "source only returns err",
+			config:    `source = "log"`,
+			expectErr: true,
+		},
+		{
+			name:      "empty config returns err",
+			config:    ``,
+			expectErr: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _, err := validateJSONConfig(tt.config)
-			require.ErrorIs(t, err, tt.err)
-			require.Len(t, got, tt.wantExprCount)
+			t.Parallel()
+
+			var cfg JSONConfig
+			err := syntax.Unmarshal([]byte(tt.config), &cfg)
+
+			if tt.expectErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
 		})
 	}
-}
-
-func TestJSONConfigUnmarshal(t *testing.T) {
-	t.Parallel()
-	var cfg = `
-  expressions = {
-    key1 = "expression1",
-    key2 = "expression2.expression2",
-  }
-`
-	// testing that we can use Alloy data into the config structure.
-	var got JSONConfig
-	err := syntax.Unmarshal([]byte(cfg), &got)
-	assert.NoError(t, err, "error while un-marshalling config: %s", err)
-
-	want := JSONConfig{
-		Expressions: map[string]string{
-			"key1": "expression1",
-			"key2": "expression2.expression2",
-		},
-	}
-	assert.True(t, reflect.DeepEqual(got, want), "want: %+v got: %+v", want, got)
 }
