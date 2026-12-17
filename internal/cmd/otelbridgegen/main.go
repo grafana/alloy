@@ -36,39 +36,64 @@ type spec struct {
 	stability *types.Const
 	signals   int64
 	unexposed map[string]string
+	modDir    string // module root, for the converter's location
 }
 
-const genFile = "bridge_gen.go"
+const (
+	genFile      = "bridge_gen.go"
+	converterDir = "internal/converter/internal/otelcolconvert"
+)
 
-type field struct{ goName, key, typ, enc string }
+// field is one upstream field. toAlloy wraps an upstream value expression in
+// the conversion to the Alloy type.
+type field struct {
+	goName, key, typ, enc string
+	toAlloy               func(string) string
+}
+
+// output is what one run writes.
+type output struct {
+	component, converter []byte
+	converterName        string // file name inside the converter directory
+}
 
 func main() {
-	if err := run("."); err != nil {
+	if err := run(".", ""); err != nil {
 		fmt.Fprintln(os.Stderr, "otelbridgegen:", err)
 		os.Exit(1)
 	}
 }
 
-func run(dir string) error {
-	src, err := generateDir(dir)
+// run writes bridge_gen.go into dir and the converter into convDir, which
+// defaults to the module's otelcolconvert package.
+func run(dir, convDir string) error {
+	out, modDir, err := generateDir(dir)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, genFile), src, 0o644)
+	if convDir == "" {
+		convDir = filepath.Join(modDir, converterDir)
+	}
+	if err := os.WriteFile(filepath.Join(dir, genFile), out.component, 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(convDir, out.converterName), out.converter, 0o644)
 }
 
-// generateDir returns the bridge_gen.go source for the package in dir.
-func generateDir(dir string) ([]byte, error) {
+// generateDir returns the generated files for the package in dir and the
+// module root.
+func generateDir(dir string) (output, string, error) {
 	s, err := load(dir)
 	if err != nil {
-		return nil, err
+		return output{}, "", err
 	}
-	return generate(s)
+	out, err := generate(s)
+	return out, s.modDir, err
 }
 
 func load(dir string) (*spec, error) {
 	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo,
+		Mode: packages.NeedName | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
 		Dir:  dir,
 		ParseFile: func(fset *token.FileSet, filename string, src []byte) (*ast.File, error) {
 			if filepath.Base(filename) == genFile {
@@ -90,7 +115,10 @@ func load(dir string) (*spec, error) {
 		return nil, fmt.Errorf("expected one package in %s", dir)
 	}
 	p := pkgs[0]
-	s := &spec{pkg: p.Types, unexposed: map[string]string{}}
+	if p.Module == nil {
+		return nil, fmt.Errorf("%s isn't in a module", dir)
+	}
+	s := &spec{pkg: p.Types, unexposed: map[string]string{}, modDir: p.Module.Dir}
 	var lit *ast.CompositeLit
 	for _, f := range p.Syntax {
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -205,11 +233,15 @@ func fields(s *spec) ([]field, error) {
 			used[key] = true
 			continue
 		}
-		fl := field{goName: f.Name(), key: key}
+		fl := field{goName: f.Name(), key: key, toAlloy: func(e string) string { return e }}
 		if n, ok := f.Type().(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "time" && n.Obj().Name() == "Duration" {
 			fl.typ, fl.enc = "time.Duration", "a."+f.Name()+".String()"
 		} else if b, ok := f.Type().Underlying().(*types.Basic); ok && b.Info()&(types.IsBoolean|types.IsString|types.IsNumeric) != 0 {
 			fl.typ, fl.enc = b.Name(), encodeBasic("a."+f.Name(), b)
+			if !types.Identical(f.Type(), b) {
+				// A named upstream type, such as type Mode string.
+				fl.toAlloy = func(e string) string { return b.Name() + "(" + e + ")" }
+			}
 		} else {
 			errs = append(errs, fmt.Sprintf("upstream field %q is a %s, which isn't supported yet: add it to Unexposed with a reason", key, f.Type()))
 			continue
@@ -247,17 +279,17 @@ var signals = []struct {
 	field, key string
 }{{1, "Logs", "logs"}, {2, "Metrics", "metrics"}, {4, "Traces", "traces"}}
 
-func generate(s *spec) ([]byte, error) {
+func generate(s *spec) (output, error) {
 	fs, err := fields(s)
 	if err != nil {
-		return nil, err
+		return output{}, err
 	}
 	up := s.config.Obj().Pkg()
 	cfgName := up.Name() + "." + s.config.Obj().Name()
 	factory := s.factory.Pkg().Name() + "." + s.factory.Name()
 	var defaults, attrs, encode, consumerFields, consumers strings.Builder
 	for _, f := range fs {
-		fmt.Fprintf(&defaults, "\targs.%s = def.%s\n", f.goName, f.goName)
+		fmt.Fprintf(&defaults, "\targs.%s = %s\n", f.goName, f.toAlloy("def."+f.goName))
 		fmt.Fprintf(&attrs, "\t%s %s `alloy:\"%s,attr,optional\"`\n", f.goName, f.typ, f.key)
 		fmt.Fprintf(&encode, "\tm[%q] = %s\n", f.key, f.enc)
 	}
@@ -281,7 +313,15 @@ func generate(s *spec) ([]byte, error) {
 		s.name, attrs.String(), consumerFields.String(),
 		s.name, s.stability.Pkg().Name()+"."+s.stability.Name(), factory,
 		consumers.String(), encode.String())
-	return format.Source([]byte(src))
+	component, err := format.Source([]byte(src))
+	if err != nil {
+		return output{}, fmt.Errorf("formatting %s: %w", genFile, err)
+	}
+	converter, err := generateConverter(s, fs)
+	if err != nil {
+		return output{}, err
+	}
+	return output{component: component, converter: converter, converterName: "converter_" + up.Name() + "_gen.go"}, nil
 }
 
 const tmpl = `// Code generated by otelbridgegen. DO NOT EDIT.
