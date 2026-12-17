@@ -13,7 +13,10 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden file")
 
-var golden = filepath.Join("testdata", "receiver", "bridge_gen.go.golden")
+var (
+	golden          = filepath.Join("testdata", "receiver", "bridge_gen.go.golden")
+	converterGolden = filepath.Join("testdata", "receiver", "converter_gen.go.golden")
+)
 
 // fixture copies testdata/receiver into a throwaway package inside testdata,
 // so its imports resolve in this module. A non-empty spec replaces spec.go.
@@ -33,17 +36,25 @@ func fixture(t *testing.T, spec string) string {
 }
 
 func TestGolden(t *testing.T) {
-	got, err := generateDir(fixture(t, ""))
+	dir := fixture(t, "")
+	got, _, err := generateDir(dir)
 	require.NoError(t, err)
-	if *update {
-		require.NoError(t, os.WriteFile(golden, got, 0o644))
+	require.Equal(t, "converter_upstream_gen.go", got.converterName)
+	// The converter imports the fixture, whose scratch name changes each run.
+	conv := []byte(strings.ReplaceAll(string(got.converter), filepath.ToSlash(dir), "testdata/receiver"))
+	for path, src := range map[string][]byte{golden: got.component, converterGolden: conv} {
+		if *update {
+			require.NoError(t, os.WriteFile(path, src, 0o644))
+		}
+		want, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, string(want), string(src), path)
 	}
-	want, err := os.ReadFile(golden)
-	require.NoError(t, err)
-	require.Equal(t, string(want), string(got))
 }
 
-// The golden output has to build, which a string comparison can't show.
+// The golden output has to build, which a string comparison can't show. The
+// converter golden only builds inside otelcolconvert, so the netflow
+// receiver's generated converter stands in for it.
 func TestGoldenCompiles(t *testing.T) {
 	dir := fixture(t, "")
 	b, err := os.ReadFile(golden)
@@ -67,7 +78,7 @@ func TestRegenerateOverBrokenFile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := fixture(t, "")
 			require.NoError(t, os.WriteFile(filepath.Join(dir, genFile), []byte(content), 0o644))
-			require.NoError(t, run(dir))
+			require.NoError(t, run(dir, t.TempDir()))
 			got, err := os.ReadFile(filepath.Join(dir, genFile))
 			require.NoError(t, err)
 			require.Equal(t, string(want), string(got))
@@ -90,7 +101,7 @@ func TestErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Contains(t, string(spec), tt.old)
-			_, err := generateDir(fixture(t, strings.Replace(string(spec), tt.old, tt.new, 1)))
+			_, _, err := generateDir(fixture(t, strings.Replace(string(spec), tt.old, tt.new, 1)))
 			require.ErrorContains(t, err, tt.wantErr)
 		})
 	}

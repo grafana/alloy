@@ -17,8 +17,12 @@ type Config struct {
 	Limit   uint32        `mapstructure:"limit"`
 	Ratio   float64       `mapstructure:"ratio"`
 	Enabled bool          `mapstructure:"enabled"`
+	Mode    Mode          `mapstructure:"mode"`
 	Cache   *Cache        `mapstructure:"cache"`
 }
+
+// Mode is a named upstream type, which Alloy exposes as a string.
+type Mode string
 
 type Cache struct {
 	Size int `mapstructure:"size"`
@@ -33,5 +37,5 @@ func NewFactory() receiver.Factory {
 }
 
 func createDefaultConfig() component.Config {
-	return &Config{Name: "default", Timeout: time.Second, Limit: 10}
+	return &Config{Name: "default", Timeout: time.Second, Limit: 10, Mode: "fast"}
 }
