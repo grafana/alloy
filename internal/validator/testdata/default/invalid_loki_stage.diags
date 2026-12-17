@@ -60,3 +60,17 @@ Error: main.alloy:77:14: unsupported line filter in selector: |> "<_>"
 77 |         selector = "{app=\"foo\"} |> \"<_>\""
    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
 78 | 
+
+Error: main.alloy:100:13: unknown db_type "fake", must be one of asn, city or country
+
+ 99 |         source  = "ip"
+100 |         db_type = "fake"
+    |                   ^^^^^^
+101 |     }
+
+Error: main.alloy:106:20: could not compile JMES expression: SyntaxError: Invalid token: TOKDot
+
+105 |         source         = "ip"
+106 |         custom_lookups = { "field" = ".-badlookup" }
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+107 |     }

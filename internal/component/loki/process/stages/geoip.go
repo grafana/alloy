@@ -2,6 +2,7 @@ package stages
 
 import (
 	"context"
+	"encoding"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,14 +12,8 @@ import (
 	"github.com/jmespath-community/go-jmespath"
 	"github.com/oschwald/geoip2-golang"
 	"github.com/oschwald/maxminddb-golang"
-)
 
-var (
-	errEmptyDBPathGeoIPStageConfig          = errors.New("db path cannot be empty")
-	errEmptySourceGeoIPStageConfig          = errors.New("source cannot be empty")
-	errEmptyDBTypeGeoIPStageConfig          = errors.New("db type should be either city or asn")
-	errEmptyDBTypeAndValuesGeoIPStageConfig = errors.New("db type or values need to be set")
-	errCouldNotCompileJMES                  = errors.New("could not compile JMES expression")
+	"github.com/grafana/alloy/syntax"
 )
 
 type GeoIPFields int
@@ -55,50 +50,54 @@ var fields = map[GeoIPFields]string{
 
 // GeoIPConfig represents GeoIP stage config
 type GeoIPConfig struct {
-	DB            string            `alloy:"db,attr"`
-	Source        *string           `alloy:"source,attr"`
-	DBType        string            `alloy:"db_type,attr,optional"`
-	CustomLookups map[string]string `alloy:"custom_lookups,attr,optional"`
+	DB            string          `alloy:"db,attr"`
+	Source        Source          `alloy:"source,attr"`
+	DBType        GeoIPDBType     `alloy:"db_type,attr,optional"`
+	CustomLookups JMESExpressions `alloy:"custom_lookups,attr,optional"`
 }
 
-func validateGeoIPConfig(c GeoIPConfig) (map[string]jmespath.JMESPath, error) {
+var _ syntax.Validator = (*GeoIPConfig)(nil)
+
+func (c *GeoIPConfig) Validate() error {
 	if c.DB == "" {
-		return nil, errEmptyDBPathGeoIPStageConfig
-	}
-	if c.Source != nil && *c.Source == "" {
-		return nil, errEmptySourceGeoIPStageConfig
+		return errors.New("db path cannot be empty")
 	}
 
-	if c.DBType == "" && c.CustomLookups == nil {
-		return nil, errEmptyDBTypeAndValuesGeoIPStageConfig
+	if c.DBType == "" && len(c.CustomLookups) == 0 {
+		return errors.New("db_type or custom_lookups must be set")
 	}
 
-	switch c.DBType {
-	case "", "asn", "city", "country":
+	return nil
+}
+
+type GeoIPDBType string
+
+const (
+	GeoIPDBTypeASN     GeoIPDBType = "asn"
+	GeoIPDBTypeCity    GeoIPDBType = "city"
+	GeoIPDBTypeCountry GeoIPDBType = "country"
+)
+
+var (
+	_ encoding.TextMarshaler   = GeoIPDBType("")
+	_ encoding.TextUnmarshaler = (*GeoIPDBType)(nil)
+)
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (t *GeoIPDBType) UnmarshalText(text []byte) error {
+	str := GeoIPDBType(text)
+	switch str {
+	case "", GeoIPDBTypeASN, GeoIPDBTypeCity, GeoIPDBTypeCountry:
+		*t = str
 	default:
-		return nil, errEmptyDBTypeGeoIPStageConfig
+		return fmt.Errorf("unknown db_type %q, must be one of asn, city or country", str)
 	}
+	return nil
+}
 
-	if c.CustomLookups == nil {
-		return nil, nil
-	}
-
-	expressions := map[string]jmespath.JMESPath{}
-	for key, expr := range c.CustomLookups {
-		var err error
-		jmes := expr
-
-		// If there is no expression, use the name as the expression.
-		if expr == "" {
-			jmes = key
-		}
-
-		expressions[key], err = jmespath.Compile(jmes)
-		if err != nil {
-			return nil, errCouldNotCompileJMES
-		}
-	}
-	return expressions, nil
+// MarshalText implements encoding.TextMarshaler.
+func (t GeoIPDBType) MarshalText() (text []byte, err error) {
+	return []byte(t), nil
 }
 
 var (
@@ -107,20 +106,17 @@ var (
 )
 
 func newGeoIPStage(config GeoIPConfig, opts stageOpts) (*geoIPStage, error) {
-	valuesExpressions, err := validateGeoIPConfig(config)
-	if err != nil {
-		return nil, err
-	}
-
 	mmdb, err := maxminddb.Open(config.DB)
 	if err != nil {
 		return nil, err
 	}
 
+	// CustomLookups are validated during unmarshal.
+	valuesExpressions, _ := config.CustomLookups.compile()
 	return &geoIPStage{
 		next:              opts.next,
-		mmdb:              mmdb,
 		logger:            opts.slogger.With("stage", "geoip"),
+		mmdb:              mmdb,
 		cfgs:              config,
 		valuesExpressions: valuesExpressions,
 	}, nil
@@ -142,32 +138,30 @@ func (g *geoIPStage) process(ctx context.Context, entries []Entry) error {
 }
 
 func (g *geoIPStage) processEntry(e Entry) Entry {
-	var ip net.IP
-	if g.cfgs.Source != nil {
-		source := *g.cfgs.Source
-		if _, ok := e.Extracted[source]; !ok {
-			if debugEnabled(g.logger) {
-				g.logger.Debug("source does not exist in the set of extracted values", "source", *g.cfgs.Source)
-			}
-			return e
+	source := string(g.cfgs.Source)
+	if _, ok := e.Extracted[source]; !ok {
+		if debugEnabled(g.logger) {
+			g.logger.Debug("source does not exist in the set of extracted values", "source", source)
 		}
-
-		value, err := getString(e.Extracted[source])
-		if err != nil {
-			if debugEnabled(g.logger) {
-				g.logger.Debug("failed to convert source value to string", "source", *g.cfgs.Source, "err", err, "type", reflect.TypeOf(e.Extracted[source]))
-			}
-			return e
-		}
-		ip = net.ParseIP(value)
-		if ip == nil {
-			g.logger.Error("source is not an ip", "source", value)
-			return e
-		}
+		return e
 	}
+
+	value, err := getString(e.Extracted[source])
+	if err != nil {
+		if debugEnabled(g.logger) {
+			g.logger.Debug("failed to convert source value to string", "source", source, "err", err, "type", reflect.TypeOf(e.Extracted[source]))
+		}
+		return e
+	}
+	ip := net.ParseIP(value)
+	if ip == nil {
+		g.logger.Error("source is not an ip", "source", value)
+		return e
+	}
+
 	if g.cfgs.DBType != "" {
 		switch g.cfgs.DBType {
-		case "city":
+		case GeoIPDBTypeCity:
 			var record geoip2.City
 			err := g.mmdb.Lookup(ip, &record)
 			if err != nil {
@@ -175,7 +169,7 @@ func (g *geoIPStage) processEntry(e Entry) Entry {
 				return e
 			}
 			g.populateExtractedWithCityData(e.Extracted, &record)
-		case "asn":
+		case GeoIPDBTypeASN:
 			var record geoip2.ASN
 			err := g.mmdb.Lookup(ip, &record)
 			if err != nil {
@@ -183,7 +177,7 @@ func (g *geoIPStage) processEntry(e Entry) Entry {
 				return e
 			}
 			g.populateExtractedWithASNData(e.Extracted, &record)
-		case "country":
+		case GeoIPDBTypeCountry:
 			var record geoip2.Country
 			err := g.mmdb.Lookup(ip, &record)
 			if err != nil {
@@ -195,7 +189,7 @@ func (g *geoIPStage) processEntry(e Entry) Entry {
 			g.logger.Error("unknown database type")
 		}
 	}
-	if g.valuesExpressions != nil {
+	if len(g.valuesExpressions) > 0 {
 		g.populateExtractedWithCustomFields(ip, e.Extracted)
 	}
 
