@@ -1,6 +1,7 @@
 package enrich
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 	"github.com/grafana/alloy/syntax"
 )
 
-func TestEnricher(t *testing.T) {
+func TestComponent(t *testing.T) {
 	type testCase struct {
 		name     string
 		args     Arguments
@@ -222,6 +223,37 @@ func TestEnricher(t *testing.T) {
 				require.Equal(t, tt.expected.Line, received[0].Line)
 			})
 		}
+	})
+}
+
+func TestComponentV2(t *testing.T) {
+	lokitest.TestV2(t, func(t *testing.T, env lokitest.Env) {
+		t.Run("stopped component returns ErrConsumerStopped", func(t *testing.T) {
+			ctrl, stop := env.Run(t, "loki.enrich", Arguments{})
+			consumer := ctrl.Exports().(Exports).Receiver.(loki.Consumer)
+			stop()
+
+			batch := loki.NewBatch()
+			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "after stop"})
+
+			require.ErrorIs(t, consumer.Consume(t.Context(), batch), loki.ErrConsumerStopped)
+		})
+
+		t.Run("downstream error is returned", func(t *testing.T) {
+			recv := env.NewReceiver(t)
+			ctrl, _ := env.Run(t, "loki.enrich", Arguments{
+				ForwardTo: []loki.LogsReceiver{recv},
+			})
+			consumer := ctrl.Exports().(Exports).Receiver.(loki.Consumer)
+
+			errDownstream := errors.New("downstream error")
+			recv.FailNext(errDownstream)
+
+			batch := loki.NewBatch()
+			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "downstream fails"})
+
+			require.ErrorIs(t, consumer.Consume(t.Context(), batch), errDownstream)
+		})
 	})
 }
 
