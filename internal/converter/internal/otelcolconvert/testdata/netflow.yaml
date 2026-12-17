@@ -1,0 +1,16 @@
+receivers:
+  netflow:
+    scheme: sflow
+    port: 6343
+    workers: 4
+
+exporters:
+  otlp:
+    endpoint: database:4317
+
+service:
+  pipelines:
+    logs:
+      receivers: [netflow]
+      processors: []
+      exporters: [otlp]
