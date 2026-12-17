@@ -4,6 +4,10 @@ import (
 	"encoding"
 	"errors"
 	"fmt"
+
+	"github.com/jmespath-community/go-jmespath"
+
+	"github.com/grafana/alloy/syntax"
 )
 
 // Source names a value in the extracted map for stages that read their input
@@ -61,4 +65,38 @@ func (t *SourceType) UnmarshalText(text []byte) error {
 // MarshalText implements encoding.TextMarshaler.
 func (t SourceType) MarshalText() (text []byte, err error) {
 	return []byte(t), nil
+}
+
+var _ syntax.Unmarshaler = (*JMESExpressions)(nil)
+
+// JMESExpressions maps names to JMESPath expressions. An empty expression
+// uses the name as the expression.
+type JMESExpressions map[string]string
+
+func (e *JMESExpressions) UnmarshalAlloy(f func(any) error) error {
+	var raw map[string]string
+	if err := f(&raw); err != nil {
+		return err
+	}
+	exprs := JMESExpressions(raw)
+	if _, err := exprs.compile(); err != nil {
+		return err
+	}
+	*e = exprs
+	return nil
+}
+
+func (e JMESExpressions) compile() (map[string]jmespath.JMESPath, error) {
+	compiled := make(map[string]jmespath.JMESPath, len(e))
+	for name, expr := range e {
+		if expr == "" {
+			expr = name
+		}
+		jmes, err := jmespath.Compile(expr)
+		if err != nil {
+			return nil, fmt.Errorf("could not compile JMES expression: %w", err)
+		}
+		compiled[name] = jmes
+	}
+	return compiled, nil
 }

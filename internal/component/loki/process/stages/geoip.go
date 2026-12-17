@@ -18,6 +18,7 @@ var (
 	errEmptySourceGeoIPStageConfig          = errors.New("source cannot be empty")
 	errEmptyDBTypeGeoIPStageConfig          = errors.New("db type should be either city or asn")
 	errEmptyDBTypeAndValuesGeoIPStageConfig = errors.New("db type or values need to be set")
+	errCouldNotCompileJMES                  = errors.New("could not compile JMES expression")
 )
 
 type GeoIPFields int

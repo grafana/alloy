@@ -55,10 +55,7 @@ func newStageWithOpts(
 	case cfg.CRIConfig != nil:
 		s = newCRIStage(*cfg.CRIConfig, opts)
 	case cfg.JSONConfig != nil:
-		s, err = newJSONStage(*cfg.JSONConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newJSONStage(*cfg.JSONConfig, opts)
 	case cfg.LogfmtConfig != nil:
 		s = newLogfmtStage(*cfg.LogfmtConfig, opts)
 	case cfg.LuhnFilterConfig != nil:

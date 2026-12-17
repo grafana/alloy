@@ -14,6 +14,10 @@ loki.process "valid" {
 	stage.structured_metadata {
 		regex = "^label_"
 	}
+
+	stage.json {
+		regex = "^pod_"
+	}
 }
 
 loki.process "invalid_regex" {
@@ -28,6 +32,10 @@ loki.process "invalid_regex" {
 	}
 
 	stage.structured_metadata {
+		regex = "[unclosed"
+	}
+
+	stage.json {
 		regex = "[unclosed"
 	}
 }
