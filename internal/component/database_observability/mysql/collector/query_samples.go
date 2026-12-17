@@ -1,10 +1,12 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -141,6 +143,8 @@ type QuerySamplesArguments struct {
 	SetupConsumersCheckInterval   time.Duration
 	SampleMinDuration             time.Duration
 	WaitEventMinDuration          time.Duration
+	MaxSamplesPerQuery            int
+	MaxSamplesPerCollect          int
 	EnablePreClassifiedWaitEvents bool
 
 	Logger *slog.Logger
@@ -159,6 +163,8 @@ type QuerySamples struct {
 	setupConsumersCheckInterval   time.Duration
 	sampleMinDuration             time.Duration
 	waitEventMinDuration          time.Duration
+	maxSamplesPerQuery            int
+	maxSamplesPerCollect          int
 	waitEventCounter              *prometheus.CounterVec
 	enablePreClassifiedWaitEvents bool
 
@@ -171,6 +177,12 @@ type QuerySamples struct {
 	timerBookmark          float64
 	timerBookmarkOverflows int
 	lastUptime             float64
+}
+
+type mysqlQuerySampleCandidate struct {
+	mysqlQueryStatement
+	timestampMilliseconds float64
+	waitEvents            []mysqlQueryWaitEvent
 }
 
 type mysqlQueryStatement struct {
@@ -211,6 +223,18 @@ type mysqlQueryWaitEvent struct {
 	durationPicoseconds          sql.NullFloat64
 }
 
+type mysqlQuerySampleKey struct {
+	schema   string
+	threadID string
+	digest   string
+	eventID  string
+}
+
+type mysqlQueryDigestKey struct {
+	schema string
+	digest string
+}
+
 // timerWindow is the range of the performance_schema timer that a poll collects statements from: after the
 // bookmark, up to and including limit.
 type timerWindow struct {
@@ -241,6 +265,8 @@ func NewQuerySamples(args QuerySamplesArguments) (*QuerySamples, error) {
 		setupConsumersCheckInterval:   args.SetupConsumersCheckInterval,
 		sampleMinDuration:             args.SampleMinDuration,
 		waitEventMinDuration:          args.WaitEventMinDuration,
+		maxSamplesPerQuery:            args.MaxSamplesPerQuery,
+		maxSamplesPerCollect:          args.MaxSamplesPerCollect,
 		enablePreClassifiedWaitEvents: args.EnablePreClassifiedWaitEvents,
 		logger:                        args.Logger.With("collector", QuerySamplesCollector),
 		running:                       &atomic.Bool{},
@@ -428,9 +454,8 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 	c.timerBookmarkOverflows = window.overflows
 	c.lastUptime = uptime
 
-	lastThreadIDLogged := ""
-	lastDigestLogged := ""
-	lastEventIDLogged := ""
+	samples := make([]*mysqlQuerySampleCandidate, 0)
+	samplesByKey := make(map[mysqlQuerySampleKey]*mysqlQuerySampleCandidate)
 
 	for rs.Next() {
 		var row struct {
@@ -490,13 +515,21 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 			continue
 		}
 
-		endMilliseconds := calculateWallTime(now-uptime, row.timerEndPicoseconds.Float64, window.overflowsBefore(row.timerEndPicoseconds.Float64))
-		timestamp := int64(millisecondsToNanoseconds(endMilliseconds - picosecondsToMilliseconds(row.ElapsedTimePicoseconds.Float64)))
-		if lastThreadIDLogged != row.ThreadID.String || lastDigestLogged != row.Digest.String || lastEventIDLogged != row.StatementEventID.String {
-			lastThreadIDLogged = row.ThreadID.String
-			lastDigestLogged = row.Digest.String
-			lastEventIDLogged = row.StatementEventID.String
-			c.emitQuerySample(row.mysqlQueryStatement, timestamp)
+		key := mysqlQuerySampleKey{
+			schema:   row.Schema.String,
+			threadID: row.ThreadID.String,
+			digest:   row.Digest.String,
+			eventID:  row.StatementEventID.String,
+		}
+		sample := samplesByKey[key]
+		if sample == nil {
+			endMilliseconds := calculateWallTime(now-uptime, row.timerEndPicoseconds.Float64, window.overflowsBefore(row.timerEndPicoseconds.Float64))
+			sample = &mysqlQuerySampleCandidate{
+				mysqlQueryStatement:   row.mysqlQueryStatement,
+				timestampMilliseconds: endMilliseconds - picosecondsToMilliseconds(row.ElapsedTimePicoseconds.Float64),
+			}
+			samplesByKey[key] = sample
+			samples = append(samples, sample)
 		}
 
 		if row.wait.eventID.Valid && row.wait.durationPicoseconds.Valid {
@@ -506,15 +539,74 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 			if row.nestedWait.eventID.Valid && row.nestedWait.durationPicoseconds.Valid {
 				wait = row.nestedWait
 			}
-			c.emitWaitEvent(row.mysqlQueryStatement, wait, timestamp)
+			sample.waitEvents = append(sample.waitEvents, wait)
 		}
 	}
 
-	if err := rs.Err(); err != nil {
-		return fmt.Errorf("failed to iterate over samples result set: %w", err)
+	rowsErr := rs.Err()
+	c.emitSamples(samples)
+	if rowsErr != nil {
+		return fmt.Errorf("failed to iterate over samples result set: %w", rowsErr)
 	}
 
 	return nil
+}
+
+func (c *QuerySamples) emitSamples(samples []*mysqlQuerySampleCandidate) {
+	if c.maxSamplesPerQuery > 0 || c.maxSamplesPerCollect > 0 {
+		slices.SortFunc(samples, func(a, b *mysqlQuerySampleCandidate) int {
+			if diff := cmp.Compare(b.ElapsedTimePicoseconds.Float64, a.ElapsedTimePicoseconds.Float64); diff != 0 {
+				return diff
+			}
+			if diff := cmp.Compare(b.CPUTime, a.CPUTime); diff != 0 {
+				return diff
+			}
+			if diff := cmp.Compare(a.timestampMilliseconds, b.timestampMilliseconds); diff != 0 {
+				return diff
+			}
+			if diff := cmp.Compare(a.Schema.String, b.Schema.String); diff != 0 {
+				return diff
+			}
+			if diff := cmp.Compare(a.Digest.String, b.Digest.String); diff != 0 {
+				return diff
+			}
+			if diff := cmp.Compare(a.ThreadID.String, b.ThreadID.String); diff != 0 {
+				return diff
+			}
+			return cmp.Compare(a.StatementEventID.String, b.StatementEventID.String)
+		})
+	}
+
+	var emittedPerQuery map[mysqlQueryDigestKey]int
+	if c.maxSamplesPerQuery > 0 {
+		emittedPerQuery = make(map[mysqlQueryDigestKey]int)
+	}
+	emittedTotal := 0
+
+	for _, sample := range samples {
+		if c.maxSamplesPerCollect > 0 && emittedTotal >= c.maxSamplesPerCollect {
+			break
+		}
+
+		if c.maxSamplesPerQuery > 0 {
+			key := mysqlQueryDigestKey{schema: sample.Schema.String, digest: sample.Digest.String}
+			if emittedPerQuery[key] >= c.maxSamplesPerQuery {
+				continue
+			}
+			emittedPerQuery[key]++
+		}
+
+		emittedTotal++
+		c.emitSample(sample)
+	}
+}
+
+func (c *QuerySamples) emitSample(sample *mysqlQuerySampleCandidate) {
+	timestamp := int64(millisecondsToNanoseconds(sample.timestampMilliseconds))
+	c.emitQuerySample(sample.mysqlQueryStatement, timestamp)
+	for _, wait := range sample.waitEvents {
+		c.emitWaitEvent(sample.mysqlQueryStatement, wait, timestamp)
+	}
 }
 
 func (c *QuerySamples) emitQuerySample(row mysqlQueryStatement, timestamp int64) {

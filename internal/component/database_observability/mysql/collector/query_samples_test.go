@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"database/sql"
 	"database/sql/driver"
 	"fmt"
 	"math"
@@ -1824,6 +1825,112 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
 		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"200\" wait_end_event_id=\"201\" wait_event_name=\"wait/io/table/sql/handler\" wait_object_name=\"books\" wait_object_type=\"TABLE\" wait_time=\"50.000000ms\"", lokiEntries[1].Line)
+	})
+}
+
+func TestQuerySamples_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
+	makeSample := func(schema, digest, id string, elapsedMilliseconds, cpuMilliseconds float64) *mysqlQuerySampleCandidate {
+		return &mysqlQuerySampleCandidate{
+			mysqlQueryStatement: mysqlQueryStatement{
+				Schema:                 sql.NullString{String: schema, Valid: true},
+				Digest:                 sql.NullString{String: digest, Valid: true},
+				StatementEventID:       sql.NullString{String: id, Valid: true},
+				ElapsedTimePicoseconds: sql.NullFloat64{Float64: elapsedMilliseconds * 1e9, Valid: true},
+				CPUTime:                cpuMilliseconds * 1e9,
+			},
+			waitEvents: []mysqlQueryWaitEvent{{
+				eventID: sql.NullString{String: "wait_" + id, Valid: true},
+			}},
+		}
+	}
+
+	t.Run("per-query cap keeps the longest samples and their waits", func(t *testing.T) {
+		defer goleak.VerifyNone(t)
+
+		handler := loki.NewCollectingHandler()
+		defer handler.Stop()
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			EntryHandler:                  handler,
+			Logger:                        util.TestAlloyLogger(t).Slog(),
+			MaxSamplesPerQuery:            2,
+			EnablePreClassifiedWaitEvents: true,
+		})
+		require.NoError(t, err)
+
+		collector.emitSamples([]*mysqlQuerySampleCandidate{
+			makeSample("app", "digest_a", "short", 100, 10),
+			makeSample("app", "digest_a", "long_low_cpu", 300, 20),
+			makeSample("app", "digest_a", "long_high_cpu", 300, 80),
+			makeSample("other_schema", "digest_a", "other_schema", 200, 5),
+		})
+
+		require.Eventually(t, func() bool { return len(handler.Received()) == 6 }, 5*time.Second, 20*time.Millisecond)
+		entries := handler.Received()
+		expectedIDs := []string{"long_high_cpu", "long_low_cpu", "other_schema"}
+		for i, id := range expectedIDs {
+			sampleIndex := i * 2
+			require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[sampleIndex].Labels)
+			require.Contains(t, entries[sampleIndex].Line, fmt.Sprintf(`event_id=%q`, id))
+			require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, entries[sampleIndex+1].Labels)
+			require.Contains(t, entries[sampleIndex+1].Line, fmt.Sprintf(`wait_event_id=%q`, "wait_"+id))
+		}
+		for _, entry := range entries {
+			require.NotContains(t, entry.Line, `event_id="short"`)
+			require.NotContains(t, entry.Line, `wait_event_id="wait_short"`)
+		}
+	})
+
+	t.Run("per-collection cap applies across digests", func(t *testing.T) {
+		defer goleak.VerifyNone(t)
+
+		handler := loki.NewCollectingHandler()
+		defer handler.Stop()
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			EntryHandler:         handler,
+			Logger:               util.TestAlloyLogger(t).Slog(),
+			MaxSamplesPerCollect: 2,
+		})
+		require.NoError(t, err)
+
+		collector.emitSamples([]*mysqlQuerySampleCandidate{
+			makeSample("app", "digest_a", "shortest", 100, 10),
+			makeSample("app", "digest_b", "middle", 200, 20),
+			makeSample("app", "digest_c", "longest", 300, 30),
+		})
+
+		require.Eventually(t, func() bool { return len(handler.Received()) == 4 }, 5*time.Second, 20*time.Millisecond)
+		entries := handler.Received()
+		require.Contains(t, entries[0].Line, `event_id="longest"`)
+		require.Contains(t, entries[1].Line, `wait_event_id="wait_longest"`)
+		require.Contains(t, entries[2].Line, `event_id="middle"`)
+		require.Contains(t, entries[3].Line, `wait_event_id="wait_middle"`)
+		for _, entry := range entries {
+			require.NotContains(t, entry.Line, `shortest`)
+		}
+	})
+
+	t.Run("zero limits leave all samples uncapped", func(t *testing.T) {
+		defer goleak.VerifyNone(t)
+
+		handler := loki.NewCollectingHandler()
+		defer handler.Stop()
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			EntryHandler: handler,
+			Logger:       util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+
+		collector.emitSamples([]*mysqlQuerySampleCandidate{
+			makeSample("app", "digest_a", "first", 100, 10),
+			makeSample("app", "digest_a", "second", 200, 20),
+			makeSample("app", "digest_a", "third", 300, 30),
+		})
+
+		require.Eventually(t, func() bool { return len(handler.Received()) == 6 }, 5*time.Second, 20*time.Millisecond)
+		entries := handler.Received()
+		require.Contains(t, entries[0].Line, `event_id="first"`)
+		require.Contains(t, entries[2].Line, `event_id="second"`)
+		require.Contains(t, entries[4].Line, `event_id="third"`)
 	})
 }
 
