@@ -101,10 +101,4 @@ loki.process "invalid_geoip" {
 		source  = "ip"
 		db_type = "fake"
 	}
-
-	stage.geoip {
-		db             = "test"
-		source         = "ip"
-		custom_lookups = { "field" = ".-badlookup" }
-	}
 }

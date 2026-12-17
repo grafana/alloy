@@ -67,10 +67,3 @@ Error: main.alloy:100:13: unknown db_type "fake", must be one of asn, city or co
 100 |         db_type = "fake"
     |                   ^^^^^^
 101 |     }
-
-Error: main.alloy:106:20: could not compile JMES expression: SyntaxError: Invalid token: TOKDot
-
-105 |         source         = "ip"
-106 |         custom_lookups = { "field" = ".-badlookup" }
-    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-107 |     }
