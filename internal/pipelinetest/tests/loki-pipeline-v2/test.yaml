@@ -26,7 +26,7 @@ config: |
   }
 
   loki.relabel "r" {
-    forward_to = [loki.secretfilter.s.receiver]
+    forward_to = [loki.enrich.en.receiver]
 
     rule {
       target_label = "env"
@@ -38,6 +38,21 @@ config: |
       regex         = "error"
       action        = "drop"
     }
+  }
+
+  loki.enrich "en" {
+    forward_to = [loki.secretfilter.s.receiver]
+
+    targets = [
+      {
+        service = "app",
+        team    = "logs",
+        cluster = "dev",
+      },
+    ]
+
+    target_to_log_match = { service = "service_name" }
+    labels_to_copy      = ["team"]
   }
 
   loki.secretfilter "s" {
@@ -94,6 +109,7 @@ assert:
           values:
             service_name: app
             env: test
+            team: logs
             level: warn
             write: no_wal
         line: 'ts=2026-10-15T12:00:01Z level=warn msg="second line"'
@@ -104,6 +120,7 @@ assert:
           values:
             service_name: app
             env: test
+            team: logs
             level: warn
             write: wal
         line: 'ts=2026-10-15T12:00:01Z level=warn msg="second line"'
@@ -114,6 +131,7 @@ assert:
           values:
             service_name: app
             env: test
+            team: logs
             level: info
             write: no_wal
         line: 'ts=2026-10-15T12:00:03Z level=info msg="api token token:***REDACTED*** failed"'
@@ -124,6 +142,7 @@ assert:
           values:
             service_name: app
             env: test
+            team: logs
             level: info
             write: wal
         line: 'ts=2026-10-15T12:00:03Z level=info msg="api token token:***REDACTED*** failed"'
