@@ -60,6 +60,7 @@ processors:
   - gomod: go.opentelemetry.io/collector/processor/memorylimiterprocessor v0.166.0
 
 receivers:
+  - gomod: github.com/grafana/alloy/components/receiver/dbo11ypostgres v0.0.0
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/awscloudwatchreceiver v0.166.0
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/awsecscontainermetricsreceiver v0.166.0
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/awss3receiver v0.166.0
@@ -116,6 +117,8 @@ replaces:
   # Local modules.
   - github.com/grafana/alloy => ../
   - github.com/grafana/alloy/syntax => ../syntax
+  - github.com/grafana/alloy/internal/lib/database_observability => ../internal/lib/database_observability
+  - github.com/grafana/alloy/components/receiver/dbo11ypostgres => ../components/receiver/dbo11ypostgres
   # <BEGIN_SHARED_REPLACE_DIRECTIVES>
   # The OTel supervisor that's embedded in Alloy imports cmd/opampsupervisor, but OCB does not list it as a component.
   # This would cause `go mod tidy` to resolve it to @latest
