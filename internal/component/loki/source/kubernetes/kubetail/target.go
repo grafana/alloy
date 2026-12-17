@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cespare/xxhash/v2"
+	"github.com/hashicorp/golang-lru"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"k8s.io/apimachinery/pkg/types"
@@ -38,6 +39,31 @@ var ClusteringLabels = []string{
 	"pod",
 	"job",
 	"namespace",
+}
+
+// Default cache size for publicLabels.
+const defaultPublicLabelsCacheSize = 10_000
+
+// publicLabelsCache is an LRU cache for the publicLabels function.
+var publicLabelsCache *lru.Cache
+var publicLabelsCacheOnce sync.Once
+
+func initPublicLabelsCache() {
+	publicLabelsCacheOnce.Do(func() {
+		cache, err := lru.New(defaultPublicLabelsCacheSize)
+		if err != nil {
+			// If cache creation fails, we just don't use a cache.
+			publicLabelsCache = nil
+			return
+		}
+		publicLabelsCache = cache
+	})
+}
+
+// publicLabelsCacheKey is the key used for caching publicLabels results.
+type publicLabelsCacheKey struct {
+	hash             uint64
+	preserveMetaLabels bool
 }
 
 // Target represents an individual container being tailed for logs.
@@ -95,6 +121,35 @@ func NewTarget(origLabels labels.Labels, lset labels.Labels, preserveMetaLabels 
 }
 
 func publicLabels(lset labels.Labels, preserveMetaLabels bool) labels.Labels {
+	initPublicLabelsCache()
+
+	// Create a cache key from the label set's fingerprint and the preserveMetaLabels flag.
+	// We use the stable hash of the label set combined with the preserveMetaLabels flag.
+	key := publicLabelsCacheKey{
+		hash:              labels.StableHash(lset),
+		preserveMetaLabels: preserveMetaLabels,
+	}
+
+	// Check the cache first.
+	if publicLabelsCache != nil {
+		if cached, ok := publicLabelsCache.Get(key); ok {
+			return cached.(labels.Labels)
+		}
+	}
+
+	// Cache miss: compute the result.
+	result := computePublicLabels(lset, preserveMetaLabels)
+
+	// Store in cache if cache is available.
+	if publicLabelsCache != nil {
+		publicLabelsCache.Add(key, result)
+	}
+
+	return result
+}
+
+// computePublicLabels performs the actual label filtering without caching.
+func computePublicLabels(lset labels.Labels, preserveMetaLabels bool) labels.Labels {
 	lb := labels.NewBuilder(lset)
 
 	lset.Range(func(l labels.Label) {
