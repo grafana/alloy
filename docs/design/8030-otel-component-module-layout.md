@@ -56,13 +56,13 @@ graph TD
     Y[components/receiver/dbo11ymysql]
   end
   subgraph m4[module]
-    L[internal/lib/dbo11y]
+    L[internal/lib/database_observability]
   end
   P --> L
   Y --> L
 ```
 
-Shared libraries stay private. Any `github.com/grafana/alloy/...` module can import `github.com/grafana/alloy/internal/lib/dbo11y`, so the receivers and Alloy's own components can use it, but nobody outside the repo can. Libraries have to sit under the repo-root `internal/`. Go only lets code under an `internal` folder's parent import it, so something like `lib/internal/x` would block both `components/...` and Alloy's own components.
+Shared libraries stay private. Any `github.com/grafana/alloy/...` module can import `github.com/grafana/alloy/internal/lib/database_observability`, so the receivers and Alloy's own components can use it, but nobody outside the repo can. Libraries have to sit under the repo-root `internal/`. Go only lets code under an `internal` folder's parent import it, so something like `lib/internal/x` would block both `components/...` and Alloy's own components.
 
 #### Pros and cons
 
@@ -82,7 +82,7 @@ Moving `extension/alloyengine` changes its import path, so OCB builds that use i
 
 1. Fix `make generate-otel-collector-distro` so it writes local replaces into `collector/go.mod` before it runs `go mod tidy`. Today the first run after adding a module fails with `unknown revision 000000000000`.
 2. Move `extension/alloyengine` to `components/extension/alloyengine`. It stays part of the root module.
-3. Move the shared db-o11y code into `internal/lib/dbo11y` and make it a module, with a test that it doesn't import the root module.
+3. Move the shared db-o11y code into `internal/lib/database_observability` and make it a module, with a test that it doesn't import the root module.
 4. Add the db-o11y receivers under `components/receiver/`. Each is wired in like `syntax`: a root `go.mod` `replace => ./<path>`, and a `builder-config.yaml` `replaces: ../<path>`.
 5. Add the release step from the versioning section, and a CI step that runs each module's tests, since the root module's `go test ./...` skips them.
 
@@ -145,7 +145,7 @@ Create the repo, its CI and release process, then move the components there.
 
 Each component module is released with tags `<path>/vX.Y.Z`. The question is which version it gets and when it's tagged.
 
-Alloy's root module and the OTel Engine reach the component modules through `replace`, so their `require` lines can keep a placeholder version and never need a bump. The one place that does need one is a component module's `require` on another module in the repo, like a receiver requiring `internal/lib/dbo11y`. Outside OCB builds ignore `replace`, so that line has to name a real tag.
+Alloy's root module and the OTel Engine reach the component modules through `replace`, so their `require` lines can keep a placeholder version and never need a bump. The one place that does need one is a component module's `require` on another module in the repo, like a receiver requiring `internal/lib/database_observability`. Outside OCB builds ignore `replace`, so that line has to name a real tag.
 
 ### Option 1: Same version as Alloy, tagged at every Alloy release
 
