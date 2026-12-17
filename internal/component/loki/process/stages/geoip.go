@@ -139,17 +139,18 @@ func (g *geoIPStage) process(ctx context.Context, entries []Entry) error {
 
 func (g *geoIPStage) processEntry(e Entry) Entry {
 	source := string(g.cfgs.Source)
-	if _, ok := e.Extracted[source]; !ok {
+	extracted, ok := e.Extracted[source]
+	if !ok {
 		if debugEnabled(g.logger) {
 			g.logger.Debug("source does not exist in the set of extracted values", "source", source)
 		}
 		return e
 	}
 
-	value, err := getString(e.Extracted[source])
+	value, err := getString(extracted)
 	if err != nil {
 		if debugEnabled(g.logger) {
-			g.logger.Debug("failed to convert source value to string", "source", source, "err", err, "type", reflect.TypeOf(e.Extracted[source]))
+			g.logger.Debug("failed to convert source value to string", "source", source, "err", err, "type", reflect.TypeOf(extracted))
 		}
 		return e
 	}
