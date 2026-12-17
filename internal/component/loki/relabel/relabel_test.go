@@ -1,6 +1,7 @@
 package relabel
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -148,6 +149,73 @@ func TestComponent(t *testing.T) {
 				require.Equal(t, tt.wantLabels, received2[0].Labels)
 			})
 		}
+	})
+}
+
+func TestComponentV2(t *testing.T) {
+	lokitest.TestV2(t, func(t *testing.T, env lokitest.Env) {
+		t.Run("stopped component returns ErrConsumerStopped", func(t *testing.T) {
+			ctrl, stop := env.Run(t, "loki.relabel", Arguments{MaxCacheSize: 10})
+			consumer := ctrl.Exports().(Exports).Receiver.(loki.Consumer)
+			stop()
+
+			batch := loki.NewBatch()
+			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "after stop"})
+
+			require.ErrorIs(t, consumer.Consume(t.Context(), batch), loki.ErrConsumerStopped)
+		})
+
+		t.Run("failed New returns a receiver that reports ErrConsumerStopped", func(t *testing.T) {
+			// Arguments passed directly skip Validate, so a zero max_cache_size
+			// makes creating the cache fail.
+			ctrl := env.RunFailing(t, "loki.relabel", Arguments{MaxCacheSize: 0})
+			consumer := ctrl.Exports().(Exports).Receiver.(loki.Consumer)
+
+			batch := loki.NewBatch()
+			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "after failed new"})
+
+			require.ErrorIs(t, consumer.Consume(t.Context(), batch), loki.ErrConsumerStopped)
+		})
+
+		t.Run("batch with all streams dropped is not forwarded", func(t *testing.T) {
+			rule := &alloy_relabel.Config{}
+			rule.SetToDefault()
+			rule.SourceLabels = []string{"foo"}
+			rule.Regex = alloy_relabel.Regexp(relabel.MustNewRegexp("bar"))
+			rule.Action = alloy_relabel.Drop
+
+			recv := env.NewReceiver(t)
+			ctrl, _ := env.Run(t, "loki.relabel", Arguments{
+				ForwardTo:      []loki.LogsReceiver{recv},
+				RelabelConfigs: []*alloy_relabel.Config{rule},
+				MaxCacheSize:   10,
+			})
+			consumer := ctrl.Exports().(Exports).Receiver.(loki.Consumer)
+
+			batch := loki.NewBatch()
+			batch.AddEntry(model.LabelSet{"foo": "bar", "app": "a"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "dropped 1"})
+			batch.AddEntry(model.LabelSet{"foo": "bar", "app": "b"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "dropped 2"})
+
+			require.NoError(t, consumer.Consume(t.Context(), batch))
+			require.Equal(t, 0, recv.ConsumeCalls())
+		})
+
+		t.Run("downstream error is returned", func(t *testing.T) {
+			recv := env.NewReceiver(t)
+			ctrl, _ := env.Run(t, "loki.relabel", Arguments{
+				ForwardTo:    []loki.LogsReceiver{recv},
+				MaxCacheSize: 10,
+			})
+			consumer := ctrl.Exports().(Exports).Receiver.(loki.Consumer)
+
+			errDownstream := errors.New("downstream error")
+			recv.FailNext(errDownstream)
+
+			batch := loki.NewBatch()
+			batch.AddEntry(model.LabelSet{"foo": "bar"}, time.Now().UnixMicro(), push.Entry{Timestamp: time.Now(), Line: "downstream fails"})
+
+			require.ErrorIs(t, consumer.Consume(t.Context(), batch), errDownstream)
+		})
 	})
 }
 
