@@ -6,6 +6,8 @@ go 1.27.5
 // It is intentionally local to this module; shared remote replaces are synced from collector/builder-config.yaml.
 replace github.com/grafana/alloy/syntax => ./syntax
 
+replace github.com/grafana/alloy/internal/lib/database_observability => ./internal/lib/database_observability
+
 require (
 	cloud.google.com/go/pubsub/v2 v2.9.0
 	connectrpc.com/connect v1.20.0
@@ -25,7 +27,7 @@ require (
 	github.com/PuerkitoBio/rehttp v1.4.0
 	github.com/alecthomas/kingpin/v2 v2.4.0
 	github.com/alecthomas/units v0.0.0-20240927000941-0f3dac36c52b
-	github.com/aws/aws-sdk-go-v2 v1.48.0
+	github.com/aws/aws-sdk-go-v2 v1.51.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.21
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.9
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.0
@@ -67,6 +69,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/mux v1.8.1
 	github.com/grafana/alloy-remote-config v0.0.12
+	github.com/grafana/alloy/internal/lib/database_observability v0.0.0-00010101000000-000000000000
 	github.com/grafana/alloy/syntax v0.1.4 // x-release-please-version
 	github.com/grafana/ckit v0.0.0-20261214110310-df7f892aff94
 	github.com/grafana/cloudflare-go v0.0.0-20230110200409-c627cf6792f2
@@ -559,7 +562,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/storagegateway v1.43.10 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.53.0 // indirect
-	github.com/aws/smithy-go v1.28.9 // indirect
+	github.com/aws/smithy-go v1.31.0 // indirect
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/bboreham/go-loser v0.0.0-20230920113527-fcc2c21820a3 // indirect
