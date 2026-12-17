@@ -274,7 +274,15 @@ When `log_explain_warnings` is `true` and the log level is `debug`, the collecto
 | `setup_consumers_check_interval` | `duration` | How frequently to check if `setup_consumers` are correctly enabled.            | `"1h"`  | no       |
 | `sample_min_duration`            | `duration` | Minimum duration for query samples to be collected. Set to "0s" to disable filtering and collect all samples regardless of their duration.| `"0s"`  | no       |
 | `wait_event_min_duration`        | `duration` | Minimum duration for a wait event to be collected. Set to "0s" to disable filtering and collect all wait events regardless of their duration.  | `"1us"` | no       |
+| `max_samples_per_query`           | `int`      | Maximum completed samples emitted per `(schema, digest)` in one collection cycle. Set to `0` for no per-query limit. | `5`  | no       |
+| `max_samples_per_collect`         | `int`      | Maximum completed samples emitted across all statements in one collection cycle. Set to `0` for no per-collection limit. | `50` | no       |
 | `enable_pre_classified_wait_events` | `boolean` | When `true`, emits telemetry data with pre-classified wait event information. | `true` | no       |
+
+The `query_samples` collector reads completed statements from Performance Schema each collect interval. The collector
+groups wait rows with their statement and completed requests are ranked by elapsed duration and then CPU time, and
+capped by `max_samples_per_query` and `max_samples_per_collect`. When a request is dropped by `sample_min_duration`,
+`max_samples_per_query`, or `max_samples_per_collect`, neither the query sample nor its wait event occurrences are
+emitted.
 
 ### `setup_actors`
 
