@@ -12,7 +12,6 @@ import (
 var blackboxExporterManifest string
 
 const (
-	blackboxExporterImage    = "prom/blackbox-exporter:v0.25.0"
 	blackboxExporterSelector = "app=blackbox-exporter"
 )
 
@@ -36,15 +35,15 @@ func (b *BlackboxExporter) Install(ctx *harness.TestContext) error {
 	if b.opts.Namespace == "" {
 		return fmt.Errorf("blackbox-exporter namespace is required")
 	}
-	if err := ensureKindImage(blackboxExporterImage); err != nil {
+	if err := ensureKindImages(blackboxExporterManifest); err != nil {
 		return err
 	}
+	b.installed = true
 	if err := util.Step("apply blackbox-exporter manifest", func() error {
 		return harness.ApplyManifest(b.opts.Namespace, blackboxExporterManifest)
 	}); err != nil {
 		return err
 	}
-	b.installed = true
 	return util.Step("wait for blackbox-exporter pod ready", func() error {
 		return harness.WaitForReady(b.opts.Namespace, blackboxExporterSelector)
 	})

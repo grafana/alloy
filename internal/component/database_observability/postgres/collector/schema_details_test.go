@@ -2055,6 +2055,45 @@ func Test_TableRegistry_SchemasForDatabase(t *testing.T) {
 	})
 }
 
+func Test_TableRegistry_HasSchema(t *testing.T) {
+	t.Run("returns true for a schema present in the database", func(t *testing.T) {
+		tr := NewTableRegistry()
+		tr.SetTablesForDatabase("mydb", []*tableInfo{
+			{database: "mydb", schema: "public", tableName: "users"},
+		})
+
+		assert.True(t, tr.HasSchema("mydb", "public"))
+	})
+
+	t.Run("returns false for a schema absent from the database", func(t *testing.T) {
+		tr := NewTableRegistry()
+		tr.SetTablesForDatabase("mydb", []*tableInfo{
+			{database: "mydb", schema: "public", tableName: "users"},
+		})
+
+		assert.False(t, tr.HasSchema("mydb", "catalog"))
+	})
+
+	t.Run("returns false for an unknown database", func(t *testing.T) {
+		tr := NewTableRegistry()
+		tr.SetTablesForDatabase("mydb", []*tableInfo{
+			{database: "mydb", schema: "public", tableName: "users"},
+		})
+
+		assert.False(t, tr.HasSchema("otherdb", "public"))
+	})
+
+	t.Run("matches schema names exactly", func(t *testing.T) {
+		tr := NewTableRegistry()
+		tr.SetTablesForDatabase("mydb", []*tableInfo{
+			{database: "mydb", schema: "CaseSensitive", tableName: "users"},
+		})
+
+		assert.True(t, tr.HasSchema("mydb", "CaseSensitive"))
+		assert.False(t, tr.HasSchema("mydb", "casesensitive"))
+	})
+}
+
 func Test_SchemaDetails_populates_TableRegistry(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
 
@@ -2318,6 +2357,38 @@ func Test_Postgres_SchemaDetails_ExcludeDatabases(t *testing.T) {
 
 	// Verify the query uses the custom exclusion clause that includes both default and user-provided exclusions
 	expectedQuery := fmt.Sprintf(selectAllDatabases, buildExcludedDatabasesClause([]string{"excluded_database"}))
+	mock.ExpectQuery(expectedQuery).
+		WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"datname"}))
+
+	_, err = collector.getAllDatabases(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSchemaDetails_IncludeDatabases(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	collector, err := NewSchemaDetails(SchemaDetailsArguments{
+		DB:               db,
+		DSN:              "postgres://user:pass@localhost:5432/testdb",
+		CollectInterval:  time.Millisecond,
+		IncludeDatabases: []string{"included_database"},
+		EntryHandler:     lokiClient,
+		Logger:           util.TestAlloyLogger(t).Slog(),
+		dbConnectionFactory: func(dsn string) (*sql.DB, error) {
+			return db, nil
+		},
+	})
+	require.NoError(t, err)
+
+	expectedQuery := fmt.Sprintf(selectAllDatabases, buildDatabaseFilterClause(nil, []string{"included_database"}, "datname"))
 	mock.ExpectQuery(expectedQuery).
 		WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"datname"}))
 

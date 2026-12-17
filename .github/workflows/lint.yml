@@ -27,7 +27,7 @@ jobs:
       run: task lint:go
 
     - name: Run Alloy Lint
-      run: task lint:alloylint 
+      run: task lint:alloylint
 
   govulncheck:
     name: Govulncheck

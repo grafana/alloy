@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alecthomas/units"
 	"github.com/grafana/dskit/backoff"
 	"github.com/prometheus/common/model"
-	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
@@ -23,6 +23,8 @@ import (
 	"github.com/grafana/alloy/internal/component/loki/source"
 	"github.com/grafana/alloy/internal/component/loki/source/internal/positions"
 	"github.com/grafana/alloy/internal/featuregate"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
+	"github.com/grafana/alloy/syntax"
 )
 
 func init() {
@@ -49,11 +51,12 @@ type Arguments struct {
 	Targets              []discovery.Target   `alloy:"targets,attr"`
 	ForwardTo            []loki.LogsReceiver  `alloy:"forward_to,attr"`
 	Encoding             string               `alloy:"encoding,attr,optional"`
-	DecompressionConfig  DecompressionConfig  `alloy:"decompression,block,optional"`
+	TailFromEnd          bool                 `alloy:"tail_from_end,attr,optional"`
+	Line                 LineConfig           `alloy:"line,block,optional"`
 	FileWatch            FileWatch            `alloy:"file_watch,block,optional"`
 	FileMatch            FileMatch            `alloy:"file_match,block,optional"`
-	TailFromEnd          bool                 `alloy:"tail_from_end,attr,optional"`
 	LegacyPositionsFile  string               `alloy:"legacy_positions_file,attr,optional"`
+	DecompressionConfig  DecompressionConfig  `alloy:"decompression,block,optional"`
 	OnPositionsFileError OnPositionsFileError `alloy:"on_positions_file_error,attr,optional"`
 }
 
@@ -81,6 +84,7 @@ func (o *OnPositionsFileError) UnmarshalText(text []byte) error {
 }
 
 func (a *Arguments) SetToDefault() {
+	a.Line.SetToDefault()
 	a.FileWatch.SetToDefault()
 	a.FileMatch.SetToDefault()
 	a.OnPositionsFileError = OnPositionsFileErrorRestartBeginning
@@ -133,6 +137,17 @@ func (d DecompressionConfig) GetFormat() string {
 		return d.Format.String()
 	}
 	return ""
+}
+
+var _ syntax.Defaulter = (*LineConfig)(nil)
+
+type LineConfig struct {
+	MaxSize units.Base2Bytes `alloy:"max_size,attr,optional"`
+}
+
+// SetToDefault implements syntax.Defaulter.
+func (l *LineConfig) SetToDefault() {
+	l.MaxSize = 1 * units.MiB
 }
 
 func supportedCompressedFormats() map[string]struct{} {
@@ -205,12 +220,18 @@ type Component struct {
 
 	fanout *loki.Fanout
 
-	stopping atomic.Bool
+	pipelineV2 bool
+	fanoutV2   *loki.FanoutV2
 }
 
 // New creates a new loki.source.file component.
 func New(o component.Options, args Arguments) (*Component, error) {
-	err := os.MkdirAll(o.DataPath, 0750)
+	svc, err := o.GetServiceData(lokipipelinev2.ServiceName)
+	if err != nil {
+		return nil, err
+	}
+
+	err = os.MkdirAll(o.DataPath, 0750)
 	if err != nil && !os.IsExist(err) {
 		return nil, err
 	}
@@ -222,23 +243,26 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		}
 	}
 	positionsFile, err := positions.New(o.Logger, positions.Config{
-		SyncPeriod:        10 * time.Second,
-		PositionsFile:     newPositionsPath,
-		IgnoreInvalidYaml: false,
-		ReadOnly:          false,
+		Path: newPositionsPath,
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	c := &Component{
-		opts:      o,
-		metrics:   newMetrics(o.Registerer),
-		handler:   loki.NewLogsReceiver(),
-		fanout:    loki.NewFanout(args.ForwardTo),
-		posFile:   positionsFile,
-		scheduler: source.NewScheduler[positions.Entry](),
-		watcher:   time.NewTicker(args.FileMatch.SyncPeriod),
+		opts:       o,
+		metrics:    newMetrics(o.Registerer),
+		pipelineV2: svc.(lokipipelinev2.Data).PipelineV2Enabled(),
+		posFile:    positionsFile,
+		scheduler:  source.NewScheduler[positions.Entry](),
+		watcher:    time.NewTicker(args.FileMatch.SyncPeriod),
+	}
+
+	if c.pipelineV2 {
+		c.fanoutV2 = loki.NewFanoutV2(args.ForwardTo)
+	} else {
+		c.fanout = loki.NewFanout(args.ForwardTo)
+		c.handler = loki.NewLogsReceiver()
 	}
 
 	// Call to Update() to start sources and set receivers once at the start.
@@ -253,8 +277,6 @@ func New(o component.Options, args Arguments) (*Component, error) {
 func (c *Component) Run(ctx context.Context) error {
 	defer func() {
 		c.opts.Logger.Info("loki.source.file component shutting down, stopping sources and positions file")
-		c.stopping.Store(true)
-
 		c.mut.Lock()
 		defer c.mut.Unlock()
 		c.watcher.Stop()
@@ -264,10 +286,16 @@ func (c *Component) Run(ctx context.Context) error {
 
 	var wg sync.WaitGroup
 
-	// Start consume and fanout loop
-	wg.Go(func() { loki.Consume(ctx, c.handler, c.fanout) })
+	if !c.pipelineV2 {
+		// Start consume and fanout loop
+		wg.Go(func() { loki.Consume(ctx, c.handler, c.fanout) })
+	}
 
 	wg.Go(func() {
+		const prunePositionsPeriod = 10 * time.Second
+		pruneTicker := time.NewTicker(prunePositionsPeriod)
+		defer pruneTicker.Stop()
+
 		for {
 			select {
 			case <-ctx.Done():
@@ -279,6 +307,10 @@ func (c *Component) Run(ctx context.Context) error {
 					continue
 				}
 				c.scheduleSources()
+				c.mut.Unlock()
+			case <-pruneTicker.C:
+				c.mut.Lock()
+				c.prunePositions()
 				c.mut.Unlock()
 			}
 		}
@@ -297,11 +329,15 @@ func (c *Component) Update(args component.Arguments) error {
 	c.mut.Lock()
 	defer c.mut.Unlock()
 
-	c.fanout.UpdateChildren(newArgs.ForwardTo)
+	if c.pipelineV2 {
+		c.fanoutV2.UpdateChildren(newArgs.ForwardTo)
+	} else {
+		c.fanout.UpdateChildren(newArgs.ForwardTo)
+	}
 
 	// Choose resolver on FileMatch.
 	if newArgs.FileMatch.Enabled {
-		c.resolver = newGlobResolver(c.opts.Logger)
+		c.resolver = newGlobResolver(c.opts.Logger, newArgs.FileMatch.IgnoreOlderThan)
 	} else {
 		c.resolver = newStaticResolver()
 	}
@@ -339,10 +375,6 @@ func (c *Component) scheduleSources() {
 				return nil, errors.New("failed to tail file, is directory")
 			}
 
-			if c.args.FileMatch.Enabled && c.args.FileMatch.IgnoreOlderThan != 0 && fi.ModTime().Before(time.Now().Add(-c.args.FileMatch.IgnoreOlderThan)) {
-				return nil, source.ErrSkip
-			}
-
 			c.metrics.totalBytes.WithLabelValues(target.Path).Set(float64(fi.Size()))
 
 			return c.newSource(sourceOptions{
@@ -352,11 +384,25 @@ func (c *Component) scheduleSources() {
 				decompressionConfig:  c.args.DecompressionConfig,
 				fileWatch:            c.args.FileWatch,
 				tailFromEnd:          c.args.TailFromEnd,
+				lineConfig:           c.args.Line,
 				onPositionsFileError: c.args.OnPositionsFileError,
 				legacyPositionUsed:   c.args.LegacyPositionsFile != "",
 			})
 		},
 	)
+}
+
+// prunePositions removes positions for files that are not tailed and no longer
+// exist. Positions are kept when existence can't be determined.
+// Caller must hold write lock on c.mut before calling this function.
+func (c *Component) prunePositions() {
+	c.posFile.RemoveIf(func(e positions.Entry) bool {
+		if c.scheduler.Contains(e) {
+			return false
+		}
+		_, err := os.Stat(e.Path)
+		return os.IsNotExist(err)
+	})
 }
 
 type debugInfo struct {
@@ -393,6 +439,7 @@ type sourceOptions struct {
 	decompressionConfig  DecompressionConfig
 	fileWatch            FileWatch
 	tailFromEnd          bool
+	lineConfig           LineConfig
 	onPositionsFileError OnPositionsFileError
 	legacyPositionUsed   bool
 }
@@ -402,9 +449,8 @@ func (c *Component) newSource(opts sourceOptions) (source.Source[positions.Entry
 	tailer := newTailer(
 		c.metrics,
 		c.opts.Logger,
-		c.handler,
+		c.newBatcher,
 		c.posFile,
-		c.IsStopping,
 		opts,
 	)
 
@@ -419,6 +465,11 @@ func (c *Component) newSource(opts sourceOptions) (source.Source[positions.Entry
 	}), nil
 }
 
-func (c *Component) IsStopping() bool {
-	return c.stopping.Load()
+func (c *Component) newBatcher(labels model.LabelSet) loki.StreamBatcher {
+	if c.pipelineV2 {
+		// FIXME(kalleep): This should be configurable https://github.com/grafana/alloy/issues/7630
+		const maxBatchSize = 100
+		return loki.NewStreamBatcherV2(c.opts.Logger, c.fanoutV2, labels, maxBatchSize)
+	}
+	return loki.NewStreamBatcherV1(c.handler, labels)
 }

@@ -257,6 +257,6 @@ The following list is specific to the convert command and not {{< param "PRODUCT
 [convert]: ../../../reference/cli/convert/
 [run]: ../../../reference/cli/run/
 [DebuggingUI]: ../../../troubleshoot/debug/
-[configuration]: ../../../get-started/configuration-syntax/
+[configuration]: ../../../get-started/syntax/
 [UI]: ../../../troubleshoot/debug/#alloy-ui
 [single-node-discovery]: ../../../reference/components/discovery/discovery.kubernetes/#limit-to-only-pods-on-the-same-node

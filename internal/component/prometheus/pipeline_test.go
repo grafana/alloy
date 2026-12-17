@@ -12,6 +12,7 @@ import (
 	promclient "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
+	"github.com/prometheus/prometheus/tsdb/tsdbutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
@@ -21,7 +22,7 @@ import (
 	"github.com/grafana/alloy/internal/component/prometheus"
 	"github.com/grafana/alloy/internal/component/prometheus/appenders"
 	"github.com/grafana/alloy/internal/component/prometheus/relabel"
-	"github.com/grafana/alloy/internal/component/prometheus/remotewrite"
+	"github.com/grafana/alloy/internal/component/prometheus/remote_write"
 	"github.com/grafana/alloy/internal/component/prometheus/scrape"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/internal/service/labelstore"
@@ -132,6 +133,21 @@ func TestRelabelPipeline(t *testing.T) {
 				require.Len(t, destination.CollectedSamples(), 2)
 				require.ElementsMatch(t, expect, maps.Values(destination.CollectedSamples()))
 			}, 5*time.Second, 100*time.Millisecond, "timed out waiting for metrics to be written to destination")
+
+			// ST zero samples go to the relabeled series too. Sent before the
+			// local ref checks below so those also cover the ST hooks.
+			hist := labels.FromStrings("hist", "x")
+			app := pipeline.AppenderV2(t.Context())
+			_, err := app.Append(0, lset1, sampleTimestamp+500, sampleTimestamp+1000, 56, nil, nil, storage.AppendV2Options{})
+			require.NoError(t, err)
+			_, err = app.Append(0, hist, sampleTimestamp+500, sampleTimestamp+1000, 0, tsdbutil.GenerateTestHistogram(1), nil, storage.AppendV2Options{})
+			require.NoError(t, err)
+			require.NoError(t, app.Commit())
+
+			require.Contains(t, destination.CollectedSTZeroSamples(), labels.NewBuilder(lset1).Set("lbl", "foo").Labels().String())
+			require.NotContains(t, destination.CollectedSTZeroSamples(), lset1.String())
+			require.Contains(t, destination.CollectedSTZeroHistograms(), labels.NewBuilder(hist).Set("lbl", "foo").Labels().String())
+			require.NotContains(t, destination.CollectedSTZeroHistograms(), hist.String())
 
 			if tt.useLabelStore {
 				ref := ls.GetOrAddGlobalRefID(lset1)
@@ -375,7 +391,7 @@ func newRemoteWritePipeline(t testing.TB, logger *slog.Logger, numberOfRemoteWri
 		rwAppendables = append(rwAppendables, rwAppendable)
 	}
 	pipelineAppendable := prometheus.NewFanout(rwAppendables, "", promclient.DefaultRegisterer, ls)
-	scrapeInterceptor := scrape.NewInterceptor("prometheus.scrape.test", noopDebugDataPublisher{}, pipelineAppendable)
+	scrapeInterceptor := scrape.NewInterceptor("prometheus.scrape.test", noopDebugDataPublisher{}, true, pipelineAppendable)
 
 	return scrapeInterceptor, ls, func() {
 		pipelineAppendable.Clear()
@@ -390,7 +406,7 @@ func newRelabelPipeline(t testing.TB, logger *slog.Logger, destination storage.A
 	rwAppendable := newRemoteWriteComponent(t, logger, ls, destAppendable)
 	relabelAppendable := newRelabelComponent(t, logger, []storage.AppendableV2{rwAppendable}, ls)
 	pipelineAppendable := prometheus.NewFanout([]storage.AppendableV2{relabelAppendable}, "", promclient.DefaultRegisterer, ls)
-	scrapeInterceptor := scrape.NewInterceptor("prometheus.scrape.test", noopDebugDataPublisher{}, pipelineAppendable)
+	scrapeInterceptor := scrape.NewInterceptor("prometheus.scrape.test", noopDebugDataPublisher{}, true, pipelineAppendable)
 
 	return scrapeInterceptor, ls, func() {
 		pipelineAppendable.Clear()
@@ -411,7 +427,7 @@ func newRemoteWriteComponent(t testing.TB, logger *slog.Logger, ls labelstore.La
 		walStorage.Close()
 	})
 
-	return remotewrite.NewInterceptor("prometheus.remote_write.test", &atomic.Bool{}, noopDebugDataPublisher{}, ls, store)
+	return remote_write.NewInterceptor("prometheus.remote_write.test", &atomic.Bool{}, noopDebugDataPublisher{}, ls, store)
 }
 
 type testStorage struct {
@@ -434,8 +450,8 @@ func (t testStorage) Close() error {
 	return nil
 }
 
-func (t testStorage) AppenderV2(_ context.Context) storage.AppenderV2 {
-	panic("AppenderV2 not implemented")
+func (t testStorage) AppenderV2(ctx context.Context) storage.AppenderV2 {
+	return t.destination.AppenderV2(ctx)
 }
 
 func newRelabelComponent(t testing.TB, logger *slog.Logger, forwardTo []storage.AppendableV2, ls labelstore.LabelStore) storage.AppendableV2 {

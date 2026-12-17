@@ -1,5 +1,182 @@
 # Changelog
 
+## [1.23.0](https://github.com/grafana/alloy/compare/v1.22.0...v1.23.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **otelcol:** This update has the following breaking changes:
+    - HTTP server components (`otelcol.receiver.otlp`, `otelcol.receiver.zipkin`, `otelcol.receiver.jaeger`, `otelcol.receiver.splunkhec`, `otelcol.receiver.faro`, `otelcol.receiver.influxdb`, `otelcol.receiver.datadog`, and `otelcol.extension.jaeger_remote_sampling`): `keep_alives_enabled = false` is now a configuration error. The OpenTelemetry Collector no longer supports disabling HTTP server keep-alives. Remove the argument.
+    - `otelcol.receiver.fluentforward`: the new `max_connections` argument defaults to `100`. Earlier versions had no connection limit. Set `max_connections = 0` for no limit.
+    - Collector configuration conversion (`alloy convert`): the flat HTTP client keep-alive keys, such as `max_idle_conns` at the top level of an `otlphttp` exporter, are rejected. Upstream moved them into the `keepalive` section. Update the source configuration before you convert it.
+    - `prometheus.remote_write`: the `prometheus_remote_storage_metadata_bytes_total`, `prometheus_remote_storage_metadata_total`, `prometheus_remote_storage_metadata_failed_total`, and `prometheus_remote_storage_metadata_retried_total` metrics are only reported for Remote Write 1.0 queues. Remote Write 2.0 queues no longer report them. Update alerts and dashboards that use these metrics for Remote Write 2.0.
+    - Upstream default changes that Alloy inherits: the `otelcol.exporter.kafka` `max_inflight_requests_per_broker` default is `1`, and `otelcol.processor.memory_limiter` has a new `garbage_collector` section that is enabled by default.
+* **pyroscope.enrich:** Use shared matcher and target_to_profile_match argument ([#7884](https://github.com/grafana/alloy/issues/7884))
+* **clustering:** `--cluster.wait-for-size` now only applies at startup. After an instance sees the cluster reach the minimum size, it continues to process traffic in cluster-enabled components, even if the cluster shrinks below the minimum size later. Before, the instance stopped processing traffic until the cluster grew back to the minimum size or `--cluster.wait-timeout` passed. You don't need to change your configuration. ([#7690](https://github.com/grafana/alloy/issues/7690))
+
+### Features 🌟
+
+* Add Azure Blob exporter ([#4447](https://github.com/grafana/alloy/issues/4447)) ([f5a2956](https://github.com/grafana/alloy/commit/f5a29561d0bc81b75bf7e490306d6e46ee22344d))
+* Add goroutine stack traces to support bundles ([#7629](https://github.com/grafana/alloy/issues/7629)) ([ba34f77](https://github.com/grafana/alloy/commit/ba34f77a38acf34dbc449ba7abe8feecf29e5568))
+* Attach Socket SBOM to GitHub releases ([#7743](https://github.com/grafana/alloy/issues/7743)) ([18f98f3](https://github.com/grafana/alloy/commit/18f98f3d5f4a5e2a14dc59b5568ed0e2d30cdfd5))
+* **beyla.ebpf:** Bump Beyla to v3.43.0 ([#7738](https://github.com/grafana/alloy/issues/7738)) ([89e4b66](https://github.com/grafana/alloy/commit/89e4b66b8acbbe2ee7e5ce60508394152394aabc))
+* **beyla.ebpf:** Bump Beyla to v3.44.0 ([#7819](https://github.com/grafana/alloy/issues/7819)) ([2564e4b](https://github.com/grafana/alloy/commit/2564e4bedbb945f4c5df32a5d9a3c196c0bb738e))
+* **beyla.ebpf:** Compress the Beyla executable ([#7802](https://github.com/grafana/alloy/issues/7802)) ([14af3c5](https://github.com/grafana/alloy/commit/14af3c55fe0a2a8f1978c8711b8f4d21fa6fbaf6))
+* **beyla:** Update beyla to 3.46.0 ([#7867](https://github.com/grafana/alloy/issues/7867)) ([360b3c2](https://github.com/grafana/alloy/commit/360b3c2f4062069481b6c6ed6e758f932713e538))
+* **ci:** Use Zig instead of Viceroy in Alloy build image ([#7900](https://github.com/grafana/alloy/issues/7900)) ([cad6d72](https://github.com/grafana/alloy/commit/cad6d7239e61eb5efb2318ef10edbe1f2b0b9e59))
+* **cli:** Add --config.base64.from-env flag to run command ([#7789](https://github.com/grafana/alloy/issues/7789)) ([2104bf2](https://github.com/grafana/alloy/commit/2104bf20def0979d66c0fbc82e0245fb60ccc2c0))
+* **database_observability.mysql:** Log the warnings of the explain plan at debug level ([#7753](https://github.com/grafana/alloy/issues/7753)) ([094faa0](https://github.com/grafana/alloy/commit/094faa09c0514d103815576feaa44889b8125c46))
+* **database_observability.postgres:** Apply top-level filters to embedded exporter collectors ([#7865](https://github.com/grafana/alloy/issues/7865)) ([cc9493f](https://github.com/grafana/alloy/commit/cc9493fa9c1a477b99051a908d30caa787c2ca06))
+* **database_observability.postgres:** Enable default instance and database metrics collectors ([#7682](https://github.com/grafana/alloy/issues/7682)) ([d61cd8c](https://github.com/grafana/alloy/commit/d61cd8ccce07d1528dd5525d33dea72820bffcf2))
+* **database_observability.postgres:** Log a verbose, unpruned plan at debug level ([#7752](https://github.com/grafana/alloy/issues/7752)) ([450872d](https://github.com/grafana/alloy/commit/450872de8c7193e8b3f39bcc01d5dc04506223b9))
+* **database_observability.sql_server:** Collect query metrics from the plan cache on read-only replicas ([#7843](https://github.com/grafana/alloy/issues/7843)) ([1f98754](https://github.com/grafana/alloy/commit/1f987546410ad6135d2b8c847420ec8a4070235b))
+* **database_observability.sql_server:** Collect query metrics on Query Store-enabled secondary replicas ([#7806](https://github.com/grafana/alloy/issues/7806)) ([34196c1](https://github.com/grafana/alloy/commit/34196c190ff4dfeaa47ffd6e205a6d292fcdd7c2))
+* **database_observability:** Add query_details collector throttling to Postgres ([#7799](https://github.com/grafana/alloy/issues/7799)) ([7cee771](https://github.com/grafana/alloy/commit/7cee771cc6fac22651e20d1936711f661481b22c))
+* **database_observability:** Throttle MySQL query_details collector ([#7773](https://github.com/grafana/alloy/issues/7773)) ([3095f56](https://github.com/grafana/alloy/commit/3095f56706d492400ea53593cbd9e6081958e987))
+* **faro.receiver:** Allow extra CORS request headers ([#7618](https://github.com/grafana/alloy/issues/7618)) ([9311646](https://github.com/grafana/alloy/commit/9311646cbc9aa417424a28894100bee37894021f))
+* **http:** Support X25519MLKEM768 in TLS curve_preferences ([#7866](https://github.com/grafana/alloy/issues/7866)) ([687aa13](https://github.com/grafana/alloy/commit/687aa13d3c15d1ae07b8e7e40384dd1ad972f72a))
+* Implement Beyla config refresh without reload ([#7660](https://github.com/grafana/alloy/issues/7660)) ([eea86d4](https://github.com/grafana/alloy/commit/eea86d4ae695a342de33d5915ea846a1266c4c7d))
+* **loki.source.kafka:** Add rack_id to fetch from the closest replica ([#7072](https://github.com/grafana/alloy/issues/7072)) ([dbea090](https://github.com/grafana/alloy/commit/dbea090ebc37e127d63e896aee3628c022086a71))
+* **loki.write:** Add self-monitoring for log entries dropped without a counter ([#7235](https://github.com/grafana/alloy/issues/7235)) ([5415815](https://github.com/grafana/alloy/commit/54158153113c54dfd3bfda21802c00ee9404bfd8))
+* **otelcol.receiver.awsecscontainermetrics:** Promote to public preview ([#7766](https://github.com/grafana/alloy/issues/7766)) ([3d10771](https://github.com/grafana/alloy/commit/3d10771df7aedcf1bcb6133caa26b7235e87e3b4))
+* **otelcol.receiver.loki:** Add labels_as_resource_attributes argument ([#7685](https://github.com/grafana/alloy/issues/7685)) ([ebbd0e3](https://github.com/grafana/alloy/commit/ebbd0e3ae55764e6a2fb11ee66074690c7410bb6))
+* **otelcol:** Update OTel Collector to v0.166.0 ([#7791](https://github.com/grafana/alloy/issues/7791)) ([332325e](https://github.com/grafana/alloy/commit/332325e0363b808ce09337bf3f63f53ab6374eba))
+* **prometheus.operator.probes:** Support Probe query parameters ([#7651](https://github.com/grafana/alloy/issues/7651)) ([3a253b5](https://github.com/grafana/alloy/commit/3a253b50fbbe7bd17eba1a444a499159636e3fb7))
+* **pyroscope.enrich:** Use shared matcher and target_to_profile_match argument ([#7884](https://github.com/grafana/alloy/issues/7884)) ([ab04796](https://github.com/grafana/alloy/commit/ab04796b172820526916b0acd72e9eccd5c6afd3))
+
+
+### Bug Fixes 🐛
+
+* Bump go version to v1.27.5 ([#7929](https://github.com/grafana/alloy/issues/7929)) ([6f4efb5](https://github.com/grafana/alloy/commit/6f4efb5032f33bd70a25f83d713fecf02a6dd627))
+* **ci:** Use the Docker daemon's API version in the Linux packages test ([#7937](https://github.com/grafana/alloy/issues/7937)) ([a4e4767](https://github.com/grafana/alloy/commit/a4e4767ae1c29a7efc9a98a06600b3f7053fd8a3))
+* **clustering:** Keep admitting traffic when the cluster shrinks below the minimum size ([#7690](https://github.com/grafana/alloy/issues/7690)) ([1cf3b1f](https://github.com/grafana/alloy/commit/1cf3b1f78afe1770b81c90294689c0426073707a))
+* **clustering:** Update ckit to add cluster_name to cluster_node_info ([#7786](https://github.com/grafana/alloy/issues/7786)) ([c275c5d](https://github.com/grafana/alloy/commit/c275c5dfc8fad38f7d12ce630cb82aeba1136548))
+* **converter:** Emit static integrations in a stable order ([#7872](https://github.com/grafana/alloy/issues/7872)) ([82eca31](https://github.com/grafana/alloy/commit/82eca315d3dc28d14759e5d6a4cb06a58f5b95ca))
+* **converter:** Use Promtail defaults for unset multiline, metrics and pack stage fields ([#7649](https://github.com/grafana/alloy/issues/7649)) ([ead11a5](https://github.com/grafana/alloy/commit/ead11a58526daefe89f4f6408c68561c2bcf0ccd))
+* **database_observability.mysql:** Always emit `query_association` regardless of table extraction ([#7763](https://github.com/grafana/alloy/issues/7763)) ([8f4b222](https://github.com/grafana/alloy/commit/8f4b222679f445ce0810e99ba6e8f19f174d1765))
+* **database_observability.mysql:** Parse MySQL INSERT row alias upserts with updated TiDB parser ([#7829](https://github.com/grafana/alloy/issues/7829)) ([c6141ea](https://github.com/grafana/alloy/commit/c6141ea729fd661dd4153d894e10ea396eadf042))
+* **database_observability.mysql:** Stop query_samples from missing statements around each poll ([#7751](https://github.com/grafana/alloy/issues/7751)) ([64f2c2e](https://github.com/grafana/alloy/commit/64f2c2e324cc86b485f40136cac41d4670f55c46))
+* **database_observability.postgres:** Do not include the DSN in Postgres DSN parse errors ([#7875](https://github.com/grafana/alloy/issues/7875)) ([92bd4fb](https://github.com/grafana/alloy/commit/92bd4fbff2145035b9c7fcbf0c38e56d304b3450))
+* **database_observability.postgres:** Redact only SQL expressions in debug plans ([#7742](https://github.com/grafana/alloy/issues/7742)) ([038d56c](https://github.com/grafana/alloy/commit/038d56c449a6ad6f06267c9e94ac5ae267cf605a))
+* **database_observability.postgres:** Update postgres_exporter fork ([#7774](https://github.com/grafana/alloy/issues/7774)) ([1f2a41f](https://github.com/grafana/alloy/commit/1f2a41fc56429a9e65a5b051e52e0922e7520a53))
+* **database_observability.sql_server:** Connect cursor populate and fetch explain plans ([#7925](https://github.com/grafana/alloy/issues/7925)) ([25e0baf](https://github.com/grafana/alloy/commit/25e0baf973323ff177f6cc945904cac125e4536b))
+* **database_observability.sql_server:** Exclude Azure SQL internal queries from query metrics ([#7823](https://github.com/grafana/alloy/issues/7823)) ([22e509d](https://github.com/grafana/alloy/commit/22e509d3b607c094c5b812a16f5e78aff1e65e14))
+* **database_observability.sql_server:** Exclude secondary replica executions from primary query metrics ([#7797](https://github.com/grafana/alloy/issues/7797)) ([0e92359](https://github.com/grafana/alloy/commit/0e923591ee0e31e93262aa5dd6176a567c4aadcd))
+* **database_observability.sql_server:** Identify Azure SQL Database replica roles by service tier ([#7841](https://github.com/grafana/alloy/issues/7841)) ([44edc1c](https://github.com/grafana/alloy/commit/44edc1c51718cfc44adf54b60d7655b003df5123))
+* **database_observability.sql_server:** Increase default `query_timeout` to 30s ([#7895](https://github.com/grafana/alloy/issues/7895)) ([9c91fac](https://github.com/grafana/alloy/commit/9c91facf0123b1bf5d2fd658196dc36aedfb8707))
+* **database_observability.sql_server:** Keep collecting schema details after a connection loss ([#7897](https://github.com/grafana/alloy/issues/7897)) ([7aa92a0](https://github.com/grafana/alloy/commit/7aa92a06a13ae63d8f54a98da301c7618902c031))
+* **database_observability.sql_server:** Parse cursor explain plans ([#7889](https://github.com/grafana/alloy/issues/7889)) ([a037b02](https://github.com/grafana/alloy/commit/a037b02bd9f210809f089df619ebcf8f073fb8b5))
+* **database_observability.sql_server:** Stop schema collection after connection loss ([#7877](https://github.com/grafana/alloy/issues/7877)) ([33a34ff](https://github.com/grafana/alloy/commit/33a34ffba142e91c55fe24f19011e767b194a2b6))
+* **database_observability.sql_server:** Track queries that run only on a secondary replica ([#7817](https://github.com/grafana/alloy/issues/7817)) ([353289c](https://github.com/grafana/alloy/commit/353289c7e1d4b44b09a9c87887714051f8a76975))
+* **database_observability.sql_server:** Use exact `INFORMATION_SCHEMA` casing in `schema_details` ([#7919](https://github.com/grafana/alloy/issues/7919)) ([e91809f](https://github.com/grafana/alloy/commit/e91809f9ee47f70b69e9354cdbd2074a1c060eab))
+* **database_observability:** Avoid duplicate collection while a new cluster is forming ([#7722](https://github.com/grafana/alloy/issues/7722)) ([2ef3de2](https://github.com/grafana/alloy/commit/2ef3de2c40545763e7006d905a3b2c887b77d9e2))
+* **loki.process:** Move drop to syntax.Validator ([#7671](https://github.com/grafana/alloy/issues/7671)) ([b25ac96](https://github.com/grafana/alloy/commit/b25ac9688b7c3e78e0d13f6279d89f43208912ae))
+* **loki.process:** Move structured_metadata to syntax.Validator ([#7517](https://github.com/grafana/alloy/issues/7517)) ([28530d4](https://github.com/grafana/alloy/commit/28530d4056295531fd8c3b4b98ef0a6cbd1fee38))
+* **loki.process:** Mv stage.pattern to Valdiator ([#7692](https://github.com/grafana/alloy/issues/7692)) ([23f83f9](https://github.com/grafana/alloy/commit/23f83f93c0aad1cc03dfdaec02794f48c3a8a480))
+* **loki.process:** Stage.timestamp mv to validator ([#7691](https://github.com/grafana/alloy/issues/7691)) ([67726f2](https://github.com/grafana/alloy/commit/67726f2d90b1e41e803811690a77309bf955d735))
+* **loki.process:** Use upstream logql package for selector ([#7676](https://github.com/grafana/alloy/issues/7676)) ([dd17a5e](https://github.com/grafana/alloy/commit/dd17a5e811a6385711db9580501eacc707033adc))
+* **loki.source.docker:** Keep positions on config reload and don't block reload or shutdown ([#7796](https://github.com/grafana/alloy/issues/7796)) ([35ee3a4](https://github.com/grafana/alloy/commit/35ee3a4d6993b600b9bda844fea8fb450a423b4b))
+* **loki.source.file:** Do not lose lines when a file is temporarily unreadable during rotation ([#7902](https://github.com/grafana/alloy/issues/7902)) ([b74bab3](https://github.com/grafana/alloy/commit/b74bab3206630d90bd8f5c658764cd764b433602))
+* **loki.source.file:** Drain deleted file on removal ([#7661](https://github.com/grafana/alloy/issues/7661)) ([9595eec](https://github.com/grafana/alloy/commit/9595eec39eda9b6e0aea899a9f35dc2429f14003))
+* **loki.source.file:** Release pending buffer after long lines ([#7693](https://github.com/grafana/alloy/issues/7693)) ([c3e1ae8](https://github.com/grafana/alloy/commit/c3e1ae85298ba073c112115a692f8f458a5bcb56))
+* **loki.source.file:** Stop tailing files that exceed ignore_older_than ([#7721](https://github.com/grafana/alloy/issues/7721)) ([12f899e](https://github.com/grafana/alloy/commit/12f899ee4ba2075e8e5ca623611e9ab6d2bf1bc3))
+* **otelcol:** Prevent config reloads from hanging when they add a component downstream of an updated component ([#7787](https://github.com/grafana/alloy/issues/7787)) ([2438294](https://github.com/grafana/alloy/commit/2438294098a4d2580f9c929397b0bfa581db03a2))
+* **prometheus.exporter.windows:** Apply the update block settings ([#7750](https://github.com/grafana/alloy/issues/7750)) ([b1c0264](https://github.com/grafana/alloy/commit/b1c0264ac16915013aa6b0f031e503d2a3333817))
+* **prometheus.operator:** Handle tombstones in CRD delete handlers ([#7714](https://github.com/grafana/alloy/issues/7714)) ([c68ceab](https://github.com/grafana/alloy/commit/c68ceab34638e8d435475c7cee3ffc0a73b2d299))
+* **pyroscope.ebpf:** Keep probes referenced while Run executes ([#7688](https://github.com/grafana/alloy/issues/7688)) ([6d7f1c5](https://github.com/grafana/alloy/commit/6d7f1c536e4abddfd9be88d202c332685bc2b2f3))
+* **remote.vault:** Keep retrying when a token or secret can't be retrieved after its lease ends ([#7835](https://github.com/grafana/alloy/issues/7835)) ([54060a8](https://github.com/grafana/alloy/commit/54060a861cbc0169931dfcbc3dc43663fbe9efc5))
+* **remotecfg:** Start from the cached configuration when the server is unreachable ([#7808](https://github.com/grafana/alloy/issues/7808)) ([4db68cc](https://github.com/grafana/alloy/commit/4db68cc4c81f4f711f00de3e8f93723494de3f0d))
+* **runtime:** Allow empty declare body ([#7830](https://github.com/grafana/alloy/issues/7830)) ([cb11476](https://github.com/grafana/alloy/commit/cb11476231be11dadb2dffe1daa12c69b3f5cc2b))
+* **security:** Update x/crypto to v0.59.0 and otel/sdk/log to v1.47.0 ([#7776](https://github.com/grafana/alloy/issues/7776)) ([94b0cb8](https://github.com/grafana/alloy/commit/94b0cb8bcc54227e7e3b66e9b73e3c70b7e5ee2f))
+* **support bundle:** Return error on non-2xx responses when collecting endpoints ([#7758](https://github.com/grafana/alloy/issues/7758)) ([7ef2ccf](https://github.com/grafana/alloy/commit/7ef2ccf2adbf6b7f383d8c660ed313091f8b1f44))
+
+## [1.22.0](https://github.com/grafana/alloy/compare/v1.21.0...v1.22.0) (2026-11-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **loki.enrich:** Removes `target_match_label`, `logs_match_label` and `metrics_match_label` from `loki.enrich` and `prometheus.enrich`. The `target_to_log_match` and `target_to_metric_match` arguments are now required.
+* **otelcol.connector:** This may render certain configurations invalid. These bad configurations were silently accepted before, but in practice they never caused problems because all connectors currently defined only output one signal type. This issue was surfaced while implementing #7385, which supports more than one output signal.
+
+### Features 🌟
+
+* Add k8seventreceiver to the OTel Engine ([#7425](https://github.com/grafana/alloy/issues/7425)) ([48317f3](https://github.com/grafana/alloy/commit/48317f3e11a6d05f5016fa8311888dd0c521def5))
+* **component.http.oauth2:** Add jwt private key client authentication ([#7130](https://github.com/grafana/alloy/issues/7130)) ([6fbbee3](https://github.com/grafana/alloy/commit/6fbbee3a517d60e8928e5d1550ac06e140c7951a))
+* **database_observability.sql_server:** Add `server_configuration` collector ([#7525](https://github.com/grafana/alloy/issues/7525)) ([9d18f83](https://github.com/grafana/alloy/commit/9d18f83875243175f58e976bb11ba9e5d4ebbaf5))
+* **database_observability.sql_server:** Add `server_metrics` collector ([#7545](https://github.com/grafana/alloy/issues/7545)) ([f763183](https://github.com/grafana/alloy/commit/f763183c59485a23b833ef5f30f556a22d6fe6d6))
+* **database_observability.sql_server:** Add additional performance counter metrics to server_metrics ([#7596](https://github.com/grafana/alloy/issues/7596)) ([a97d6a4](https://github.com/grafana/alloy/commit/a97d6a48bc3261108d2bfd65eb4bca68252bd590))
+* **database_observability.sql_server:** Add throttling options to query_samples collector ([#7567](https://github.com/grafana/alloy/issues/7567)) ([8cfd0bd](https://github.com/grafana/alloy/commit/8cfd0bd5dd121fb562c8fa9e3317711bb6a61164))
+* **database_observability:** Add include settings for databases, schemas, and users ([#7642](https://github.com/grafana/alloy/issues/7642)) ([40be7ff](https://github.com/grafana/alloy/commit/40be7fff3d48549db114d3a496a7af62356a1d8d))
+* **database_observability:** Default `enable_pre_classified_wait_events` to true ([#7579](https://github.com/grafana/alloy/issues/7579)) ([21ac5ef](https://github.com/grafana/alloy/commit/21ac5efc13430fc4b0676533c785bce107145e42))
+* **database_observability:** Emit parsed table names as a list with op=query_parsed_table_names_v2 ([#7520](https://github.com/grafana/alloy/issues/7520)) ([67aaa9d](https://github.com/grafana/alloy/commit/67aaa9d5ebe5f21104ea09b2d6afa8617917c72f))
+* **database_observability:** Only enable MySQL perf_schema.eventsstatements collector by default in embedded prometheus exporter ([#7514](https://github.com/grafana/alloy/issues/7514)) ([d9e795f](https://github.com/grafana/alloy/commit/d9e795fd3cf693d3d5562cbe323e5acebbb4f5e3))
+* **database_observability:** Preserve default exclusions and warn on settings mismatch ([#7626](https://github.com/grafana/alloy/issues/7626)) ([84a0021](https://github.com/grafana/alloy/commit/84a00215c1dc63bdde95da9059a07c1ba3afd8bd))
+* **helm:** Add distroless option ([#7516](https://github.com/grafana/alloy/issues/7516)) ([962af92](https://github.com/grafana/alloy/commit/962af921626bfcc5f069a8e6042602aff5e81f41))
+* **loki.enrich:** Add multi-label matching ([#7053](https://github.com/grafana/alloy/issues/7053)) ([f168087](https://github.com/grafana/alloy/commit/f16808757c40804c3af729998e69f94b382e0d71))
+* **loki.enrich:** Remove deprecated match arguments ([#7587](https://github.com/grafana/alloy/issues/7587)) ([fbd2a29](https://github.com/grafana/alloy/commit/fbd2a29c5c955172fdac192d004d4777e795a8dc))
+* **otelcol.connector.exceptions:** Add exceptions connector component from otel collector contrib ([#7385](https://github.com/grafana/alloy/issues/7385)) ([782d4e3](https://github.com/grafana/alloy/commit/782d4e3534954a414e54db31c0b89c8c1d4a84a2))
+* **otelcol.receiver.kafka:** Add the `dial_timeout` argument (default `10s`). Upstream now requires it. This also applies to `otelcol.exporter.kafka` ([#7586](https://github.com/grafana/alloy/issues/7586)) ([14ffd21](https://github.com/grafana/alloy/commit/14ffd218e4c4101dcc8c4062a3f26d06ae4fdf91))
+* **otelcol.receiver.kafka:** Add the `max_decompress_batch_bytes` argument (default `1073741824`) ([#7586](https://github.com/grafana/alloy/issues/7586)) ([14ffd21](https://github.com/grafana/alloy/commit/14ffd218e4c4101dcc8c4062a3f26d06ae4fdf91))
+* **otelcol.receiver.kafka:** Add the `max_prefetch` and `max_in_flight` blocks to `partition_processing` ([#7586](https://github.com/grafana/alloy/issues/7586)) ([14ffd21](https://github.com/grafana/alloy/commit/14ffd218e4c4101dcc8c4062a3f26d06ae4fdf91))
+* **otelcol.receiver.kafka:** Deprecate `partition_processing > max_buffered_batches` in favor of `partition_processing > max_prefetch > batches`. Upstream removes it in v0.166.0 ([#7586](https://github.com/grafana/alloy/issues/7586)) ([14ffd21](https://github.com/grafana/alloy/commit/14ffd218e4c4101dcc8c4062a3f26d06ae4fdf91))
+* **otelcol.receiver.kafka:** Support encoding extensions ([#7430](https://github.com/grafana/alloy/issues/7430)) ([ede6371](https://github.com/grafana/alloy/commit/ede6371bce76a04ac5be14f0208c0b89838a753e))
+* **otelcol:** Add Azure encoding extension ([#7400](https://github.com/grafana/alloy/issues/7400)) ([146ed71](https://github.com/grafana/alloy/commit/146ed715b45b99aa274304fe3fc9669332b79807))
+* **otelcol:** Upgrade to OTel Collector v0.164.1 ([#7586](https://github.com/grafana/alloy/issues/7586)) ([14ffd21](https://github.com/grafana/alloy/commit/14ffd218e4c4101dcc8c4062a3f26d06ae4fdf91))
+* **prometheus.exporter.cadvisor:** Add housekeeping_interval arguments ([#7478](https://github.com/grafana/alloy/issues/7478)) ([163eeef](https://github.com/grafana/alloy/commit/163eeefd854325770164b0360fcf73efb799cdcb))
+* **prometheus.operator:** Support Prometheus operator scrape classes ([#6466](https://github.com/grafana/alloy/issues/6466)) ([a941fb5](https://github.com/grafana/alloy/commit/a941fb54b92818df7f5bb58c6861b5a5f5523fe2))
+* **prometheus.snmp_exporter:** Support multiple config files ([#6892](https://github.com/grafana/alloy/issues/6892)) ([51f6ffb](https://github.com/grafana/alloy/commit/51f6ffbdcd2b3d51beb23881194eb74f5b93e5cd))
+* Promote loki.enrich and prometheus.enrich to public preview ([#7597](https://github.com/grafana/alloy/issues/7597)) ([87cca81](https://github.com/grafana/alloy/commit/87cca81d06c1e29578165c0ff9ae5e2ae138fc88))
+* **pyroscope.ebpf:** Update ebpf-profiler fork to upstream v0.0.202640 ([#7408](https://github.com/grafana/alloy/issues/7408)) ([7b0591a](https://github.com/grafana/alloy/commit/7b0591a2b27c204c4fb68c53b69d864ccdb94132))
+* **pyroscope.java:** Update async-profiler to v4.6 ([#7447](https://github.com/grafana/alloy/issues/7447)) ([33bd346](https://github.com/grafana/alloy/commit/33bd3460047e18e72690288934b483bfe115dd5e))
+
+
+### Bug Fixes 🐛
+
+* **collector:** Update root x/net dependency to v0.62.0 ([#7599](https://github.com/grafana/alloy/issues/7599)) ([5c7b2a1](https://github.com/grafana/alloy/commit/5c7b2a1d19027de3b9f21517cf09add8416d8d4b))
+* **database_observability.mysql:** Enable additional collectors on embedded exporter ([#7608](https://github.com/grafana/alloy/issues/7608)) ([8caea29](https://github.com/grafana/alloy/commit/8caea29199c9ccfa52a8cb012f0f928ad31da12d))
+* **database_observability.mysql:** Omit digest_text label ([#7607](https://github.com/grafana/alloy/issues/7607)) ([4ceaddf](https://github.com/grafana/alloy/commit/4ceaddfd2109bc8b02c1147e0fded8252c14e866))
+* **database_observability.postgres:** Improve table registry lifecycle and unqualified lookup ([#7470](https://github.com/grafana/alloy/issues/7470)) ([587dab2](https://github.com/grafana/alloy/commit/587dab2cc30462953eaaa8a1aac905c573a4bbe1))
+* **database_observability.postgres:** Include instance label in ID generation ([#7301](https://github.com/grafana/alloy/issues/7301)) ([295b6ce](https://github.com/grafana/alloy/commit/295b6ce9b3d55943da82a3026417e2bca9ce2d88))
+* **database_observability.sql_server:** Check server-level permissions and avoid false positives in health check ([#7656](https://github.com/grafana/alloy/issues/7656)) ([ae815a7](https://github.com/grafana/alloy/commit/ae815a789e023898152544cc0d443997b569709c))
+* **database_observability.sql_server:** Include instance name in generated `server_id` ([#7521](https://github.com/grafana/alloy/issues/7521)) ([5e9571c](https://github.com/grafana/alloy/commit/5e9571c84c7468a180215336c295b0b722df8552))
+* **database_observability.sql_server:** Parse TopSort and Spool wrappers and keep subtrees of unmodeled operators ([#7406](https://github.com/grafana/alloy/issues/7406)) ([2e887f6](https://github.com/grafana/alloy/commit/2e887f63d2e25dd8636c94adae8932401029813f))
+* **database_observability.sql_server:** Preserve query shape avoiding normalization ([#7395](https://github.com/grafana/alloy/issues/7395)) ([72bd5fc](https://github.com/grafana/alloy/commit/72bd5fc74fed69f1f82068c724d738c689b903ee))
+* **database_observability.sql_server:** Report Azure SQL engine by name in engine_version ([#7502](https://github.com/grafana/alloy/issues/7502)) ([6760716](https://github.com/grafana/alloy/commit/6760716390d13cb55153245f375b4ebc54711a3f))
+* **database_observability.sql_server:** Support StmtCond explain plans ([#7598](https://github.com/grafana/alloy/issues/7598)) ([c320b9d](https://github.com/grafana/alloy/commit/c320b9d6673ca51b5ea430900439c1ad3eeb4de5))
+* **database_observability.sql_server:** Validate parsed table names ([#7413](https://github.com/grafana/alloy/issues/7413)) ([7f06682](https://github.com/grafana/alloy/commit/7f06682d17292639a7d2571008a22f095dcbce18))
+* **database_observability:** Apply exclusions to embedded exporters ([#7580](https://github.com/grafana/alloy/issues/7580)) ([8753e61](https://github.com/grafana/alloy/commit/8753e61785ed3dff93ca20aa78adf549221f05b6))
+* **deps:** Update github.com/andybalholm/brotli to v1.2.7 ([#7519](https://github.com/grafana/alloy/issues/7519)) ([fccef0f](https://github.com/grafana/alloy/commit/fccef0fe33911e96fb8043434e8b06816785f3e0))
+* **faro.receiver:** Enforce download_from_origins on redirects and sourcemap URLs ([#7477](https://github.com/grafana/alloy/issues/7477)) ([9ddd772](https://github.com/grafana/alloy/commit/9ddd7727e8c25362ef970ae9cd1f555e9ef71ef4))
+* Hide HTTP proxy env vars in support bundles ([#7559](https://github.com/grafana/alloy/issues/7559)) ([9a75d53](https://github.com/grafana/alloy/commit/9a75d53fc9ecc6ff4276a524428936c6d9ab7641))
+* **logging:** Fix deadlock in deferred handler when creating loggers concurrently ([#7632](https://github.com/grafana/alloy/issues/7632)) ([27d88b9](https://github.com/grafana/alloy/commit/27d88b9351a4db2b2d93039d252dfac1ac8c936d))
+* **loki.process:** Move stage.logfmt to syntax.Validator ([#7446](https://github.com/grafana/alloy/issues/7446)) ([aba9a0e](https://github.com/grafana/alloy/commit/aba9a0e990ea06c43a24d8ac6e1764158c92ccd7))
+* **loki.process:** Move stage.luhn to syntax.Validator ([#7421](https://github.com/grafana/alloy/issues/7421)) ([beeec13](https://github.com/grafana/alloy/commit/beeec133958356996c788297434f493056cb48bd))
+* **loki.process:** Move stage.multiline to syntax.Validator ([#7420](https://github.com/grafana/alloy/issues/7420)) ([095f423](https://github.com/grafana/alloy/commit/095f4237ea946c138e160e078622815144b3bb90))
+* **loki.process:** Move stage.replace to syntax.Validator ([#7518](https://github.com/grafana/alloy/issues/7518)) ([2524277](https://github.com/grafana/alloy/commit/2524277fec58301a05093354f41dbc27bddf4f20))
+* **loki.source.cloudflare:** Stop additional_fields from corrupting the extended and all field presets ([#7535](https://github.com/grafana/alloy/issues/7535)) ([7fd4068](https://github.com/grafana/alloy/commit/7fd40685fa8a9000adf6615100fa1a53892e8f24))
+* **loki.source.file:** Always update position ([#7641](https://github.com/grafana/alloy/issues/7641)) ([81c690f](https://github.com/grafana/alloy/commit/81c690f6271d5f203657f9493662a228db704bfb))
+* **loki.source.file:** Read recreated files when the inode is reused ([#7538](https://github.com/grafana/alloy/issues/7538)) ([e8a8e85](https://github.com/grafana/alloy/commit/e8a8e85de4e0f0d919b924254d27ac577173d463))
+* **loki.source.kubernetes,loki.source.podlogs:** Prevent re-ingesting logs on re-tails ([#7507](https://github.com/grafana/alloy/issues/7507)) ([2db65de](https://github.com/grafana/alloy/commit/2db65de9c12cb73fda355827886747fedf5b6cf1))
+* **loki.source.windowsevent:** Keep the saved bookmark when no new event arrives after a restart ([#7589](https://github.com/grafana/alloy/issues/7589)) ([b1cf13e](https://github.com/grafana/alloy/commit/b1cf13eaf8c8657bd1c6d6589d901ff85a0c2fd1))
+* **loki.write:** Keep the client running when its settings are unchanged ([#7620](https://github.com/grafana/alloy/issues/7620)) ([24064ae](https://github.com/grafana/alloy/commit/24064ae0d50a74252ed15c9b5392944386bb0c02))
+* **loki.write:** WAL segment savepoints ([#7200](https://github.com/grafana/alloy/issues/7200)) ([2dcc043](https://github.com/grafana/alloy/commit/2dcc043203ce249c619890d3bf1ed09779fd8584))
+* Migrate config from type string to type secret [backport] ([#7499](https://github.com/grafana/alloy/issues/7499)) ([b89853a](https://github.com/grafana/alloy/commit/b89853a69450dc4eb458781e34e88b77740c77ed))
+* **mimir.alerts.kubernetes:** Pick up Secret changes without a restart ([#7273](https://github.com/grafana/alloy/issues/7273)) ([0bc2b79](https://github.com/grafana/alloy/commit/0bc2b79cee523142595c8133cbd6fddb477bd292))
+* **mimir.rules.kubernetes:** Fix non-recovering unhealthy state after a failed restart when Mimir is unreachable ([#6339](https://github.com/grafana/alloy/issues/6339)) ([8dd633d](https://github.com/grafana/alloy/commit/8dd633d87ceb6d75423daf5c930a1de98da3d254))
+* **otelcol.connector:** Reject output signals that a connector cannot produce ([#7389](https://github.com/grafana/alloy/issues/7389)) ([5343639](https://github.com/grafana/alloy/commit/534363908d5374d79958345c54fc32311c96cb27))
+* **otelcol.exporter.otlphttp:** Deprecate enabled in the cookies block ([#7418](https://github.com/grafana/alloy/issues/7418)) ([659c5eb](https://github.com/grafana/alloy/commit/659c5ebe5d091a9e6d6ed9a55bf963b8978b51c8))
+* **otelcol.exporter.prometheus:** Pass missing `include_scope_labels` to converter ([#6787](https://github.com/grafana/alloy/issues/6787)) ([f0d65bd](https://github.com/grafana/alloy/commit/f0d65bd39274925d2150edef08f65eb4f34e329d))
+* **otelcol.processor.tail_sampling:** Pass invert_match through for boolean_attribute policies ([#7444](https://github.com/grafana/alloy/issues/7444)) ([c139dd7](https://github.com/grafana/alloy/commit/c139dd771014352f3b2a255dea22df04588ed932))
+* **otelcol:** Report full build version including pre-release suffix in service.version ([#7523](https://github.com/grafana/alloy/issues/7523)) ([e306584](https://github.com/grafana/alloy/commit/e3065843cb749304ba086b37e44fe337f9e7f62c))
+* **prometheus.exporter.kafka:** Avoid panic on empty consumer group member assignment ([#7428](https://github.com/grafana/alloy/issues/7428)) ([c49e0de](https://github.com/grafana/alloy/commit/c49e0de57eb3f6971aaddecf455daeaa4e119d20))
+* **prometheus.operator:** Initialize controller-runtime logging ([#7287](https://github.com/grafana/alloy/issues/7287)) ([072feda](https://github.com/grafana/alloy/commit/072feda4010d448c2c0e2ac008b6783bbbe7b1d4))
+* **prometheus.remote_write:** Write start timestamp zero samples to the correct series ([#7633](https://github.com/grafana/alloy/issues/7633)) ([5a12f45](https://github.com/grafana/alloy/commit/5a12f45bf5c9fec3bda0d1e0f8f70c1933fc0dab))
+* **prometheus:** Apply relabel and enrich to start timestamp zero samples ([#7647](https://github.com/grafana/alloy/issues/7647)) ([035e298](https://github.com/grafana/alloy/commit/035e298dba489e9aa599a780e9cdef01e1527a08))
+* **pyroscope.ebpf:** Bug with dropped partially symbolized samples. ([#7409](https://github.com/grafana/alloy/issues/7409)) ([49b0764](https://github.com/grafana/alloy/commit/49b076432468a7ec7d4209cf9395ccb641e8ba2c))
+* **remotecfg:** Restore last success metric in notModified response ([#7486](https://github.com/grafana/alloy/issues/7486)) ([6eaa407](https://github.com/grafana/alloy/commit/6eaa407b033a3f4b2d3b683ad349126f7ee0f16a))
+* **security/HIGH/internal/web/ui:** Update npm dependency vite to v7.3.7 [SECURITY] ([#7464](https://github.com/grafana/alloy/issues/7464)) ([3a126f4](https://github.com/grafana/alloy/commit/3a126f4f8d75b362754cdc5149bdc7e6dabdda61))
+* Update go version to 1.27.3 ([#7469](https://github.com/grafana/alloy/issues/7469)) ([8d0105f](https://github.com/grafana/alloy/commit/8d0105fa06819a84d210c47a1163f4ac6cad5576))
+
 ## [1.21.0](https://github.com/grafana/alloy/compare/v1.20.0...v1.21.0) (2026-10-16)
 
 

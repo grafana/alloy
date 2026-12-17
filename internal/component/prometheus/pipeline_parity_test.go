@@ -18,7 +18,7 @@ import (
 
 	"github.com/grafana/alloy/internal/component/prometheus"
 	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
-	"github.com/grafana/alloy/internal/component/prometheus/remotewrite"
+	"github.com/grafana/alloy/internal/component/prometheus/remote_write"
 	"github.com/grafana/alloy/internal/service/labelstore"
 )
 
@@ -87,7 +87,7 @@ func parityPipelines() []parityPipeline {
 			children := make([]storage.AppendableV2, n)
 			for i := range n {
 				dests[i] = newRecordingStorage()
-				children[i] = remotewrite.NewInterceptor("rw"+string(rune('a'+i)), &atomic.Bool{}, noopDebugDataPublisher{}, ls, dests[i])
+				children[i] = remote_write.NewInterceptor("rw"+string(rune('a'+i)), &atomic.Bool{}, noopDebugDataPublisher{}, ls, dests[i])
 			}
 			return prometheus.NewFanout(children, "test", promclient.NewRegistry(), ls), dests, nil
 		}
@@ -177,6 +177,10 @@ func parityPipelines() []parityPipeline {
 					prometheus.WithSTZeroSampleHook(func(ref storage.SeriesRef, l labels.Labels, t, st int64, next storage.Appender) (storage.SeriesRef, error) {
 						_, _ = hookCalls.record(0, l, parityEvent{kind: "st_hook", t: t, st: st})
 						return next.AppendSTZeroSample(ref, l, t, st)
+					}),
+					prometheus.WithHistogramSTZeroSampleHook(func(ref storage.SeriesRef, l labels.Labels, t, st int64, h *histogram.Histogram, fh *histogram.FloatHistogram, next storage.Appender) (storage.SeriesRef, error) {
+						_, _ = hookCalls.record(0, l, parityEvent{kind: "histogram_st_hook", t: t, st: st, h: h, fh: fh})
+						return next.AppendHistogramSTZeroSample(ref, l, t, st, h, fh)
 					}),
 				), append(dests, hookCalls), nil
 			},

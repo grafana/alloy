@@ -18,6 +18,7 @@ import (
 	commonenrich "github.com/grafana/alloy/internal/component/common/enrich"
 	"github.com/grafana/alloy/internal/component/discovery"
 	"github.com/grafana/alloy/internal/component/prometheus"
+	"github.com/grafana/alloy/internal/component/prometheus/appenders/adapter"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/labelstore"
 )
@@ -25,7 +26,7 @@ import (
 func init() {
 	component.Register(component.Registration{
 		Name:      "prometheus.enrich",
-		Stability: featuregate.StabilityExperimental,
+		Stability: featuregate.StabilityPublicPreview,
 		Args:      Arguments{},
 		Exports:   Exports{},
 		Build: func(opts component.Options, args component.Arguments) (component.Component, error) {
@@ -39,16 +40,8 @@ type Arguments struct {
 	// The targets to use for enrichment
 	Targets []discovery.Target `alloy:"targets,attr"`
 
-	// Multi-label matching: a map of target_label -> metric_label.
-	// Takes precedence over target_match_label / metrics_match_label.
-	TargetToMetricMatch map[string]string `alloy:"target_to_metric_match,attr,optional"`
-
-	// Legacy: which label from targets to use for matching (e.g. "hostname", "ip").
-	TargetMatchLabel string `alloy:"target_match_label,attr,optional"`
-
-	// Legacy: which label from metrics to match against (e.g. "hostname", "ip").
-	// If not specified, TargetMatchLabel will be used.
-	MetricsMatchLabel string `alloy:"metrics_match_label,attr,optional"`
+	// Map of target label -> metric label. All pairs must match the same target.
+	TargetToMetricMatch map[string]string `alloy:"target_to_metric_match,attr"`
 
 	// List of labels to copy from discovered targets to metrics. If empty, all labels will be copied.
 	LabelsToCopy []string `alloy:"labels_to_copy,attr,optional"`
@@ -58,17 +51,7 @@ type Arguments struct {
 
 // Validate implements syntax.Validator.
 func (a Arguments) Validate() error {
-	hasLegacy := a.TargetMatchLabel != "" || a.MetricsMatchLabel != ""
-	hasNew := len(a.TargetToMetricMatch) > 0
-
-	if !hasLegacy && !hasNew {
-		return fmt.Errorf("at least one match mechanism must be specified: set target_match_label or target_to_metric_match")
-	}
-	// target_to_metric_match takes precedence when set; legacy fields are ignored.
-	if hasLegacy && !hasNew && a.TargetMatchLabel == "" {
-		return fmt.Errorf("target_match_label must be set when using legacy match fields")
-	}
-	return nil
+	return commonenrich.ValidateMatch("target_to_metric_match", a.TargetToMetricMatch)
 }
 
 // Exports holds values which are exported by the prometheus.enrich component.
@@ -125,6 +108,26 @@ func New(opts component.Options, args Arguments) (*Component, error) {
 	c.receiver = prometheus.NewInterceptor(
 		c.fanout,
 		prometheus.WithComponentID(c.opts.ID),
+		prometheus.WithAppendV2Hook(func(_ storage.SeriesRef, l labels.Labels, st, t int64, v float64, h *histogram.Histogram, fh *histogram.FloatHistogram, appendOpts storage.AppendV2Options, next storage.AppenderV2) (storage.SeriesRef, error) {
+			if c.exited.Load() {
+				return 0, fmt.Errorf("%s has exited", opts.ID)
+			}
+
+			newLabels := c.enrich(l)
+
+			// Since SeriesRefs are tied to the labels, we send zero to indicate the seriesRef should be recalculated downstream.
+			return next.Append(0, newLabels, st, t, v, h, fh, appendOpts)
+		}),
+		prometheus.WithAppendExemplarsV2Hook(func(_ storage.SeriesRef, l labels.Labels, exemplars []exemplar.Exemplar, next storage.AppenderV2) (storage.SeriesRef, error) {
+			if c.exited.Load() {
+				return 0, fmt.Errorf("%s has exited", opts.ID)
+			}
+
+			newLabels := c.enrich(l)
+
+			// Since SeriesRefs are tied to the labels, we send zero to indicate the seriesRef should be recalculated downstream.
+			return adapter.AppendExemplars(next, 0, newLabels, exemplars)
+		}),
 		prometheus.WithAppendHook(func(_ storage.SeriesRef, l labels.Labels, t int64, v float64, next storage.Appender) (storage.SeriesRef, error) {
 			if c.exited.Load() {
 				return 0, fmt.Errorf("%s has exited", opts.ID)
@@ -163,6 +166,24 @@ func New(opts component.Options, args Arguments) (*Component, error) {
 			newLabels := c.enrich(l)
 
 			return next.AppendHistogram(0, newLabels, t, h, fh)
+		}),
+		prometheus.WithSTZeroSampleHook(func(_ storage.SeriesRef, l labels.Labels, t, st int64, next storage.Appender) (storage.SeriesRef, error) {
+			if c.exited.Load() {
+				return 0, fmt.Errorf("%s has exited", opts.ID)
+			}
+
+			newLabels := c.enrich(l)
+
+			return next.AppendSTZeroSample(0, newLabels, t, st)
+		}),
+		prometheus.WithHistogramSTZeroSampleHook(func(_ storage.SeriesRef, l labels.Labels, t, st int64, h *histogram.Histogram, fh *histogram.FloatHistogram, next storage.Appender) (storage.SeriesRef, error) {
+			if c.exited.Load() {
+				return 0, fmt.Errorf("%s has exited", opts.ID)
+			}
+
+			newLabels := c.enrich(l)
+
+			return next.AppendHistogramSTZeroSample(0, newLabels, t, st, h, fh)
 		}),
 	)
 
@@ -211,7 +232,8 @@ func (c *Component) enrich(lbls labels.Labels) labels.Labels {
 	mc := c.mc
 	c.cacheMutex.RUnlock()
 
-	if mc == nil {
+	// Skip the hash work when there is nothing to match.
+	if mc == nil || mc.matcher.Len() == 0 {
 		return lbls
 	}
 
@@ -236,18 +258,7 @@ func (c *Component) enrich(lbls labels.Labels) labels.Labels {
 }
 
 func (c *Component) refreshCacheFromTargets(args Arguments) {
-	// Build the strategy map: target_label -> metric_label.
-	strategyMap := args.TargetToMetricMatch
-	if len(strategyMap) == 0 && args.TargetMatchLabel != "" {
-		// Legacy single-label mode: synthesize a strategy map.
-		metricsLabel := args.MetricsMatchLabel
-		if metricsLabel == "" {
-			metricsLabel = args.TargetMatchLabel
-		}
-		strategyMap = map[string]string{args.TargetMatchLabel: metricsLabel}
-	}
-
-	matcher := commonenrich.NewMatcher(args.Targets, strategyMap)
+	matcher := commonenrich.NewMatcher(args.Targets, args.TargetToMetricMatch)
 
 	c.cacheMutex.Lock()
 	c.mc = &matchCache{

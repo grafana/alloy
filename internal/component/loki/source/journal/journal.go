@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +15,9 @@ import (
 	"github.com/grafana/alloy/internal/component/common/loki"
 	alloy_relabel "github.com/grafana/alloy/internal/component/common/relabel"
 	"github.com/grafana/alloy/internal/component/loki/source/internal/positions"
+	"github.com/grafana/alloy/internal/component/loki/source/journal/internal/sdjournal"
 	"github.com/grafana/alloy/internal/featuregate"
+	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 )
 
 func init() {
@@ -38,7 +41,9 @@ type Component struct {
 	positions      positions.Positions
 	targetsUpdated chan struct{}
 
-	fanout *loki.Fanout
+	pipelineV2 bool
+	fanout     *loki.Fanout
+	fanoutV2   *loki.FanoutV2
 
 	mut       sync.RWMutex
 	tailer    *tailer
@@ -48,23 +53,25 @@ type Component struct {
 
 // New creates a new  component.
 func New(o component.Options, args Arguments) (*Component, error) {
-	err := os.MkdirAll(o.DataPath, 0750)
+	svc, err := o.GetServiceData(lokipipelinev2.ServiceName)
 	if err != nil {
 		return nil, err
 	}
 
-	positionFile := filepath.Join(o.DataPath, "positions.yml")
+	err = os.MkdirAll(o.DataPath, 0750)
+	if err != nil {
+		return nil, err
+	}
+
+	positionPath := filepath.Join(o.DataPath, "positions.yml")
 	if args.LegacyPosition != nil {
-		if err := positions.ConvertLegacyPositionsFileJournal(args.LegacyPosition.File, args.LegacyPosition.Name, positionFile, o.ID, o.Logger); err != nil {
+		if err := positions.ConvertLegacyPositionsFileJournal(args.LegacyPosition.File, args.LegacyPosition.Name, positionPath, o.ID, o.Logger); err != nil {
 			return nil, err
 		}
 	}
 
 	positionsFile, err := positions.New(o.Logger, positions.Config{
-		SyncPeriod:        10 * time.Second,
-		PositionsFile:     positionFile,
-		IgnoreInvalidYaml: false,
-		ReadOnly:          false,
+		Path: positionPath,
 	})
 	if err != nil {
 		return nil, err
@@ -74,9 +81,15 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		metrics:        newMetrics(o.Registerer),
 		opts:           o,
 		positions:      positionsFile,
-		fanout:         loki.NewFanout(args.ForwardTo),
+		pipelineV2:     svc.(lokipipelinev2.Data).PipelineV2Enabled(),
 		targetsUpdated: make(chan struct{}, 1),
 		args:           args,
+	}
+
+	if c.pipelineV2 {
+		c.fanoutV2 = loki.NewFanoutV2(args.ForwardTo)
+	} else {
+		c.fanout = loki.NewFanout(args.ForwardTo)
 	}
 	err = c.Update(args)
 	return c, err
@@ -93,7 +106,6 @@ func (c *Component) Run(ctx context.Context) error {
 			c.tailer.Stop()
 		}
 		c.positions.Stop()
-
 	}()
 
 	for {
@@ -112,7 +124,11 @@ func (c *Component) Update(args component.Arguments) error {
 	c.mut.Lock()
 	defer c.mut.Unlock()
 
-	c.fanout.UpdateChildren(newArgs.ForwardTo)
+	if c.pipelineV2 {
+		c.fanoutV2.UpdateChildren(newArgs.ForwardTo)
+	} else {
+		c.fanout.UpdateChildren(newArgs.ForwardTo)
+	}
 
 	c.args = newArgs
 	select {
@@ -143,34 +159,33 @@ func (c *Component) CurrentHealth() component.Health {
 
 func (c *Component) reloadTailer() {
 	c.mut.RLock()
-	var tailerToStop *tailer
-	if c.tailer != nil {
-		tailerToStop = c.tailer
-	}
+	tailer := c.tailer
 	c.mut.RUnlock()
 
-	if tailerToStop != nil {
-		tailerToStop.Stop()
+	if tailer != nil {
+		tailer.Stop()
 	}
 
 	c.mut.Lock()
 	defer c.mut.Unlock()
 
-	tailer, err := newTailer(tailerOptions{
-		logger:  c.opts.Logger,
-		metrics: c.metrics,
-		fanout:  c.fanout,
-		path:    c.args.Path,
-		id:      c.opts.ID,
-		pos:     c.positions,
-		matches: c.args.Matches,
-		maxAge:  c.args.MaxAge,
-		rcs:     alloy_relabel.ComponentToPromRelabelConfigs(c.args.RelabelRules),
-		labels:  c.args.Labels,
-		asJSON:  c.args.FormatAsJson,
-	})
+	tailer, err := newTailer(
+		c.args.Path,
+		c.args.Matches,
+		c.args.MaxAge,
+		tailerOptions{
+			logger:  c.opts.Logger,
+			metrics: c.metrics,
+			batcher: c.newBatcher(),
+			id:      c.opts.ID,
+			pos:     c.positions,
+			rcs:     alloy_relabel.ComponentToPromRelabelConfigs(c.args.RelabelRules),
+			labels:  c.args.Labels,
+			asJSON:  c.args.FormatAsJson,
+		})
 
 	if err != nil {
+		c.tailer = nil
 		c.opts.Logger.Error("error creating journal tailer", "err", err, "path", c.args.Path)
 		c.healthErr = fmt.Errorf("error creating journal tailer: %w", err)
 	} else {
@@ -178,4 +193,30 @@ func (c *Component) reloadTailer() {
 		c.tailer.Start()
 		c.healthErr = nil
 	}
+}
+
+func (c *Component) newBatcher() loki.Batcher {
+	if c.pipelineV2 {
+		// FIXME(kalleep): This should be configurable https://github.com/grafana/alloy/issues/7630
+		const maxBatchSize = 100
+		return loki.NewBatcherV2(c.opts.Logger, c.fanoutV2, maxBatchSize)
+	}
+	return loki.NewBatcherV1(c.fanout)
+}
+
+func newTailer(path, matches string, maxAge time.Duration, opts tailerOptions) (*tailer, error) {
+	key := positions.CursorKey(opts.id)
+	cursor := opts.pos.GetString(key, "")
+
+	journal, err := sdjournal.New(sdjournal.Options{
+		Path:    path,
+		Cursor:  cursor,
+		MaxAge:  maxAge,
+		Matches: strings.Fields(matches),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return newTailerWithJournal(opts, journal), nil
 }

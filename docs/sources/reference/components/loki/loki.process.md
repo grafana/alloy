@@ -837,8 +837,26 @@ The following arguments are supported:
 | `drop_counter_reason` | `string` | A custom reason to report for dropped lines.                                                          | `"match_stage"` | no       |
 | `pipeline_name`       | `string` | A custom name to use for the nested pipeline.                                                         | `""`            | no       |
 
+The `selector` argument is a LogQL stream selector, optionally followed by line filter expressions, for example `{app="example"} |= "error"`.
+The following line filter expressions are supported:
+
+- **Contains**: `|= "text"` matches lines that contain the text.
+- **Doesn't contain**: `!= "text"` matches lines that don't contain the text.
+- **Regular expression**: `|~ "regex"` matches lines that match the regular expression.
+- **Not a regular expression**: `!~ "regex"` matches lines that don't match the regular expression.
+
+If you chain several line filter expressions, a line must match all of them.
+Use `or` between strings to match any of them, for example `|= "error" or "warn"`.
+With `!=` and `!~`, `or` excludes lines that match any of the strings.
+
 {{< admonition type="note" >}}
-The filters don't include label filter expressions such as `| label == "examplelabel"`.
+The selector only supports labels matchers and the line filter expressions listed above.
+It doesn't support:
+
+- Label filter expressions, such as `| label == "examplelabel"`.
+- Parser stages, such as `| json` and `| logfmt`.
+- Pattern line filter expressions, such as `|>` and `!>`.
+- The `ip()` function.
 {{< /admonition >}}
 
 The `stage.match` block supports a number of `stage.*` inner blocks, like the top-level block.
@@ -943,10 +961,11 @@ The following arguments are supported:
 | `value`             | `string`   | If set, the metric only changes if `source` exactly matches the `value`.                                  | `""`                     | no       |
 
 A counter can't set both `match_all` to true _and_ a `value`.
-A counter can't set `count_entry_bytes` without also setting `match_all=true` _or_ `action=add`.
+A counter can't set `count_entry_bytes` without also setting `match_all=true` _and_ `action=add`.
 The valid `action` values are `inc` and `add`.
 The `inc` action increases the metric value by 1 for each log line that passed the filter.
 The `add` action converts the extracted value to a positive float and adds it to the metric.
+The stage ignores negative values, because a counter can't decrease.
 
 #### `metric.gauge`
 
@@ -966,7 +985,7 @@ The following arguments are supported:
 
 The valid `action` values are `inc`, `dec`, `set`, `add`, or `sub`.
 `inc` and `dec` increment and decrement the metric's value by 1 respectively.
-If `set`, `add`, or `sub` is chosen, the extracted value must be convertible to a positive float and is set, added to, or subtracted from the metric's value.
+If `set`, `add`, or `sub` is chosen, the extracted value must be convertible to a float and is set, added to, or subtracted from the metric's value.
 
 #### `metric.histogram`
 
@@ -984,9 +1003,14 @@ The following arguments are supported:
 | `source`            | `string`      | Key from the extracted data map to use for the metric. Defaults to the metric name. | `""`                     | no       |
 | `value`             | `string`      | If set, the metric only changes if `source` exactly matches the `value`.            | `""`                     | no       |
 
+The `buckets` values must be in strictly increasing order.
+
 #### `metrics` behavior
 
 If `value` isn't present, all incoming log entries match.
+
+The full name of each metric is the `prefix` followed by the `name`.
+Each full name must be unique within a `loki.process` component, including metrics in `stage.metrics` blocks nested in [`stage.match`](#stagematch).
 
 Label values on created metrics can be dynamic, which can cause exported metrics to explode in cardinality or go stale, for example, when a stream stops receiving new logs.
 To prevent unbounded growth of the `/metrics` endpoint, any metrics which haven't been updated within `max_idle_duration` are removed.
@@ -1012,6 +1036,7 @@ Metric labels are inherited from the log entry label set at the point where `sta
 To control metric labels, set labels in earlier stages such as [`stage.labels`](#stagelabels), [`stage.static_labels`](#stagestatic_labels), or [`stage.tenant`](#stagetenant).
 
 If an inherited label name isn't valid for Prometheus, that label is silently dropped and the metric is still exported.
+Histograms also drop an inherited `le` label, because Prometheus reserves it for bucket bounds.
 If no labels are present on the entry, the metric is exported without labels.
 
 The following example adds a static `app` label before `stage.metrics`.

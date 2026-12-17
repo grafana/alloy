@@ -17,14 +17,18 @@ import (
 // getting data. Interceptor should not be modified once created. All callback
 // fields are optional.
 type Interceptor struct {
-	onAppend             func(ref storage.SeriesRef, l labels.Labels, t int64, v float64, next storage.Appender) (storage.SeriesRef, error)
-	onAppendExemplar     func(ref storage.SeriesRef, l labels.Labels, e exemplar.Exemplar, next storage.Appender) (storage.SeriesRef, error)
-	onUpdateMetadata     func(ref storage.SeriesRef, l labels.Labels, m metadata.Metadata, next storage.Appender) (storage.SeriesRef, error)
-	onAppendHistogram    func(ref storage.SeriesRef, l labels.Labels, t int64, h *histogram.Histogram, fh *histogram.FloatHistogram, next storage.Appender) (storage.SeriesRef, error)
-	onAppendSTZeroSample func(ref storage.SeriesRef, l labels.Labels, t, st int64, next storage.Appender) (storage.SeriesRef, error)
+	onAppend                      func(ref storage.SeriesRef, l labels.Labels, t int64, v float64, next storage.Appender) (storage.SeriesRef, error)
+	onAppendExemplar              func(ref storage.SeriesRef, l labels.Labels, e exemplar.Exemplar, next storage.Appender) (storage.SeriesRef, error)
+	onUpdateMetadata              func(ref storage.SeriesRef, l labels.Labels, m metadata.Metadata, next storage.Appender) (storage.SeriesRef, error)
+	onAppendHistogram             func(ref storage.SeriesRef, l labels.Labels, t int64, h *histogram.Histogram, fh *histogram.FloatHistogram, next storage.Appender) (storage.SeriesRef, error)
+	onAppendSTZeroSample          func(ref storage.SeriesRef, l labels.Labels, t, st int64, next storage.Appender) (storage.SeriesRef, error)
+	onAppendHistogramSTZeroSample func(ref storage.SeriesRef, l labels.Labels, t, st int64, h *histogram.Histogram, fh *histogram.FloatHistogram, next storage.Appender) (storage.SeriesRef, error)
 
 	// onAppendV2 is the only hook used by AppenderV2.
 	onAppendV2 func(ref storage.SeriesRef, l labels.Labels, st, t int64, v float64, h *histogram.Histogram, fh *histogram.FloatHistogram, opts storage.AppendV2Options, next storage.AppenderV2) (storage.SeriesRef, error)
+	// onAppendExemplarsV2 is the hook for the standalone AppendExemplars of
+	// ExemplarAppenderV2, which writes exemplars without a sample.
+	onAppendExemplarsV2 func(ref storage.SeriesRef, l labels.Labels, exemplars []exemplar.Exemplar, next storage.AppenderV2) (storage.SeriesRef, error)
 
 	// next is the next appendable to pass in the chain.
 	next storage.AppendableV2
@@ -92,12 +96,33 @@ func WithSTZeroSampleHook(f func(ref storage.SeriesRef, l labels.Labels, t, st i
 	}
 }
 
+// WithHistogramSTZeroSampleHook returns an InterceptorOption which hooks into
+// calls to AppendHistogramSTZeroSample.
+func WithHistogramSTZeroSampleHook(f func(ref storage.SeriesRef, l labels.Labels, t, st int64, h *histogram.Histogram, fh *histogram.FloatHistogram, next storage.Appender) (storage.SeriesRef, error)) InterceptorOption {
+	return func(i *Interceptor) {
+		i.onAppendHistogramSTZeroSample = f
+	}
+}
+
 // WithAppendV2Hook returns an InterceptorOption which hooks into calls to
 // AppenderV2's Append. It is only used by AppenderV2; the V1 hooks are only
 // used by Appender. next is nil if the Interceptor has no next appendable.
 func WithAppendV2Hook(f func(ref storage.SeriesRef, l labels.Labels, st, t int64, v float64, h *histogram.Histogram, fh *histogram.FloatHistogram, opts storage.AppendV2Options, next storage.AppenderV2) (storage.SeriesRef, error)) InterceptorOption {
 	return func(i *Interceptor) {
 		i.onAppendV2 = f
+	}
+}
+
+// WithAppendExemplarsV2Hook returns an InterceptorOption which hooks into calls
+// to AppendExemplars of ExemplarAppenderV2, which appends exemplars without a
+// sample. Exemplars appended together with a sample go through the hook of
+// WithAppendV2Hook instead. It is only used by AppenderV2. Set it together with
+// WithAppendV2Hook: an Interceptor with V1 hooks and no V2 hook sends V2
+// appends to those V1 hooks through the adapter, and skips this hook. next is
+// nil if the Interceptor has no next appendable.
+func WithAppendExemplarsV2Hook(f func(ref storage.SeriesRef, l labels.Labels, exemplars []exemplar.Exemplar, next storage.AppenderV2) (storage.SeriesRef, error)) InterceptorOption {
+	return func(i *Interceptor) {
+		i.onAppendExemplarsV2 = f
 	}
 }
 
@@ -150,7 +175,8 @@ func (i *Interceptor) hasV1Hooks() bool {
 		i.onAppendExemplar != nil ||
 		i.onUpdateMetadata != nil ||
 		i.onAppendHistogram != nil ||
-		i.onAppendSTZeroSample != nil
+		i.onAppendSTZeroSample != nil ||
+		i.onAppendHistogramSTZeroSample != nil
 }
 
 func (i *Interceptor) String() string {
@@ -269,6 +295,9 @@ func (a *interceptappender) AppendHistogramSTZeroSample(
 	fh *histogram.FloatHistogram,
 ) (storage.SeriesRef, error) {
 
+	if a.interceptor.onAppendHistogramSTZeroSample != nil {
+		return a.interceptor.onAppendHistogramSTZeroSample(ref, l, t, st, h, fh, a.child)
+	}
 	if a.child == nil {
 		return 0, nil
 	}
@@ -280,7 +309,10 @@ type interceptappenderV2 struct {
 	child       storage.AppenderV2
 }
 
-var _ storage.AppenderV2 = (*interceptappenderV2)(nil)
+var (
+	_ storage.AppenderV2         = (*interceptappenderV2)(nil)
+	_ storage.ExemplarAppenderV2 = (*interceptappenderV2)(nil)
+)
 
 // Append satisfies the AppenderV2 interface.
 func (a *interceptappenderV2) Append(ref storage.SeriesRef, l labels.Labels, st, t int64, v float64, h *histogram.Histogram, fh *histogram.FloatHistogram, opts storage.AppendV2Options) (storage.SeriesRef, error) {
@@ -291,6 +323,20 @@ func (a *interceptappenderV2) Append(ref storage.SeriesRef, l labels.Labels, st,
 		return 0, nil
 	}
 	return a.child.Append(ref, l, st, t, v, h, fh, opts)
+}
+
+// AppendExemplars satisfies the storage.ExemplarAppenderV2 interface. It runs
+// the hook of WithAppendExemplarsV2Hook, and without one the exemplars go
+// straight to the child. Interceptors with V1 hooks and no V2 hook use the V1
+// adapter instead, which runs the V1 exemplar hook.
+func (a *interceptappenderV2) AppendExemplars(ref storage.SeriesRef, l labels.Labels, exemplars []exemplar.Exemplar) (storage.SeriesRef, error) {
+	if a.interceptor.onAppendExemplarsV2 != nil {
+		return a.interceptor.onAppendExemplarsV2(ref, l, exemplars, a.child)
+	}
+	if a.child == nil {
+		return 0, nil
+	}
+	return adapter.AppendExemplars(a.child, ref, l, exemplars)
 }
 
 // Commit satisfies the AppenderV2 interface.
