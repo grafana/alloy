@@ -223,7 +223,7 @@ func (t *tailer) sendEvents(events []win_eventlog.Event) error {
 
 		line, err := formatLine(t.cfg, event)
 		if err != nil {
-			t.logger.Warn("error formatting event", "err", err)
+			t.logger.Error("error formatting event, dropping it", "err", err)
 			continue
 		}
 		entry.Line = line
