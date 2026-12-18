@@ -1,0 +1,4 @@
+/dev/sda1 / ext4 rw,relatime 0 0
+/dev/sdb1 /data ext4 ro,relatime 0 0
+tmpfs /scratch tmpfs rw,nosuid 0 0
+proc /proc proc rw 0 0
