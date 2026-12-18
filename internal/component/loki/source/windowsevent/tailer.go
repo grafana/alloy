@@ -74,6 +74,7 @@ func newTailer(
 	fanout *loki.Fanout,
 	cfg tailerConfig,
 ) (*tailer, error) {
+
 	return newTailerWithFetcher(logger, fanout, cfg, win_eventlog.NewEventFetcher())
 }
 
@@ -83,6 +84,7 @@ func newTailerWithFetcher(
 	cfg tailerConfig,
 	fetcher eventFetcher,
 ) (*tailer, error) {
+
 	bm, err := newBookMark(cfg.bookmarkPath, logger, cfg.bookmarkSyncPeriod)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create bookmark using path=%s: %w", cfg.bookmarkPath, err)
@@ -226,7 +228,6 @@ func (t *tailer) sendEvents(events []win_eventlog.Event) error {
 				return
 			}
 			entry.Labels[model.LabelName(l.Name)] = model.LabelValue(l.Value)
-
 		})
 
 		line, err := formatLine(t.cfg, event)

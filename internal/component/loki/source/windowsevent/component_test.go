@@ -82,7 +82,7 @@ func TestLegacyBookmarkConversion(t *testing.T) {
 	_ = eventlog.InstallAsEventCreate(loggerName, eventlog.Info|eventlog.Warning|eventlog.Error)
 	dataPath := t.TempDir()
 	legacyPath := filepath.Join(t.TempDir(), "legacy.xml")
-	err := os.WriteFile(legacyPath, []byte(bookmarkText), 644)
+	err := os.WriteFile(legacyPath, []byte(bookmarkText), 0644)
 	require.NoError(t, err)
 	rec := loki.NewLogsReceiver()
 	c, err := New(component.Options{
