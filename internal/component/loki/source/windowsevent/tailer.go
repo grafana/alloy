@@ -75,7 +75,7 @@ func newTailer(
 		bm:      bm,
 		logger:  logger,
 		handler: handler,
-		fetcher: win_eventlog.NewEventFetcher(),
+		fetcher: win_eventlog.NewEventFetcher(logger),
 	}
 
 	var subsHandle win_eventlog.EvtHandle
@@ -167,7 +167,7 @@ func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 
 		line, err := formatLine(t.cfg, event)
 		if err != nil {
-			t.logger.Warn("error formatting event", "err", err)
+			t.logger.Error("error formatting event, dropping it", "err", err)
 			continue
 		}
 		entry.Line = line
