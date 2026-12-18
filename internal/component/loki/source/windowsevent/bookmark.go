@@ -92,6 +92,7 @@ func (b *bookMark) update(event win_eventlog.EvtHandle) error {
 		return err
 	}
 	b.bookmarkStr.Store(newBookmark)
+	b.isNew = false
 	return nil
 }
 

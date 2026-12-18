@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/relabel"
+	"go.uber.org/atomic"
 	"golang.org/x/sys/windows"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
@@ -29,12 +30,12 @@ type Target struct {
 	relabelConfig []*relabel.Config
 	logger        *slog.Logger
 
-	bm      *bookMark // bookmark to save positions.
-	fetcher *win_eventlog.EventFetcher
+	bm          *bookMark // bookmark to save positions.
+	fetchEvents func(win_eventlog.EvtHandle, uint32) ([]win_eventlog.Event, []win_eventlog.EvtHandle, error)
 
 	done chan struct{}
 	wg   sync.WaitGroup
-	err  error
+	err  atomic.Error
 }
 
 // NewTarget create a new windows targets, that will fetch windows event logs and send them to Loki.
@@ -45,12 +46,6 @@ func NewTarget(
 	cfg *scrapeconfig.WindowsEventsTargetConfig,
 	bookmarkSyncPeriod time.Duration,
 ) (*Target, error) {
-	sigEvent, err := windows.CreateEvent(nil, 0, 0, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer windows.CloseHandle(sigEvent)
-
 	bm, err := newBookMark(cfg.BookmarkPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create bookmark using path=%s: %w", cfg.BookmarkPath, err)
@@ -63,24 +58,17 @@ func NewTarget(
 		relabelConfig: relabel,
 		logger:        logger,
 		handler:       handler,
-		fetcher:       win_eventlog.NewEventFetcher(),
+		fetchEvents:   win_eventlog.NewEventFetcher().FetchEvents,
 	}
 
 	if cfg.Query == "" {
 		cfg.Query = "*"
 	}
 
-	var subsHandle win_eventlog.EvtHandle
-	if bm.isNew {
-		subsHandle, err = win_eventlog.EvtSubscribe(logger, cfg.EventlogName, cfg.Query)
-	} else {
-		subsHandle, err = win_eventlog.EvtSubscribeWithBookmark(logger, cfg.EventlogName, cfg.Query, bm.handle)
-	}
-
-	if err != nil {
+	if err := t.subscribe(); err != nil {
+		win_eventlog.Close([]win_eventlog.EvtHandle{bm.handle})
 		return nil, fmt.Errorf("error subscribing to windows events: %w", err)
 	}
-	t.subscription = subsHandle
 
 	if t.cfg.PollInterval == 0 {
 		t.cfg.PollInterval = 3 * time.Second
@@ -91,43 +79,85 @@ func NewTarget(
 	return t, nil
 }
 
-// loop fetches new events and send them to via the Loki client.
+func (t *Target) subscribe() error {
+	var err error
+	if t.bm.isNew {
+		t.subscription, err = win_eventlog.EvtSubscribe(t.logger, t.cfg.EventlogName, t.cfg.Query)
+	} else {
+		t.subscription, err = win_eventlog.EvtSubscribeWithBookmark(t.logger, t.cfg.EventlogName, t.cfg.Query, t.bm.handle)
+	}
+	return err
+}
+
+func (t *Target) closeSubscription() {
+	if t.subscription != 0 {
+		if err := win_eventlog.Close([]win_eventlog.EvtHandle{t.subscription}); err != nil {
+			t.logger.Warn("error closing windows event subscription", "err", err)
+		}
+		t.subscription = 0
+	}
+}
+
 func (t *Target) loop() {
 	interval := time.NewTicker(t.cfg.PollInterval)
 	defer interval.Stop()
+	defer t.closeSubscription()
 
 	for {
-	loop:
-		for {
-			// fetch events until there's no more.
-			events, handles, err := t.fetcher.FetchEvents(t.subscription, t.cfg.Locale)
-			if err != nil {
-				if err != win_eventlog.ERROR_NO_MORE_ITEMS {
-					t.err = err
-					t.logger.Error("error fetching events", "err", err)
-				}
-				break loop
-			}
-			t.err = nil
-			// we have received events to handle.
-			for _, entry := range t.renderEntries(events) {
-				t.handler.Chan() <- entry
-			}
-			if len(handles) != 0 {
-				err = t.bm.update(handles[len(handles)-1])
-				if err != nil {
-					t.err = err
-					t.logger.Error("error updating in-memory bookmark", "err", err)
-				}
-			}
-			win_eventlog.Close(handles)
-		}
-		// no more messages we wait for next poll timer tick.
+		t.poll()
 		select {
 		case <-t.done:
 			return
 		case <-interval.C:
 		}
+	}
+}
+
+func (t *Target) poll() {
+	for {
+		// Stop between batches even if a restored subscription has a backlog.
+		select {
+		case <-t.done:
+			return
+		default:
+		}
+
+		if t.subscription == 0 {
+			err := t.subscribe()
+			t.err.Store(err)
+			if err != nil {
+				t.logger.Error("error resubscribing to windows events", "err", err)
+				return
+			}
+		}
+
+		events, handles, err := t.fetchEvents(t.subscription, t.cfg.Locale)
+		if err != nil {
+			switch err {
+			case win_eventlog.ERROR_NO_MORE_ITEMS:
+				return
+			case windows.ERROR_EVT_CHANNEL_NOT_FOUND, windows.ERROR_EVT_PUBLISHER_DISABLED,
+				windows.ERROR_EVT_PUBLISHER_METADATA_NOT_FOUND:
+				// Re-registering a channel can invalidate the subscription permanently.
+				// Reopen it from the current bookmark on the next poll.
+				t.closeSubscription()
+			}
+			t.err.Store(err)
+			t.logger.Error("error fetching events", "err", err)
+			return
+		}
+		t.err.Store(nil)
+		for _, entry := range t.renderEntries(events) {
+			t.handler.Chan() <- entry
+		}
+		if len(handles) != 0 {
+			err = t.bm.update(handles[len(handles)-1])
+			if err != nil {
+				t.err.Store(err)
+				t.logger.Error("error updating in-memory bookmark", "err", err)
+			}
+		}
+		win_eventlog.Close(handles)
 	}
 }
 
@@ -147,7 +177,7 @@ func (t *Target) updateBookmark(bookmarkSyncPeriod time.Duration) {
 
 func (t *Target) saveBookmarkPosition() {
 	if err := t.bm.save(); err != nil {
-		t.err = err
+		t.err.Store(err)
 		t.logger.Error("error saving bookmark", "err", err)
 	}
 }
@@ -211,5 +241,6 @@ func (t *Target) Stop() error {
 	close(t.done)
 	t.wg.Wait()
 	t.saveBookmarkPosition()
-	return t.err
+	win_eventlog.Close([]win_eventlog.EvtHandle{t.bm.handle})
+	return t.err.Load()
 }
