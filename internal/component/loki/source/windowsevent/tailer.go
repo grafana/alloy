@@ -19,17 +19,40 @@ import (
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/loki/source/windowsevent/win_eventlog"
-	"github.com/grafana/alloy/internal/loki/promtail/scrapeconfig"
 )
 
-type tailer struct {
-	subscription  win_eventlog.EvtHandle
-	handler       loki.LogsReceiver
-	cfg           *scrapeconfig.WindowsEventsTargetConfig
-	relabelConfig []*relabel.Config
-	logger        *slog.Logger
+type tailerConfig struct {
+	// LCID used to render event messages, 0 uses the default Windows locale.
+	locale uint32
+	// Channel to subscribe to, only used when query is not an XML query.
+	eventlogName string
+	// XPath or XML query selecting the events to read.
+	query string
+	// Use the event's creation time as the entry timestamp instead of the read time.
+	useIncomingTimestamp bool
+	// File the bookmark position is saved to.
+	bookmarkPath string
+	// How often to check for new events.
+	pollInterval time.Duration
+	// Leave the event's EventData out of the log line.
+	excludeEventData bool
+	// Leave the rendered event message out of the log line.
+	excludeEventMessage bool
+	// Leave the event's UserData out of the log line.
+	excludeUserData bool
+	// Labels added to every entry.
+	labels model.LabelSet
+}
 
-	bm      *bookMark // bookmark to save positions.
+type tailer struct {
+	logger        *slog.Logger
+	handler       loki.LogsReceiver
+	subscription  win_eventlog.EvtHandle
+	relabelConfig []*relabel.Config
+	cfg           tailerConfig
+
+	// bookmark to save positions.
+	bm      *bookMark
 	fetcher *win_eventlog.EventFetcher
 
 	done chan struct{}
@@ -37,12 +60,12 @@ type tailer struct {
 	err  error
 }
 
-// newTailer creates a new windows event tailer, that will fetch windows event logs and send them to Loki.
+// newTailer creates a new windows event tailer, that will fetch windows event logs.
 func newTailer(
 	logger *slog.Logger,
 	handler loki.LogsReceiver,
 	relabel []*relabel.Config,
-	cfg *scrapeconfig.WindowsEventsTargetConfig,
+	cfg tailerConfig,
 	bookmarkSyncPeriod time.Duration,
 ) (*tailer, error) {
 	sigEvent, err := windows.CreateEvent(nil, 0, 0, nil)
@@ -51,9 +74,13 @@ func newTailer(
 	}
 	defer windows.CloseHandle(sigEvent)
 
-	bm, err := newBookMark(cfg.BookmarkPath)
+	bm, err := newBookMark(cfg.bookmarkPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create bookmark using path=%s: %w", cfg.BookmarkPath, err)
+		return nil, fmt.Errorf("failed to create bookmark using path=%s: %w", cfg.bookmarkPath, err)
+	}
+
+	if cfg.query == "" {
+		cfg.query = "*"
 	}
 
 	t := &tailer{
@@ -66,15 +93,11 @@ func newTailer(
 		fetcher:       win_eventlog.NewEventFetcher(),
 	}
 
-	if cfg.Query == "" {
-		cfg.Query = "*"
-	}
-
 	var subsHandle win_eventlog.EvtHandle
 	if bm.isNew {
-		subsHandle, err = win_eventlog.EvtSubscribe(logger, cfg.EventlogName, cfg.Query)
+		subsHandle, err = win_eventlog.EvtSubscribe(logger, cfg.eventlogName, cfg.query)
 	} else {
-		subsHandle, err = win_eventlog.EvtSubscribeWithBookmark(logger, cfg.EventlogName, cfg.Query, bm.handle)
+		subsHandle, err = win_eventlog.EvtSubscribeWithBookmark(logger, cfg.eventlogName, cfg.query, bm.handle)
 	}
 
 	if err != nil {
@@ -82,8 +105,8 @@ func newTailer(
 	}
 	t.subscription = subsHandle
 
-	if t.cfg.PollInterval == 0 {
-		t.cfg.PollInterval = 3 * time.Second
+	if t.cfg.pollInterval == 0 {
+		t.cfg.pollInterval = 3 * time.Second
 	}
 
 	t.wg.Go(t.loop)
@@ -93,14 +116,14 @@ func newTailer(
 
 // loop fetches new events and send them to via the Loki client.
 func (t *tailer) loop() {
-	interval := time.NewTicker(t.cfg.PollInterval)
+	interval := time.NewTicker(t.cfg.pollInterval)
 	defer interval.Stop()
 
 	for {
 	loop:
 		for {
 			// fetch events until there's no more.
-			events, handles, err := t.fetcher.FetchEvents(t.subscription, t.cfg.Locale)
+			events, handles, err := t.fetcher.FetchEvents(t.subscription, t.cfg.locale)
 			if err != nil {
 				if err != win_eventlog.ERROR_NO_MORE_ITEMS {
 					t.err = err
@@ -160,7 +183,7 @@ func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 		entry := loki.NewEntry(make(model.LabelSet), push.Entry{})
 
 		entry.Timestamp = time.Now()
-		if t.cfg.UseIncomingTimestamp {
+		if t.cfg.useIncomingTimestamp {
 			timeStamp, err := time.Parse(time.RFC3339Nano, fmt.Sprintf("%v", event.TimeCreated.SystemTime))
 			if err != nil {
 				t.logger.Warn("error parsing timestamp", "err", err)
@@ -169,7 +192,7 @@ func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 			}
 		}
 		// Add constant labels
-		for k, v := range t.cfg.Labels {
+		for k, v := range t.cfg.labels {
 			lbs.Set(string(k), string(v))
 		}
 		// discover labels

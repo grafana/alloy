@@ -12,7 +12,6 @@ import (
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/featuregate"
-	"github.com/grafana/alloy/internal/loki/promtail/scrapeconfig"
 	"github.com/grafana/alloy/internal/loki/util"
 )
 
@@ -146,17 +145,17 @@ func createBookmark(args Arguments) error {
 	return nil
 }
 
-func convertConfig(arg Arguments) *scrapeconfig.WindowsEventsTargetConfig {
-	return &scrapeconfig.WindowsEventsTargetConfig{
-		Locale:               uint32(arg.Locale),
-		EventlogName:         arg.EventLogName,
-		Query:                arg.XPathQuery,
-		UseIncomingTimestamp: arg.UseIncomingTimestamp,
-		BookmarkPath:         arg.BookmarkPath,
-		PollInterval:         arg.PollInterval,
-		ExcludeEventData:     arg.ExcludeEventData,
-		ExcludeEventMessage:  arg.ExcludeEventMessage,
-		ExcludeUserData:      arg.ExcludeUserdata,
-		Labels:               util.MapToModelLabelSet(arg.Labels),
+func convertConfig(arg Arguments) tailerConfig {
+	return tailerConfig{
+		locale:               uint32(arg.Locale),
+		eventlogName:         arg.EventLogName,
+		query:                arg.XPathQuery,
+		useIncomingTimestamp: arg.UseIncomingTimestamp,
+		bookmarkPath:         arg.BookmarkPath,
+		pollInterval:         arg.PollInterval,
+		excludeEventData:     arg.ExcludeEventData,
+		excludeEventMessage:  arg.ExcludeEventMessage,
+		excludeUserData:      arg.ExcludeUserdata,
+		labels:               util.MapToModelLabelSet(arg.Labels),
 	}
 }
