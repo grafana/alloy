@@ -8,25 +8,126 @@ import (
 	"github.com/prometheus/common/model"
 )
 
+// Batch is a group of streams. Copies of a Batch share the same data, so a
+// change made through one copy is seen by all of them. Use Clone for an
+// independent copy.
 type Batch struct {
-	entryLen int
-	streams  []Stream
+	s *batchState
 }
 
 // NewBatch creates an empty Batch.
 func NewBatch() Batch {
-	return Batch{}
+	return Batch{s: &batchState{}}
 }
 
 // Add adds a stream to the batch.
 // Ownership of the stream data is transferred to the batch and it must not be
 // mutated or retained after calling Add.
 func (b *Batch) Add(stream Stream) {
-	b.add(stream)
-	b.entryLen += len(stream.Entries)
+	b.state().add(stream)
+	b.s.entryLen += len(stream.Entries)
 }
 
-func (b *Batch) add(stream Stream) {
+// AddEntry adds a single entry to the stream matching labels, creating it if it
+// does not exist yet. created is used to update the stream's oldest created
+// timestamp.
+func (b *Batch) AddEntry(labels model.LabelSet, created int64, entry push.Entry) {
+	b.state().addEntry(labels, created, entry)
+	b.s.entryLen += 1
+}
+
+// FilterMap calls fn for each entry in the batch. fn returns the entry to keep
+// and whether to keep it. If keep is false the entry is dropped. Kept entries
+// are written back, and entries whose labels change are moved to a different stream.
+func (b *Batch) FilterMap(fn func(entry Entry) (Entry, bool)) {
+	b.state().filterMap(fn)
+}
+
+// FilterMapStreams calls fn once for each stream in the batch. fn returns the
+// stream to keep and whether to keep it. If keep is false the stream and all of
+// its entries are dropped.
+func (b *Batch) FilterMapStreams(fn func(stream Stream) (Stream, bool)) {
+	b.state().filterMapStreams(fn)
+}
+
+// StreamLen returns the number of streams in the batch.
+func (b *Batch) StreamLen() int {
+	return len(b.state().streams)
+}
+
+// EntryLen returns the number of entries in the batch.
+func (b *Batch) EntryLen() int {
+	return b.state().entryLen
+}
+
+// Clone returns a clone of the batch.
+func (b *Batch) Clone() Batch {
+	s := b.state()
+	clone := &batchState{
+		streams:  make([]Stream, 0, len(s.streams)),
+		entryLen: s.entryLen,
+	}
+
+	for _, stream := range s.streams {
+		clone.streams = append(clone.streams, stream.clone())
+	}
+
+	return Batch{s: clone}
+}
+
+// CloneInto replaces the content of dst with a clone of b.
+func (b *Batch) CloneInto(dst *Batch) {
+	dst.Reset()
+	src, ds := b.state(), dst.s
+	for _, stream := range src.streams {
+		entries := ds.takeSpare()
+		for _, entry := range stream.Entries {
+			// Components can modify the structured metadata in place, so the clone needs its own copy.
+			entry.StructuredMetadata = slices.Clone(entry.StructuredMetadata)
+			entries = append(entries, entry)
+		}
+		stream.Entries = entries
+		ds.streams = append(ds.streams, stream)
+	}
+	ds.entryLen = src.entryLen
+}
+
+// Streams returns all streams in the batch.
+// The streams are still owned by the batch and must not be mutated.
+func (b *Batch) Streams() []Stream {
+	return b.state().streams
+}
+
+// Reset clears the batch so it can be reused.
+func (b *Batch) Reset() {
+	s := b.state()
+	for _, stream := range s.streams {
+		// Clear up to cap so entries cut by FilterMap do not keep their lines alive.
+		s.spare = append(s.spare, clearSlice(stream.Entries[:cap(stream.Entries)]))
+	}
+
+	s.entryLen = 0
+	// Clear up to cap so streams cut by FilterMap and FilterMapStreams do not keep their data alive.
+	s.streams = clearSlice(s.streams[:cap(s.streams)])
+}
+
+// state returns the shared state, creating it for a zero Batch.
+func (b *Batch) state() *batchState {
+	if b.s == nil {
+		b.s = &batchState{}
+	}
+	return b.s
+}
+
+type batchState struct {
+	entryLen int
+	streams  []Stream
+
+	// spare holds entry buffers kept by Reset for addEntry to reuse.
+	spare [][]push.Entry
+}
+
+func (b *batchState) add(stream Stream) {
 	i, fp := b.streamIndex(stream.Labels)
 	if i >= 0 {
 		s := &b.streams[i]
@@ -38,15 +139,7 @@ func (b *Batch) add(stream Stream) {
 	b.streams = append(b.streams, stream)
 }
 
-// AddEntry adds a single entry to the stream matching labels, creating it if it
-// does not exist yet. created is used to update the stream's oldest created
-// timestamp.
-func (b *Batch) AddEntry(labels model.LabelSet, created int64, entry push.Entry) {
-	b.addEntry(labels, created, entry)
-	b.entryLen += 1
-}
-
-func (b *Batch) addEntry(labels model.LabelSet, created int64, entry push.Entry) {
+func (b *batchState) addEntry(labels model.LabelSet, created int64, entry push.Entry) {
 	i, fp := b.streamIndex(labels)
 	if i >= 0 {
 		s := &b.streams[i]
@@ -55,14 +148,14 @@ func (b *Batch) addEntry(labels model.LabelSet, created int64, entry push.Entry)
 		return
 	}
 
-	stream := NewStreamWithCreatedUnixMicro(labels, created, entry)
+	stream := NewStreamWithCreatedUnixMicro(labels, created, append(b.takeSpare(), entry)...)
 	stream.fp = fp
 	b.streams = append(b.streams, stream)
 }
 
 // streamIndex returns the index of the stream matching labels, or -1 together
 // with the fingerprint of labels for the new stream.
-func (b *Batch) streamIndex(labels model.LabelSet) (int, model.Fingerprint) {
+func (b *batchState) streamIndex(labels model.LabelSet) (int, model.Fingerprint) {
 	// With a single stream a direct comparison is cheaper than hashing.
 	if len(b.streams) == 1 && b.streams[0].Labels.Equal(labels) {
 		return 0, b.streams[0].fp
@@ -75,10 +168,7 @@ func (b *Batch) streamIndex(labels model.LabelSet) (int, model.Fingerprint) {
 	return i, fp
 }
 
-// FilterMap calls fn for each entry in the batch. fn returns the entry to keep
-// and whether to keep it. If keep is false the entry is dropped. Kept entries
-// are written back, and entries whose labels change are moved to a different stream.
-func (b *Batch) FilterMap(fn func(entry Entry) (Entry, bool)) {
+func (b *batchState) filterMap(fn func(entry Entry) (Entry, bool)) {
 	var (
 		newLen int
 		moves  []Entry
@@ -139,10 +229,7 @@ func (b *Batch) FilterMap(fn func(entry Entry) (Entry, bool)) {
 	b.streams = b.streams[:streamDst]
 }
 
-// FilterMapStreams calls fn once for each stream in the batch. fn returns the
-// stream to keep and whether to keep it. If keep is false the stream and all of
-// its entries are dropped.
-func (b *Batch) FilterMapStreams(fn func(stream Stream) (Stream, bool)) {
+func (b *batchState) filterMapStreams(fn func(stream Stream) (Stream, bool)) {
 	var (
 		newLen int
 		// dst is where the next kept stream is written. It only moves forward when
@@ -193,41 +280,16 @@ func (b *Batch) FilterMapStreams(fn func(stream Stream) (Stream, bool)) {
 	b.entryLen = newLen
 }
 
-// StreamLen returns the number of streams in the batch.
-func (b *Batch) StreamLen() int {
-	return len(b.streams)
-}
-
-// EntryLen returns the number of entries in the batch.
-func (b *Batch) EntryLen() int {
-	return b.entryLen
-}
-
-// Clone returns a clone of the batch.
-func (b *Batch) Clone() Batch {
-	clone := Batch{
-		streams:  make([]Stream, 0, len(b.streams)),
-		entryLen: b.entryLen,
+// takeSpare returns an empty entry buffer kept by Reset, or nil if there is none.
+func (b *batchState) takeSpare() []push.Entry {
+	n := len(b.spare)
+	if n == 0 {
+		return nil
 	}
-
-	for _, stream := range b.streams {
-		clonedStream := stream.clone()
-		clone.streams = append(clone.streams, clonedStream)
-	}
-
-	return clone
-}
-
-// Streams returns all streams in the batch.
-// The streams are still owned by the batch and must not be mutated.
-func (b *Batch) Streams() []Stream {
-	return b.streams
-}
-
-// Reset clears the batch so it can be reused.
-func (b *Batch) Reset() {
-	b.entryLen = 0
-	b.streams = b.streams[:0]
+	entries := b.spare[n-1]
+	b.spare[n-1] = nil
+	b.spare = b.spare[:n-1]
+	return entries
 }
 
 // NewStream creates a Stream that owns the provided labels and entries.
@@ -286,4 +348,10 @@ func (s Stream) clone() Stream {
 		cloned.Entries = append(cloned.Entries, e)
 	}
 	return cloned
+}
+
+// clearSlice zeroes s and returns it truncated.
+func clearSlice[T any](s []T) []T {
+	clear(s)
+	return s[:0]
 }
