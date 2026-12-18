@@ -195,7 +195,8 @@ func (c *QueryDetails) emit(schema, digest, digestText, sampleText string) map[s
 	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 		logging.LevelInfo,
 		database_observability.OP_QUERY_ASSOCIATION,
-		fmt.Sprintf(`schema=%q parseable="%t" digest=%q digest_text=%q`, schema, parserErr == nil, digest, digestText),
+		fmt.Sprintf(`schema=%q parseable="%t" digest=%q %s`, schema, parserErr == nil, digest,
+			database_observability.QueryTextLogField("digest_text", digestText)),
 	)
 
 	if parserErr != nil {
