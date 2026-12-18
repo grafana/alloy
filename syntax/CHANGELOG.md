@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.5](https://github.com/grafana/alloy/compare/syntax/v0.1.4...syntax/v0.1.5) (2026-12-18)
+
+
+### Bug Fixes 🐛
+
+* **stdlib:** Return string from base64_decode ([#6791](https://github.com/grafana/alloy/issues/6791)) ([85c9bcf](https://github.com/grafana/alloy/commit/85c9bcf26a1aae01eec775b3c56bac10cd549553))
+* **syntax:** Keep whitespace inside string literals when formatting ([#7947](https://github.com/grafana/alloy/issues/7947)) ([097a554](https://github.com/grafana/alloy/commit/097a55475a022b0a23447e448f4bc916581d5e9f))
+
 ## [0.1.4](https://github.com/grafana/alloy/compare/syntax/v0.1.3...syntax/v0.1.4) (2026-12-14)
 
 
