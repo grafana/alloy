@@ -155,6 +155,8 @@ func (eh *ExponentialHistogram) Convert() configoptional.Optional[config.Exponen
 type Sum struct {
 	// Value is the required OTTL value expression used to compute the sum.
 	Value string `alloy:"value,attr"`
+	// IsMonotonic decides whether the generated metric is monotonic
+	IsMonotonic bool `alloy:"monotonic,attr,optional"`
 }
 
 func (s *Sum) Convert() configoptional.Optional[config.Sum] {
@@ -162,7 +164,8 @@ func (s *Sum) Convert() configoptional.Optional[config.Sum] {
 		return configoptional.None[config.Sum]()
 	}
 	return configoptional.Some(config.Sum{
-		Value: s.Value,
+		Value:       s.Value,
+		IsMonotonic: s.IsMonotonic,
 	})
 }
 
