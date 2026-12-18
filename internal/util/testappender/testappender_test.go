@@ -297,3 +297,63 @@ func requireAppenderData(t *testing.T, app *testappender.Appender, expect string
 	c.OpenMetrics = openMetrics
 	require.NoError(t, c.Compare(families, expect))
 }
+
+// TestAppender_MetadataOnSuffixedSeries checks that metadata sent on a _bucket,
+// _sum or _count series of a histogram or summary is filed under the metric
+// family, like the Prometheus scrape loop and AppenderV2 callers send it.
+func TestAppender_MetadataOnSuffixedSeries(t *testing.T) {
+	tt := []struct {
+		name       string
+		series     []string // Series to append, as __name__ values.
+		metadataOn string   // The series the metadata is sent on.
+		typ        model.MetricType
+		wantFamily string
+	}{
+		{
+			name:       "gauge",
+			series:     []string{"http_requests_inflight"},
+			metadataOn: "http_requests_inflight",
+			typ:        model.MetricTypeGauge,
+			wantFamily: "http_requests_inflight",
+		},
+		{
+			name:       "histogram on _sum",
+			series:     []string{"http_request_duration_seconds_sum", "http_request_duration_seconds_count"},
+			metadataOn: "http_request_duration_seconds_sum",
+			typ:        model.MetricTypeHistogram,
+			wantFamily: "http_request_duration_seconds",
+		},
+		{
+			name:       "summary on _count",
+			series:     []string{"rpc_server_duration_seconds_sum", "rpc_server_duration_seconds_count"},
+			metadataOn: "rpc_server_duration_seconds_count",
+			typ:        model.MetricTypeSummary,
+			wantFamily: "rpc_server_duration_seconds",
+		},
+		{
+			name:       "gauge whose name ends in _count",
+			series:     []string{"jobs_processed_count"},
+			metadataOn: "jobs_processed_count",
+			typ:        model.MetricTypeGauge,
+			wantFamily: "jobs_processed_count",
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var app testappender.Appender
+			for _, name := range tc.series {
+				_, err := app.Append(0, labels.FromStrings("__name__", name, "job", "checkout"), 60, 1)
+				require.NoError(t, err)
+			}
+			_, err := app.UpdateMetadata(0, labels.FromStrings("__name__", tc.metadataOn, "job", "checkout"), metadata.Metadata{Type: tc.typ})
+			require.NoError(t, err)
+			require.NoError(t, app.Commit())
+
+			families, err := app.MetricFamilies()
+			require.NoError(t, err)
+			require.Len(t, families, 1)
+			require.Equal(t, tc.wantFamily, families[0].GetName())
+		})
+	}
+}
