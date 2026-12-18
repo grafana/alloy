@@ -49,6 +49,7 @@ func TestBookmarkUpdate(t *testing.T) {
 	handle := loki.NewLogsReceiver()
 	tl, err := newTailer(logging.NewSlogNop(), handle, nil, cfg, 1000*time.Millisecond)
 	require.NoError(t, err)
+	tl.Start()
 
 	tm := time.Now().Format(time.RFC3339Nano)
 	err = wlog.Info(2, tm)

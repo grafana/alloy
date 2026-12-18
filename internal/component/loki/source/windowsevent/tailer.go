@@ -5,6 +5,7 @@
 package windowsevent
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -52,12 +53,13 @@ type tailer struct {
 	cfg           tailerConfig
 
 	// bookmark to save positions.
-	bm      *bookMark
-	fetcher *win_eventlog.EventFetcher
+	bm                 *bookMark
+	bookmarkSyncPeriod time.Duration
+	fetcher            *win_eventlog.EventFetcher
 
-	done chan struct{}
-	wg   sync.WaitGroup
-	err  error
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
 }
 
 // newTailer creates a new windows event tailer, that will fetch windows event logs.
@@ -83,14 +85,18 @@ func newTailer(
 		cfg.query = "*"
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+
 	t := &tailer{
-		done:          make(chan struct{}),
-		cfg:           cfg,
-		bm:            bm,
-		relabelConfig: relabel,
-		logger:        logger,
-		handler:       handler,
-		fetcher:       win_eventlog.NewEventFetcher(),
+		cfg:                cfg,
+		bm:                 bm,
+		bookmarkSyncPeriod: bookmarkSyncPeriod,
+		relabelConfig:      relabel,
+		logger:             logger,
+		handler:            handler,
+		fetcher:            win_eventlog.NewEventFetcher(),
+		ctx:                ctx,
+		cancel:             cancel,
 	}
 
 	var subsHandle win_eventlog.EvtHandle
@@ -109,9 +115,19 @@ func newTailer(
 		t.cfg.pollInterval = 3 * time.Second
 	}
 
-	t.wg.Go(t.loop)
-	t.wg.Go(func() { t.updateBookmark(bookmarkSyncPeriod) })
 	return t, nil
+}
+
+func (t *tailer) Start() {
+	t.wg.Go(t.loop)
+	t.wg.Go(t.updateBookmark)
+}
+
+func (t *tailer) Stop() {
+	t.cancel()
+	t.wg.Wait()
+	t.saveBookmarkPosition()
+	win_eventlog.Close([]win_eventlog.EvtHandle{t.subscription, t.bm.handle})
 }
 
 // loop fetches new events and send them to via the Loki client.
@@ -126,12 +142,10 @@ func (t *tailer) loop() {
 			events, handles, err := t.fetcher.FetchEvents(t.subscription, t.cfg.locale)
 			if err != nil {
 				if err != win_eventlog.ERROR_NO_MORE_ITEMS {
-					t.err = err
 					t.logger.Error("error fetching events", "err", err)
 				}
 				break loop
 			}
-			t.err = nil
 			// we have received events to handle.
 			for _, entry := range t.renderEntries(events) {
 				t.handler.Chan() <- entry
@@ -139,7 +153,6 @@ func (t *tailer) loop() {
 			if len(handles) != 0 {
 				err = t.bm.update(handles[len(handles)-1])
 				if err != nil {
-					t.err = err
 					t.logger.Error("error updating in-memory bookmark", "err", err)
 				}
 			}
@@ -147,22 +160,22 @@ func (t *tailer) loop() {
 		}
 		// no more messages we wait for next poll timer tick.
 		select {
-		case <-t.done:
+		case <-t.ctx.Done():
 			return
 		case <-interval.C:
 		}
 	}
 }
 
-func (t *tailer) updateBookmark(bookmarkSyncPeriod time.Duration) {
-	bookmarkTick := time.NewTicker(bookmarkSyncPeriod)
+func (t *tailer) updateBookmark() {
+	bookmarkTick := time.NewTicker(t.bookmarkSyncPeriod)
 	defer bookmarkTick.Stop()
 
 	for {
 		select {
 		case <-bookmarkTick.C:
 			t.saveBookmarkPosition()
-		case <-t.done:
+		case <-t.ctx.Done():
 			return
 		}
 	}
@@ -170,7 +183,6 @@ func (t *tailer) updateBookmark(bookmarkSyncPeriod time.Duration) {
 
 func (t *tailer) saveBookmarkPosition() {
 	if err := t.bm.save(); err != nil {
-		t.err = err
 		t.logger.Error("error saving bookmark", "err", err)
 	}
 }
@@ -228,11 +240,4 @@ func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 		res = append(res, entry)
 	}
 	return res
-}
-
-func (t *tailer) Stop() error {
-	close(t.done)
-	t.wg.Wait()
-	t.saveBookmarkPosition()
-	return t.err
 }
