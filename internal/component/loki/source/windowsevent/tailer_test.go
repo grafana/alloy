@@ -5,12 +5,12 @@ package windowsevent
 import (
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 	"go.uber.org/goleak"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/eventlog"
