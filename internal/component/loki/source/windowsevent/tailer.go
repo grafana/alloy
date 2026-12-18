@@ -157,12 +157,17 @@ func (t *tailer) loop() {
 
 // renderEntries renders Loki entries from windows event logs
 func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
-	res := make([]loki.Entry, 0, len(events))
-	lbs := labels.NewBuilder(labels.EmptyLabels())
-	for _, event := range events {
-		entry := loki.NewEntry(make(model.LabelSet), push.Entry{})
+	var (
+		br  = labels.NewBuilder(labels.EmptyLabels())
+		res = make([]loki.Entry, 0, len(events))
+	)
 
+	for _, event := range events {
+		br.Reset(labels.EmptyLabels())
+
+		entry := loki.NewEntry(make(model.LabelSet), push.Entry{})
 		entry.Timestamp = time.Now()
+
 		if t.cfg.useIncomingTimestamp {
 			timeStamp, err := time.Parse(time.RFC3339Nano, fmt.Sprintf("%v", event.TimeCreated.SystemTime))
 			if err != nil {
@@ -171,24 +176,24 @@ func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 				entry.Timestamp = timeStamp
 			}
 		}
+
 		// Add constant labels
 		for k, v := range t.cfg.labels {
-			lbs.Set(string(k), string(v))
+			br.Set(string(k), string(v))
 		}
+
 		// discover labels
 		if channel := model.LabelValue(event.Channel); channel != "" && channel.IsValid() {
-			lbs.Set("channel", event.Channel)
+			br.Set("channel", event.Channel)
 		}
 		if computer := model.LabelValue(event.Computer); computer != "" && computer.IsValid() {
-			lbs.Set("computer", event.Computer)
+			br.Set("computer", event.Computer)
 		}
+
 		// apply relabelings.
-		lb := labels.NewBuilder(lbs.Labels())
-		var processed labels.Labels
-		if relabel.ProcessBuilder(lb, t.relabelConfig...) {
-			processed = lb.Labels()
-		} else {
-			processed = labels.EmptyLabels()
+		processed := labels.EmptyLabels()
+		if relabel.ProcessBuilder(br, t.relabelConfig...) {
+			processed = br.Labels()
 		}
 
 		processed.Range(func(l labels.Label) {
