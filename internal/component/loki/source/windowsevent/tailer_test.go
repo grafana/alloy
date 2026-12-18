@@ -118,7 +118,7 @@ func TestTailer(t *testing.T) {
 		}
 
 		fetcher := &failingFetcher{
-			fetcher: win_eventlog.NewEventFetcher(),
+			fetcher: win_eventlog.NewEventFetcher(logging.NewSlogNop()),
 			failed:  make(chan struct{}),
 		}
 		recv := loki.NewLogsReceiver()

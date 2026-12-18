@@ -74,7 +74,7 @@ func newTailer(
 	cfg tailerConfig,
 ) (*tailer, error) {
 
-	return newTailerWithFetcher(logger, fanout, cfg, win_eventlog.NewEventFetcher())
+	return newTailerWithFetcher(logger, fanout, cfg, win_eventlog.NewEventFetcher(logger))
 }
 
 func newTailerWithFetcher(
