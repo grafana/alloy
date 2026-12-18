@@ -41,7 +41,7 @@ type Component struct {
 
 	mut    sync.Mutex
 	args   Arguments
-	target *Target
+	tailer *tailer
 }
 
 // New creates a new loki.source.windowsevent component.
@@ -66,8 +66,8 @@ func (c *Component) Run(ctx context.Context) error {
 		loki.Drain(c.handle, c.fanout, loki.DefaultDrainTimeout, func() {
 			c.mut.Lock()
 			defer c.mut.Unlock()
-			if c.target != nil {
-				_ = c.target.Stop()
+			if c.tailer != nil {
+				_ = c.tailer.Stop()
 			}
 
 		})
@@ -96,9 +96,9 @@ func (c *Component) Update(args component.Arguments) error {
 		return err
 	}
 
-	// Stop the original target.
-	if c.target != nil {
-		err := c.target.Stop()
+	// Stop the original tailer.
+	if c.tailer != nil {
+		err := c.tailer.Stop()
 		if err != nil {
 			return err
 		}
@@ -106,12 +106,12 @@ func (c *Component) Update(args component.Arguments) error {
 
 	// Same as the loki.source.file sync position period
 	bookmarkSyncPeriod := 10 * time.Second
-	winTarget, err := NewTarget(c.opts.Logger, c.handle, nil, convertConfig(newArgs), bookmarkSyncPeriod)
+	tl, err := newTailer(c.opts.Logger, c.handle, nil, convertConfig(newArgs), bookmarkSyncPeriod)
 	if err != nil {
 		return err
 	}
 
-	c.target = winTarget
+	c.tailer = tl
 
 	c.args = newArgs
 	return nil

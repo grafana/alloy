@@ -138,6 +138,6 @@ func TestLegacyBookmarkConversion(t *testing.T) {
 	// The New function will convert via calling update.
 	require.True(t, string(dd) == bookmarkText)
 
-	// Run the component and cancel it to stop the target that was started in New()
+	// Run the component and cancel it to stop the tailer that was started in New()
 	stopAndDrain(componenttest.RunInBackground(t, c.Run), rec)
 }
