@@ -13,7 +13,6 @@ import (
 	"github.com/grafana/dskit/backoff"
 	"github.com/grafana/loki/pkg/push"
 	"github.com/prometheus/common/model"
-	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/loki/source/windowsevent/win_eventlog"
@@ -193,11 +192,7 @@ func (t *tailer) tail() {
 
 // sendEvents converts events to Loki entries and sends them one by one. It returns an error if the tailer is stopped while sending.
 func (t *tailer) sendEvents(events []win_eventlog.Event) error {
-	br := labels.NewBuilder(labels.EmptyLabels())
-
 	for _, event := range events {
-		br.Reset(labels.EmptyLabels())
-
 		entry := loki.NewEntry(make(model.LabelSet), push.Entry{})
 		entry.Timestamp = time.Now()
 
@@ -212,23 +207,19 @@ func (t *tailer) sendEvents(events []win_eventlog.Event) error {
 
 		// Add constant labels
 		for k, v := range t.cfg.labels {
-			br.Set(string(k), string(v))
+			if v == "" || strings.HasPrefix(string(k), "__") {
+				continue
+			}
+			entry.Labels[k] = v
 		}
 
 		// discover labels
 		if channel := model.LabelValue(event.Channel); channel != "" && channel.IsValid() {
-			br.Set("channel", event.Channel)
+			entry.Labels["channel"] = channel
 		}
 		if computer := model.LabelValue(event.Computer); computer != "" && computer.IsValid() {
-			br.Set("computer", event.Computer)
+			entry.Labels["computer"] = computer
 		}
-
-		br.Labels().Range(func(l labels.Label) {
-			if strings.HasPrefix(l.Name, "__") {
-				return
-			}
-			entry.Labels[model.LabelName(l.Name)] = model.LabelValue(l.Value)
-		})
 
 		line, err := formatLine(t.cfg, event)
 		if err != nil {
