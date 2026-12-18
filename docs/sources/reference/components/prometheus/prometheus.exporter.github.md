@@ -38,7 +38,7 @@ You can use the following arguments with `prometheus.exporter.github`:
 | `github_app_id`               | `number`       | The GitHub App ID for authentication.                            |                            | no       |
 | `github_app_installation_id`  | `number`       | The GitHub App installation ID for authentication.               |                            | no       |
 | `github_app_key_path`         | `string`       | Path to the GitHub App private key file.                         |                            | no       |
-| `github_rate_limit`           | `number`       | Threshold for GitHub App rate limit to trigger re-authentication.| `15000`                    | no       |
+| `github_rate_limit`           | `number`       | Remaining GitHub App core rate limit that triggers a new client. | `15000`                    | no       |
 | `organizations`               | `list(string)` | GitHub organizations for which to collect metrics.               |                            | no       |
 | `repositories`                | `list(string)` | GitHub repositories for which to collect metrics.                |                            | no       |
 | `users`                       | `list(string)` | A list of GitHub users for which to collect metrics.             |                            | no       |
@@ -52,6 +52,8 @@ To allow more API requests, configure either token or GitHub App authentication.
 
 - **Token authentication**: Set `api_token` or `api_token_file` with a personal access token or classic token.
 - **GitHub App authentication**: Set `github_app_id`, `github_app_installation_id`, and `github_app_key_path` to authenticate as a GitHub App.
+  The component refreshes the installation token before it expires.
+  `github_rate_limit` applies only to GitHub App authentication.
 
 When you set both, `api_token` takes precedence over `api_token_file`.
 

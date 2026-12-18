@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
+	"strings"
 
 	gh_config "github.com/githubexporter/github-exporter/config"
 	"github.com/githubexporter/github-exporter/exporter"
@@ -87,15 +89,28 @@ func init() {
 
 // New creates a new github_exporter integration.
 func New(logger *slog.Logger, c *Config) (integrations.Integration, error) {
-	conf := gh_config.Config{}
-	err := conf.SetAPIURL(c.APIURL)
+	apiURL, err := url.Parse(c.APIURL)
 	if err != nil {
 		logger.Error("api url is invalid", "err", err)
 		return nil, err
 	}
-	conf.SetRepositories(c.Repositories)
-	conf.SetOrganisations(c.Organizations)
-	conf.SetUsers(c.Users)
+
+	// The upstream exporter normally fills in these defaults from environment
+	// variables. Set them explicitly, since some zero values (like a
+	// concurrency of 0) would stop the exporter from collecting anything.
+	conf := gh_config.Config{
+		APIURL:                   apiURL,
+		Repositories:             c.Repositories,
+		Organisations:            c.Organizations,
+		Users:                    c.Users,
+		GitHubResultsPerPage:     100,
+		GitHubRateLimitEnabled:   true,
+		FetchRepoReleasesEnabled: true,
+		FetchOrgsConcurrency:     1,
+		FetchOrgReposConcurrency: 1,
+		FetchReposConcurrency:    1,
+		FetchUsersConcurrency:    1,
+	}
 
 	// Determine authentication method and validate
 	hasTokenAuth := c.APIToken != "" || c.APITokenFile != ""
@@ -106,40 +121,43 @@ func New(logger *slog.Logger, c *Config) (integrations.Integration, error) {
 		return nil, err
 	}
 
-	// Configure GitHub App authentication if required fields are present
-	if hasGitHubAppAuth {
+	switch {
+	case hasGitHubAppAuth:
 		logger.Debug("github authentication method", "method", "GitHub App")
-		conf.SetGitHubApp(true)
-		conf.SetGitHubAppKeyPath(c.GitHubAppKeyPath)
-		conf.SetGitHubAppId(c.GitHubAppID)
-		conf.SetGitHubAppInstallationId(c.GitHubAppInstallationID)
-		conf.SetGitHubRateLimit(c.GitHubRateLimit)
-		err = conf.SetAPITokenFromGitHubApp()
-		if err != nil {
-			logger.Error("unable to authenticate with GitHub App", "err", err)
-			return nil, err
+		conf.GitHubApp = true
+		conf.GitHubAppConfig = &gh_config.GitHubAppConfig{
+			GitHubAppKeyPath:        c.GitHubAppKeyPath,
+			GitHubAppID:             c.GitHubAppID,
+			GitHubAppInstallationID: c.GitHubAppInstallationID,
 		}
-	} else if c.APIToken != "" {
+		// The threshold only applies to GitHub App authentication. With token
+		// authentication the exporter can't refresh the token, and would log a
+		// warning on every scrape.
+		conf.GitHubRateLimit = c.GitHubRateLimit
+	case c.APIToken != "":
 		logger.Debug("github authentication method", "method", "API Token")
-
-		conf.SetAPIToken(string(c.APIToken))
-	} else if c.APITokenFile != "" {
+		conf.GithubToken = string(c.APIToken)
+	case c.APITokenFile != "":
 		logger.Debug("github authentication method", "method", "API Token File")
-		err = conf.SetAPITokenFromFile(c.APITokenFile)
+		token, err := os.ReadFile(c.APITokenFile)
 		if err != nil {
 			logger.Error("unable to load GitHub API token from file", "err", err)
-			return nil, err
+			return nil, fmt.Errorf("reading GitHub token from file: %w", err)
 		}
+		conf.GithubToken = strings.TrimSpace(string(token))
 	}
 
-	ghExporter := exporter.Exporter{
-		APIMetrics: exporter.AddMetrics(),
-		Config:     conf,
+	// The GitHub App transport mints installation tokens on demand and
+	// refreshes them before they expire.
+	ghExporter, err := exporter.NewExporter(&conf)
+	if err != nil {
+		logger.Error("unable to create GitHub client", "err", err)
+		return nil, err
 	}
 
 	return integrations.NewCollectorIntegration(
 		c.Name(),
 		integrations.WithLogger(logger),
-		integrations.WithCollectors(&ghExporter),
+		integrations.WithCollectors(ghExporter),
 	), nil
 }
