@@ -48,7 +48,7 @@ func TestBookmarkUpdate(t *testing.T) {
 	}
 
 	handle := loki.NewLogsReceiver()
-	winTarget, err := NewTarget(logging.NewSlogNop(), handle, nil, scrapeConfig, 1000*time.Millisecond)
+	tl, err := newTailer(logging.NewSlogNop(), handle, nil, scrapeConfig, 1000*time.Millisecond)
 	require.NoError(t, err)
 
 	tm := time.Now().Format(time.RFC3339Nano)
@@ -61,7 +61,7 @@ func TestBookmarkUpdate(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		require.FailNow(t, "failed waiting for event")
 	}
-	winTarget.Stop()
+	tl.Stop()
 
 	require.NoError(t, wlog.Close())
 

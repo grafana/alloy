@@ -22,7 +22,7 @@ import (
 	"github.com/grafana/alloy/internal/loki/promtail/scrapeconfig"
 )
 
-type Target struct {
+type tailer struct {
 	subscription  win_eventlog.EvtHandle
 	handler       loki.LogsReceiver
 	cfg           *scrapeconfig.WindowsEventsTargetConfig
@@ -37,14 +37,14 @@ type Target struct {
 	err  error
 }
 
-// NewTarget create a new windows targets, that will fetch windows event logs and send them to Loki.
-func NewTarget(
+// newTailer creates a new windows event tailer, that will fetch windows event logs and send them to Loki.
+func newTailer(
 	logger *slog.Logger,
 	handler loki.LogsReceiver,
 	relabel []*relabel.Config,
 	cfg *scrapeconfig.WindowsEventsTargetConfig,
 	bookmarkSyncPeriod time.Duration,
-) (*Target, error) {
+) (*tailer, error) {
 	sigEvent, err := windows.CreateEvent(nil, 0, 0, nil)
 	if err != nil {
 		return nil, err
@@ -56,7 +56,7 @@ func NewTarget(
 		return nil, fmt.Errorf("failed to create bookmark using path=%s: %w", cfg.BookmarkPath, err)
 	}
 
-	t := &Target{
+	t := &tailer{
 		done:          make(chan struct{}),
 		cfg:           cfg,
 		bm:            bm,
@@ -92,7 +92,7 @@ func NewTarget(
 }
 
 // loop fetches new events and send them to via the Loki client.
-func (t *Target) loop() {
+func (t *tailer) loop() {
 	interval := time.NewTicker(t.cfg.PollInterval)
 	defer interval.Stop()
 
@@ -131,7 +131,7 @@ func (t *Target) loop() {
 	}
 }
 
-func (t *Target) updateBookmark(bookmarkSyncPeriod time.Duration) {
+func (t *tailer) updateBookmark(bookmarkSyncPeriod time.Duration) {
 	bookmarkTick := time.NewTicker(bookmarkSyncPeriod)
 	defer bookmarkTick.Stop()
 
@@ -145,7 +145,7 @@ func (t *Target) updateBookmark(bookmarkSyncPeriod time.Duration) {
 	}
 }
 
-func (t *Target) saveBookmarkPosition() {
+func (t *tailer) saveBookmarkPosition() {
 	if err := t.bm.save(); err != nil {
 		t.err = err
 		t.logger.Error("error saving bookmark", "err", err)
@@ -153,7 +153,7 @@ func (t *Target) saveBookmarkPosition() {
 }
 
 // renderEntries renders Loki entries from windows event logs
-func (t *Target) renderEntries(events []win_eventlog.Event) []loki.Entry {
+func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 	res := make([]loki.Entry, 0, len(events))
 	lbs := labels.NewBuilder(labels.EmptyLabels())
 	for _, event := range events {
@@ -207,7 +207,7 @@ func (t *Target) renderEntries(events []win_eventlog.Event) []loki.Entry {
 	return res
 }
 
-func (t *Target) Stop() error {
+func (t *tailer) Stop() error {
 	close(t.done)
 	t.wg.Wait()
 	t.saveBookmarkPosition()
