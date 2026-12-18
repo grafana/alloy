@@ -3,6 +3,7 @@
 package windowsevent
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -42,24 +43,27 @@ type tailerConfig struct {
 }
 
 type tailer struct {
-	subscription win_eventlog.EvtHandle
-	handler      loki.LogsReceiver
-	cfg          tailerConfig
 	logger       *slog.Logger
+	fanout       *loki.Fanout
+	subscription win_eventlog.EvtHandle
+	cfg          tailerConfig
 
-	bm      *bookMark // bookmark to save positions.
+	// bookmark to save positions.
+	bm      *bookMark
 	fetcher *win_eventlog.EventFetcher
 
-	done chan struct{}
-	wg   sync.WaitGroup
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
 }
 
-// newTailer creates a new windows event tailer, that will fetch windows event logs and send them to Loki.
+// newTailer creates a new windows event tailer, that will fetch windows event logs.
 func newTailer(
 	logger *slog.Logger,
-	handler loki.LogsReceiver,
+	fanout *loki.Fanout,
 	cfg tailerConfig,
 ) (*tailer, error) {
+
 	bm, err := newBookMark(cfg.bookmarkPath, logger, cfg.bookmarkSyncPeriod)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create bookmark using path=%s: %w", cfg.bookmarkPath, err)
@@ -69,27 +73,27 @@ func newTailer(
 		cfg.query = "*"
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+
 	t := &tailer{
-		done:    make(chan struct{}),
 		cfg:     cfg,
 		bm:      bm,
 		logger:  logger,
-		handler: handler,
+		fanout:  fanout,
 		fetcher: win_eventlog.NewEventFetcher(logger),
+		ctx:     ctx,
+		cancel:  cancel,
 	}
 
-	var subsHandle win_eventlog.EvtHandle
 	if bm.isEmpty() {
-		subsHandle, err = win_eventlog.EvtSubscribe(logger, cfg.eventlogName, cfg.query)
+		t.subscription, err = win_eventlog.EvtSubscribe(logger, cfg.eventlogName, cfg.query)
 	} else {
-		subsHandle, err = win_eventlog.EvtSubscribeWithBookmark(logger, cfg.eventlogName, cfg.query, bm.handle)
+		t.subscription, err = win_eventlog.EvtSubscribeWithBookmark(logger, cfg.eventlogName, cfg.query, bm.handle)
 	}
-
 	if err != nil {
 		bm.Stop()
 		return nil, fmt.Errorf("error subscribing to windows events: %w", err)
 	}
-	t.subscription = subsHandle
 
 	if t.cfg.pollInterval == 0 {
 		t.cfg.pollInterval = 3 * time.Second
@@ -99,43 +103,36 @@ func newTailer(
 	return t, nil
 }
 
-// loop fetches new events and send them to via the Loki client.
+// loop reads events from the subscription until the tailer is stopped.
 func (t *tailer) loop() {
-	interval := time.NewTicker(t.cfg.pollInterval)
-	defer interval.Stop()
-
 	for {
-	loop:
-		for {
-			// fetch events until there's no more.
-			events, handles, err := t.fetcher.FetchEvents(t.subscription, t.cfg.locale)
-			if err != nil {
-				if err != win_eventlog.ERROR_NO_MORE_ITEMS {
-					t.logger.Error("error fetching events", "err", err)
-				}
-				break loop
+		events, handles, err := t.fetcher.FetchEvents(t.subscription, t.cfg.locale)
+		if err != nil {
+			if err != win_eventlog.ERROR_NO_MORE_ITEMS {
+				t.logger.Error("error fetching events", "err", err)
 			}
-			// we have received events to handle.
-			for _, entry := range t.renderEntries(events) {
-				t.handler.Chan() <- entry
+			select {
+			case <-t.ctx.Done():
+				return
+			case <-time.After(t.cfg.pollInterval):
 			}
-			if len(handles) != 0 {
-				t.bm.update(handles[len(handles)-1])
-			}
+			continue
+		}
+
+		if err := t.sendEvents(events); err != nil {
+			// Stopped while sending, the bookmark stays at the last fully sent batch.
 			win_eventlog.Close(handles)
-		}
-		// no more messages we wait for next poll timer tick.
-		select {
-		case <-t.done:
 			return
-		case <-interval.C:
 		}
+		if len(handles) != 0 {
+			t.bm.update(handles[len(handles)-1])
+		}
+		win_eventlog.Close(handles)
 	}
 }
 
-// renderEntries renders Loki entries from windows event logs
-func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
-	res := make([]loki.Entry, 0, len(events))
+// sendEvents converts events to Loki entries and sends them one by one. It returns an error if the tailer is stopped while sending.
+func (t *tailer) sendEvents(events []win_eventlog.Event) error {
 	for _, event := range events {
 		entry := loki.NewEntry(make(model.LabelSet), push.Entry{})
 		entry.Timestamp = time.Now()
@@ -171,13 +168,16 @@ func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 			continue
 		}
 		entry.Line = line
-		res = append(res, entry)
+
+		if err := t.fanout.Send(t.ctx, entry); err != nil {
+			return err
+		}
 	}
-	return res
+	return nil
 }
 
 func (t *tailer) Stop() {
-	close(t.done)
+	t.cancel()
 	t.wg.Wait()
 	t.bm.Stop()
 }
