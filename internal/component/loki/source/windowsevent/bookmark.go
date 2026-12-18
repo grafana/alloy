@@ -23,7 +23,6 @@ import (
 
 type bookMark struct {
 	handle win_eventlog.EvtHandle
-	isNew  bool
 	path   string
 	buf    []byte
 
@@ -46,7 +45,6 @@ func newBookMark(path string, logger *slog.Logger, syncPeriod time.Duration) (*b
 	b := &bookMark{
 		handle: handle,
 		path:   path,
-		isNew:  fileString == "",
 		// 16kb buffer for rendering bookmark
 		buf:         make([]byte, 16<<10),
 		bookmarkStr: uberAtomic.NewString(fileString),
@@ -123,6 +121,11 @@ func (b *bookMark) update(event win_eventlog.EvtHandle) {
 		return
 	}
 	b.bookmarkStr.Store(newBookmark)
+}
+
+// isEmpty reports whether no position has been loaded or recorded yet.
+func (b *bookMark) isEmpty() bool {
+	return b.bookmarkStr.Load() == ""
 }
 
 // save Saves the bookmark at the current event position.

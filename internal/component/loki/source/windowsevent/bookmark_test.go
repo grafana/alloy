@@ -23,7 +23,7 @@ func TestNewBookMarkKeepsSavedPosition(t *testing.T) {
 	require.NoError(t, err)
 	defer bm.Stop()
 
-	require.False(t, bm.isNew)
+	require.False(t, bm.isEmpty())
 	require.Equal(t, saved, bm.bookmarkStr.Load())
 
 	// Saving before a new event has been read keeps the loaded position.
@@ -41,6 +41,6 @@ func TestNewBookMarkInvalidContent(t *testing.T) {
 	require.NoError(t, err)
 	defer bm.Stop()
 
-	require.True(t, bm.isNew)
+	require.True(t, bm.isEmpty())
 	require.Equal(t, "", bm.bookmarkStr.Load())
 }

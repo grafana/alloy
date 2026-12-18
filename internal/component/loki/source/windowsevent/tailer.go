@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grafana/dskit/backoff"
 	"github.com/grafana/loki/pkg/push"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -19,6 +20,11 @@ import (
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/loki/source/windowsevent/win_eventlog"
 )
+
+var restartBackoff = backoff.Config{
+	MinBackoff: time.Second,
+	MaxBackoff: time.Minute,
+}
 
 type tailerConfig struct {
 	// LCID used to render event messages, 0 uses the default Windows locale.
@@ -54,11 +60,15 @@ type tailer struct {
 
 	// bookmark to save positions.
 	bm      *bookMark
-	fetcher *win_eventlog.EventFetcher
+	fetcher eventFetcher
 
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+}
+
+type eventFetcher interface {
+	FetchEvents(subsHandle win_eventlog.EvtHandle, lang uint32) ([]win_eventlog.Event, []win_eventlog.EvtHandle, error)
 }
 
 // newTailer creates a new windows event tailer, that will fetch windows event logs.
@@ -67,6 +77,16 @@ func newTailer(
 	fanout *loki.Fanout,
 	relabel []*relabel.Config,
 	cfg tailerConfig,
+) (*tailer, error) {
+	return newTailerWithFetcher(logger, fanout, relabel, cfg, win_eventlog.NewEventFetcher())
+}
+
+func newTailerWithFetcher(
+	logger *slog.Logger,
+	fanout *loki.Fanout,
+	relabel []*relabel.Config,
+	cfg tailerConfig,
+	fetcher eventFetcher,
 ) (*tailer, error) {
 	sigEvent, err := windows.CreateEvent(nil, 0, 0, nil)
 	if err != nil {
@@ -91,23 +111,15 @@ func newTailer(
 		relabelConfig: relabel,
 		logger:        logger,
 		fanout:        fanout,
-		fetcher:       win_eventlog.NewEventFetcher(),
+		fetcher:       fetcher,
 		ctx:           ctx,
 		cancel:        cancel,
 	}
 
-	var subsHandle win_eventlog.EvtHandle
-	if bm.isNew {
-		subsHandle, err = win_eventlog.EvtSubscribe(logger, cfg.eventlogName, cfg.query)
-	} else {
-		subsHandle, err = win_eventlog.EvtSubscribeWithBookmark(logger, cfg.eventlogName, cfg.query, bm.handle)
-	}
-
-	if err != nil {
+	if err := t.subscribe(); err != nil {
 		bm.Stop()
 		return nil, fmt.Errorf("error subscribing to windows events: %w", err)
 	}
-	t.subscription = subsHandle
 
 	if t.cfg.pollInterval == 0 {
 		t.cfg.pollInterval = 3 * time.Second
@@ -117,38 +129,75 @@ func newTailer(
 	return t, nil
 }
 
-// loop fetches new events and send them to via the Loki client.
+// subscribe subscribes from the bookmark, or to future events if no position
+// has been recorded yet.
+func (t *tailer) subscribe() error {
+	var err error
+	if t.bm.isEmpty() {
+		t.subscription, err = win_eventlog.EvtSubscribe(t.logger, t.cfg.eventlogName, t.cfg.query)
+	} else {
+		t.subscription, err = win_eventlog.EvtSubscribeWithBookmark(t.logger, t.cfg.eventlogName, t.cfg.query, t.bm.handle)
+	}
+	return err
+}
+
 func (t *tailer) loop() {
-	interval := time.NewTicker(t.cfg.pollInterval)
-	defer interval.Stop()
+	bo := backoff.New(t.ctx, restartBackoff)
+
+	for bo.Ongoing() {
+		// newTailer subscribes before starting the loop, so this only runs after
+		// a subscription has failed.
+		if t.subscription == 0 {
+			if err := t.subscribe(); err != nil {
+				t.logger.Error("error resubscribing to windows events", "err", err)
+				bo.Wait()
+				continue
+			}
+		}
+
+		start := time.Now()
+		t.tail()
+		// Only short-lived subscriptions can cause a tight resubscribe loop, so a
+		// subscription that outlived the maximum backoff resets it.
+		if time.Since(start) >= restartBackoff.MaxBackoff {
+			bo.Reset()
+		}
+		bo.Wait()
+	}
+}
+
+// tail reads events from the current subscription until fetching fails or the
+// tailer is stopped, then closes the subscription.
+func (t *tailer) tail() {
+	defer func() {
+		_ = win_eventlog.Close([]win_eventlog.EvtHandle{t.subscription})
+		t.subscription = 0
+	}()
 
 	for {
-	loop:
-		for {
-			// fetch events until there's no more.
-			events, handles, err := t.fetcher.FetchEvents(t.subscription, t.cfg.locale)
-			if err != nil {
-				if err != win_eventlog.ERROR_NO_MORE_ITEMS {
-					t.logger.Error("error fetching events", "err", err)
-				}
-				break loop
-			}
-			if err := t.sendEvents(events); err != nil {
-				// Stopped while sending, the bookmark stays at the last fully sent batch.
-				win_eventlog.Close(handles)
+		events, handles, err := t.fetcher.FetchEvents(t.subscription, t.cfg.locale)
+		if err == win_eventlog.ERROR_NO_MORE_ITEMS {
+			select {
+			case <-t.ctx.Done():
 				return
+			case <-time.After(t.cfg.pollInterval):
 			}
-			if len(handles) != 0 {
-				t.bm.update(handles[len(handles)-1])
-			}
-			win_eventlog.Close(handles)
+			continue
 		}
-		// no more messages we wait for next poll timer tick.
-		select {
-		case <-t.ctx.Done():
+		if err != nil {
+			t.logger.Error("error fetching events, resubscribing", "err", err)
 			return
-		case <-interval.C:
 		}
+
+		if err := t.sendEvents(events); err != nil {
+			// Stopped while sending, the bookmark stays at the last fully sent batch.
+			win_eventlog.Close(handles)
+			return
+		}
+		if len(handles) != 0 {
+			t.bm.update(handles[len(handles)-1])
+		}
+		win_eventlog.Close(handles)
 	}
 }
 
@@ -216,5 +265,4 @@ func (t *tailer) Stop() {
 	t.cancel()
 	t.wg.Wait()
 	t.bm.Stop()
-	win_eventlog.Close([]win_eventlog.EvtHandle{t.subscription})
 }
