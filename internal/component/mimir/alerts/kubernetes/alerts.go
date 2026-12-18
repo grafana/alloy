@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/blang/semver/v4"
 	alertmgr_cfg "github.com/grafana/alloy/internal/mimir/alertmanager"
 	"github.com/grafana/dskit/backoff"
 	coreListers "k8s.io/client-go/listers/core/v1"
@@ -78,6 +79,8 @@ type Component struct {
 	matcherStrategy monitoringv1.AlertmanagerConfigMatcherStrategyType
 	// Namespace that is used for OnNamespaceExceptForAlertmanagerNamespace matcher strategy
 	alertmanagerNamespace string
+	// Alertmanager version which the generated configuration is for.
+	alertmanagerVersion semver.Version
 	// A Prometheus Operator client via which "AlertmanagerConfigs" are retrieved from the Kubernetes API.
 	promClient promVersioned.Interface
 	// The event processor that watches for changes in the Kubernetes API and updates the Mimir Alertmanager configs.
@@ -312,6 +315,11 @@ func (c *Component) init() error {
 		return fmt.Errorf("alertmanagerconfig_matcher: when strategy is set to OnNamespaceExceptForAlertmanagerNamespace, alertmanager_namespace has to be set")
 	}
 
+	c.alertmanagerVersion, err = semver.ParseTolerant(c.args.AlertmanagerVersion)
+	if err != nil {
+		return fmt.Errorf("invalid alertmanager_version %q: %w", c.args.AlertmanagerVersion, err)
+	}
+
 	return nil
 }
 
@@ -380,6 +388,7 @@ func (c *Component) newEventProcessor(queue workqueue.TypedRateLimitingInterface
 		cfgSelector:           c.cfgSelector,
 		matcherStrategy:       c.matcherStrategy,
 		alertmanagerNamespace: c.alertmanagerNamespace,
+		alertmanagerVersion:   c.alertmanagerVersion,
 		metrics:               c.metrics,
 		logger:                c.opts.Logger,
 		kclient:               c.k8sClient,
