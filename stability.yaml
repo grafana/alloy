@@ -24,6 +24,13 @@
 # long reasons as literal block strings.
 
 components:
+  - name: beyla.config
+    stability: experimental
+    reason: |-
+      Exports a piece of Beyla configuration for the experimental configs
+      argument of beyla.ebpf. The configuration format and the merge rules might
+      change.
+    expires: 2027-06-04
   - name: database_observability.sql_server
     stability: experimental
     reason: |-
@@ -295,6 +302,12 @@ features:
       level. Added to Alloy in v1.8.0 (2025-04-09). Reason awaiting human review
       for further details.
     expires: 2027-02-04
+  - name: beyla.ebpf configs argument
+    stability: experimental
+    reason: |-
+      The configs argument of beyla.ebpf merges configurations from beyla.config
+      components into the one Beyla process. The merge rules might change.
+    expires: 2027-06-11
   - name: configuration conversion
     stability: public-preview
     reason: |-

@@ -146,6 +146,7 @@ You can use the following arguments with `beyla.ebpf`:
 
 | Name               | Type     | Description                                                    | Default      | Required |
 |--------------------|----------|----------------------------------------------------------------|--------------|----------|
+| `configs`          | `list(beyla.config)` | Configurations from `beyla.config` components to merge. Experimental. |              | no       |
 | `debug`            | `bool`   | Enable debug mode for Beyla.                                   | `false`      | no       |
 | `enforce_sys_caps` | `bool`   | Enforce system capabilities required for eBPF instrumentation. | `false`      | no       |
 | `trace_printer`    | `string` | Format for printing trace information.                         | `"disabled"` | no       |
@@ -163,6 +164,31 @@ The following formats are supported:
 * `text`: Prints the trace information in a text format.
 * `json`: Prints the trace information in a JSON format.
 * `json_indent`: Prints the trace information in a JSON format with indentation.
+
+### Merging configurations
+
+{{< admonition type="caution" >}}
+The `configs` argument is [experimental][]. Experimental features might change or be removed without notice.
+{{< /admonition >}}
+
+Only one Beyla process can run on a host.
+Use `configs` to build the configuration of this component from several [`beyla.config`][beyla.config] components.
+
+`beyla.ebpf` merges the entries of `configs` in order, and then merges its own arguments and blocks.
+A later value overrides an earlier one, so the settings in `beyla.ebpf` take precedence, and the last entry in `configs` takes precedence over the earlier ones.
+Conflicts never cause an error.
+The following rules apply to the merge:
+
+* A setting that you leave unset doesn't override an earlier value. For settings that aren't pointers, a zero value such as `false`, `0`, or `""` counts as unset.
+* Blocks are merged setting by setting.
+* Lists of blocks, such as `discovery` > `instrument`, are appended in order.
+* Lists of strings are appended, without repeating a value.
+* Lists of numbers, such as histogram buckets, are replaced by the later list.
+* Maps are merged by key, and the later value wins for each key.
+* `attributes` > `select` blocks are merged by `section`, and their `include` and `exclude` lists are combined.
+
+Rules that depend on several settings, such as requiring a `discovery` block when you enable application metrics, are checked on the merged result.
+The `output` block is only available in `beyla.ebpf`.
 
 ## Blocks
 
@@ -1838,6 +1864,8 @@ Replace the following:
 * _`<OTLP_ENDPOINT>`_: The endpoint of the OpenTelemetry Collector to send traces to.
 
 [Grafana Beyla]: https://github.com/grafana/beyla
+[beyla.config]: ../beyla.config/
+[experimental]: https://grafana.com/docs/release-life-cycle/
 [eBPF website]: https://ebpf.io/
 [in-memory traffic]: ../../../../get-started/components/component-controller/#in-memory-traffic
 [run command]: ../../../cli/run/

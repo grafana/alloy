@@ -1,0 +1,82 @@
+# Values for the Alloy Helm chart (operations/helm/charts/alloy).
+image:
+  registry: docker.io
+  repository: alloy-beyla-demo
+  tag: dev
+  pullPolicy: Never
+
+controller:
+  # One Alloy (and so one Beyla process) per node.
+  type: daemonset
+  # Beyla needs to see the processes of the other pods on the node.
+  hostPID: true
+
+alloy:
+  # beyla.config is an experimental component.
+  stabilityLevel: experimental
+  securityContext:
+    privileged: true
+    runAsUser: 0
+  configMap:
+    content: |
+      // Each beyla.config contributes part of the Beyla configuration.
+      beyla.config "payments" {
+        log_level = "debug"
+
+        discovery {
+          instrument {
+            name       = "payments"
+            namespace  = "demo"
+            open_ports = "8080"
+          }
+        }
+      }
+
+      beyla.config "checkout" {
+        metrics {
+          features = ["application"]
+        }
+
+        discovery {
+          instrument {
+            name       = "checkout"
+            namespace  = "demo"
+            open_ports = "9090"
+          }
+        }
+      }
+
+      // One beyla.ebpf means one Beyla process. It merges the configs in
+      // order, then its own settings, which win (log_level ends up "info").
+      beyla.ebpf "default" {
+        configs = [
+          beyla.config.payments.config,
+          beyla.config.checkout.config,
+        ]
+
+        log_level = "info"
+
+        output {
+          metrics = [otelcol.exporter.prometheus.default.input]
+          traces  = [otelcol.exporter.otlp.tempo.input]
+        }
+      }
+
+      otelcol.exporter.prometheus "default" {
+        forward_to = [prometheus.remote_write.prometheus.receiver]
+      }
+
+      prometheus.remote_write "prometheus" {
+        endpoint {
+          url = "http://prometheus-server.prometheus.svc:9090/api/v1/write"
+        }
+      }
+
+      otelcol.exporter.otlp "tempo" {
+        client {
+          endpoint = "tempo.tempo.svc:4317"
+          tls {
+            insecure = true
+          }
+        }
+      }
