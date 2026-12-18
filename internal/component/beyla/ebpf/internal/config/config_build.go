@@ -141,7 +141,7 @@ func (e EBPF) Convert() map[string]any {
 	if v := e.HTTPRequestTimeout; v != 0 {
 		m["http_request_timeout"] = v.String()
 	}
-	if v := e.InstrumentCuda; v != 0 {
+	if v := e.InstrumentCuda; v != "" {
 		m["instrument_cuda"] = v
 	}
 	if v := e.KafkaConsumerGroupCacheSize; v != 0 {
