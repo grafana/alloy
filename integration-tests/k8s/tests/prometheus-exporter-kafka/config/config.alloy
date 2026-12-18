@@ -6,8 +6,13 @@ livedebugging {
   enabled = true
 }
 
+// Non-default options: a constant label from kafka_cluster_name and a topic
+// exclude filter. Only one kafka exporter can run per Alloy: the fork keeps
+// its metric descriptors, and so the constant labels, in package globals.
 prometheus.exporter.kafka "kafka" {
-  kafka_uris = ["kafka:9092"]
+  kafka_uris           = ["kafka:9092"]
+  kafka_cluster_name   = "exporter=filtered"
+  topics_exclude_regex = "ignored_.*"
 }
 
 prometheus.scrape "kafka" {
