@@ -1,6 +1,8 @@
 package file
 
 import (
+	"errors"
+	"io/fs"
 	"iter"
 	"log/slog"
 	"os"
@@ -21,10 +23,8 @@ type resolvedTarget struct {
 // resolver converts discovery targets into concrete file paths to be tailed.
 //
 // Implementations may expand patterns (e.g., globs) and may yield multiple
-// concrete files for a single input target. Results are returned via an
-// iterator that yields (ResolvedTarget, error) pairs to support best-effort
-// processing: an implementation can continue yielding other results even if a
-// particular target fails to resolve.
+// concrete files for a single input target. Glob resolution can yield readable
+// paths while reporting permission failures encountered during traversal.
 type resolver interface {
 	Resolve(targets []discovery.Target) iter.Seq[resolvedTarget]
 }
@@ -69,19 +69,24 @@ func newGlobResolverWithGlobber(logger *slog.Logger, globber glob.Globber, ignor
 // filtered out. Returned paths are normalized to absolute form. When
 // ignoreOlderThan is non-zero, files older than that duration are skipped.
 type globResolver struct {
-	logger          *slog.Logger
-	globber         glob.Globber
-	ignoreOlderThan time.Duration
+	logger             *slog.Logger
+	globber            glob.Globber
+	ignoreOlderThan    time.Duration
+	permissionWarnings glob.PermissionWarnings
 }
 
 func (s *globResolver) Resolve(targets []discovery.Target) iter.Seq[resolvedTarget] {
 	return func(yield func(resolvedTarget) bool) {
+		previousWarnings := s.permissionWarnings
+		s.permissionWarnings = nil
 		for _, target := range targets {
 			targetPath, _ := target.Get(labelPath)
 			labels := target.NonReservedLabelSet()
 
 			matches, err := s.globber.FilepathGlob(targetPath)
-			if err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				s.permissionWarnings.Report(s.logger, previousWarnings, targetPath, err)
+			} else if err != nil {
 				s.logger.Error("failed to resolve target", "error", err)
 				continue
 			}
