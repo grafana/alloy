@@ -13,7 +13,6 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/grafana/alloy/internal/component/loki/source/windowsevent/win_eventlog"
-	"github.com/grafana/alloy/internal/loki/promtail/scrapeconfig"
 )
 
 type Event struct {
@@ -60,7 +59,7 @@ type Correlation struct {
 }
 
 // formatLine format a Loki log line from a windows event.
-func formatLine(cfg *scrapeconfig.WindowsEventsTargetConfig, event win_eventlog.Event) (string, error) {
+func formatLine(cfg tailerConfig, event win_eventlog.Event) (string, error) {
 	structuredEvent := Event{
 		Source:        event.Source.Name,
 		Channel:       event.Channel,
@@ -78,13 +77,13 @@ func formatLine(cfg *scrapeconfig.WindowsEventsTargetConfig, event win_eventlog.
 		EventRecordID: event.EventRecordID,
 	}
 
-	if !cfg.ExcludeEventData {
+	if !cfg.excludeEventData {
 		structuredEvent.EventData = string(event.EventData.InnerXML)
 	}
-	if !cfg.ExcludeUserData {
+	if !cfg.excludeUserData {
 		structuredEvent.UserData = string(event.UserData.InnerXML)
 	}
-	if !cfg.ExcludeEventMessage {
+	if !cfg.excludeEventMessage {
 		structuredEvent.Message = event.Message
 	}
 	if event.Correlation.ActivityID != "" || event.Correlation.RelatedActivityID != "" {

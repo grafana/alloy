@@ -14,8 +14,6 @@ import (
 	"golang.org/x/sys/windows/svc/eventlog"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
-	"github.com/grafana/alloy/internal/loki/promtail/scrapeconfig"
-	"github.com/grafana/alloy/internal/loki/util"
 	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
@@ -34,21 +32,17 @@ func TestBookmarkUpdate(t *testing.T) {
 		require.NoError(t, os.RemoveAll(dirPath))
 	}()
 
-	scrapeConfig := &scrapeconfig.WindowsEventsTargetConfig{
-		Locale:               0,
-		EventlogName:         "Application",
-		Query:                "*",
-		UseIncomingTimestamp: false,
-		BookmarkPath:         filePath,
-		PollInterval:         10 * time.Millisecond,
-		ExcludeEventData:     false,
-		ExcludeEventMessage:  false,
-		ExcludeUserData:      false,
-		Labels:               util.MapToModelLabelSet(map[string]string{"job": "windows"}),
+	cfg := tailerConfig{
+		eventlogName:       "Application",
+		query:              "*",
+		bookmarkPath:       filePath,
+		bookmarkSyncPeriod: time.Second,
+		pollInterval:       10 * time.Millisecond,
+		labels:             model.LabelSet{"job": "windows"},
 	}
 
 	handle := loki.NewLogsReceiver()
-	tl, err := newTailer(logging.NewSlogNop(), handle, nil, scrapeConfig, 1000*time.Millisecond)
+	tl, err := newTailer(logging.NewSlogNop(), handle, cfg)
 	require.NoError(t, err)
 
 	tm := time.Now().Format(time.RFC3339Nano)
