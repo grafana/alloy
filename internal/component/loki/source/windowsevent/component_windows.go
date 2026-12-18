@@ -66,7 +66,7 @@ func (c *Component) Run(ctx context.Context) error {
 			c.mut.Lock()
 			defer c.mut.Unlock()
 			if c.tailer != nil {
-				_ = c.tailer.Stop()
+				c.tailer.Stop()
 			}
 
 		})
@@ -97,10 +97,8 @@ func (c *Component) Update(args component.Arguments) error {
 
 	// Stop the original tailer.
 	if c.tailer != nil {
-		err := c.tailer.Stop()
-		if err != nil {
-			return err
-		}
+		c.tailer.Stop()
+		c.tailer = nil
 	}
 
 	tl, err := newTailer(c.opts.Logger, c.handle, convertConfig(newArgs))
@@ -109,7 +107,6 @@ func (c *Component) Update(args component.Arguments) error {
 	}
 
 	c.tailer = tl
-
 	c.args = newArgs
 	return nil
 }

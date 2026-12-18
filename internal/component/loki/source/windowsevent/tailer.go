@@ -52,7 +52,6 @@ type tailer struct {
 
 	done chan struct{}
 	wg   sync.WaitGroup
-	err  error
 }
 
 // newTailer creates a new windows event tailer, that will fetch windows event logs and send them to Loki.
@@ -112,12 +111,10 @@ func (t *tailer) loop() {
 			events, handles, err := t.fetcher.FetchEvents(t.subscription, t.cfg.locale)
 			if err != nil {
 				if err != win_eventlog.ERROR_NO_MORE_ITEMS {
-					t.err = err
 					t.logger.Error("error fetching events", "err", err)
 				}
 				break loop
 			}
-			t.err = nil
 			// we have received events to handle.
 			for _, entry := range t.renderEntries(events) {
 				t.handler.Chan() <- entry
@@ -125,7 +122,6 @@ func (t *tailer) loop() {
 			if len(handles) != 0 {
 				err = t.bm.update(handles[len(handles)-1])
 				if err != nil {
-					t.err = err
 					t.logger.Error("error updating in-memory bookmark", "err", err)
 				}
 			}
@@ -156,7 +152,6 @@ func (t *tailer) updateBookmark(bookmarkSyncPeriod time.Duration) {
 
 func (t *tailer) saveBookmarkPosition() {
 	if err := t.bm.save(); err != nil {
-		t.err = err
 		t.logger.Error("error saving bookmark", "err", err)
 	}
 }
@@ -204,9 +199,8 @@ func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 	return res
 }
 
-func (t *tailer) Stop() error {
+func (t *tailer) Stop() {
 	close(t.done)
 	t.wg.Wait()
 	t.saveBookmarkPosition()
-	return t.err
 }
