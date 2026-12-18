@@ -1,0 +1,59 @@
+services:
+  sink: &profiles-sink
+    build:
+      context: ../../../..
+      dockerfile: integration-tests/docker/tests/otlp-profiles/Dockerfile
+    ports:
+      - "14319:8080"
+    healthcheck:
+      test: ["CMD", "/otlp-profiles-sink", "-healthcheck"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  sink-direct:
+    <<: *profiles-sink
+    ports:
+      - "14320:8080"
+
+  alloy:
+    image: alloy-integration-tests
+    depends_on:
+      sink:
+        condition: service_healthy
+      sink-direct:
+        condition: service_healthy
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --server.http.listen-addr
+      - 0.0.0.0:12345
+      - --stability.level
+      - experimental
+    volumes:
+      - ./config.alloy:/etc/alloy/config.alloy:ro
+    ports:
+      - "14317:4317"
+      - "14318:4318"
+    networks:
+      - default
+      - alloy-integration-tests_integration-tests
+
+  # Probe Alloy from the Compose network so the distroless image needs no shell.
+  alloy-ready:
+    image: busybox:1.37@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e
+    command: ["tail", "-f", "/dev/null"]
+    depends_on:
+      alloy:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "nc", "-z", "alloy", "12345"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - default
+
+networks:
+  alloy-integration-tests_integration-tests:
+    external: true

@@ -12,7 +12,7 @@ title: otelcol.connector.count
 
 {{< docs/shared lookup="stability/experimental.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
-`otelcol.connector.count` accepts spans, span events, metrics, data points, and log records from other `otelcol` components and generates metrics that count the received telemetry data.
+`otelcol.connector.count` accepts metrics, data points, log records, spans, span events, and profiles from other `otelcol` components and generates metrics that count the received telemetry data.
 
 {{< admonition type="note" >}}
 `otelcol.connector.count` is a wrapper over the upstream OpenTelemetry Collector Contrib `count` connector.
@@ -51,6 +51,8 @@ You can use the following blocks with `otelcol.connector.count`:
 | `logs` > [`attributes`][attributes]       | Groups log counts by attribute values.                                     | no       |
 | [`metrics`][metrics]                      | Configures custom metrics for counting metrics.                            | no       |
 | `metrics` > [`attributes`][attributes]    | Groups metric counts by attribute values.                                  | no       |
+| [`profiles`][profiles]                    | Configures custom metrics for counting profiles.                           | no       |
+| `profiles` > [`attributes`][attributes]   | Groups profile counts by attribute values.                                 | no       |
 | [`spanevents`][spanevents]                | Configures custom metrics for counting span events.                        | no       |
 | `spanevents` > [`attributes`][attributes] | Groups span event counts by attribute values.                              | no       |
 | [`spans`][spans]                          | Configures custom metrics for counting spans.                              | no       |
@@ -61,6 +63,7 @@ You can use the following blocks with `otelcol.connector.count`:
 [metrics]: #metrics
 [datapoints]: #datapoints
 [logs]: #logs
+[profiles]: #profiles
 [attributes]: #attributes
 [output]: #output
 [debug_metrics]: #debug_metrics
@@ -133,13 +136,24 @@ If you don't define any `logs` blocks, the connector emits a default metric name
 This block shares the same configuration structure as [`spans`][spans].
 Refer to the [`spans`][spans] block documentation for the complete list of supported arguments and blocks.
 
+### `profiles`
+
+The `profiles` block configures a custom metric for counting profiles.
+
+You can specify multiple `profiles` blocks to define different metrics.
+If you don't define any `profiles` blocks, the connector emits a default metric named `profile.count` when it receives profiles.
+
+This block shares the same configuration structure as [`spans`][spans].
+Set the `name` argument in each custom `profiles` block.
+Use profile [OTTL][] expressions in `conditions` to filter which profiles to count.
+
 ### `attributes`
 
 The `attributes` block specifies an attribute to use for grouping counted telemetry data.
 
 Each unique combination of attribute values generates a separate data point on the metric.
 
-You can specify multiple `attributes` blocks within `spans`, `spanevents`, `metrics`, `datapoints`, or `logs` blocks to group by multiple attributes.
+You can specify multiple `attributes` blocks within `spans`, `spanevents`, `metrics`, `datapoints`, `logs`, or `profiles` blocks to group by multiple attributes.
 
 The following arguments are supported:
 
@@ -148,13 +162,13 @@ The following arguments are supported:
 | `key`           | `string` | Attribute key name.                           |         | yes      |
 | `default_value` | `any`    | Default value if the attribute doesn't exist. |         | no       |
 
-Attribute precedence: span/log/metric attributes > scope attributes > resource attributes.
+The connector checks attributes on the received telemetry first, then on its scope, then on its resource.
 
 ### `output`
 
 {{< badge text="Required" >}}
 
-{{< docs/shared lookup="reference/components/output-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
+{{< docs/shared lookup="reference/components/output-block-metrics.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 ### `debug_metrics`
 
@@ -168,9 +182,10 @@ The following fields are exported and can be referenced by other components:
 | ------- | ------------------ | ---------------------------------------------------------------- |
 | `input` | `otelcol.Consumer` | A value that other components can use to send telemetry data to. |
 
-`input` accepts `otelcol.Consumer` data for traces, metrics, and logs.
+`input` accepts metrics, logs, traces, and profiles.
+To count profiles, send profiles from an upstream component's `output.profiles` to this connector's `input`.
 
-he component counts all telemetry received through `input` according to the configured blocks and emits metrics to the components specified in `output`.
+The component counts telemetry according to the configured blocks and emits metrics to the components specified in `output.metrics`.
 
 ## Component health
 
@@ -194,13 +209,14 @@ otelcol.connector.count "default" {
 }
 ```
 
-This configuration generates the following default metrics:
+This configuration generates the following default metrics for the telemetry it receives:
 
 - `trace.span.count` - Count of all spans
 - `trace.span.event.count` - Count of all span events
 - `metric.count` - Count of all metrics
 - `metric.datapoint.count` - Count of all data points
 - `log.record.count` - Count of all log records
+- `profile.count` - Count of all profiles
 
 ### Custom metrics with conditions and attributes
 
