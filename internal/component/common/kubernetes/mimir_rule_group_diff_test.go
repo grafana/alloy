@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/grafana/alloy/internal/mimir/client"
@@ -117,6 +118,53 @@ groups:
 		t.Run(tc.name, func(t *testing.T) {
 			actual := DiffMimirRuleGroupState(tc.desired, tc.actual)
 			requireEqualMimirRuleGroupDiffs(t, tc.expected, actual)
+		})
+	}
+}
+
+func TestDiffMimirRuleGroupStatePromQL(t *testing.T) {
+	const multiline = `
+groups:
+- name: rule-group
+  rules:
+  - record: test_rule
+    expr: |
+      ( rate(metric[5m])
+        * on (pod) group_left
+        kube_pod_labels ) > 0.8
+`
+	const canonical = `
+groups:
+- name: rule-group
+  rules:
+  - record: test_rule
+    expr: (rate(metric[5m]) * on (pod) group_left () kube_pod_labels) > 0.8
+`
+
+	for _, test := range []struct {
+		name       string
+		actual     string
+		wantUpdate bool
+	}{
+		{name: "formatting only", actual: canonical},
+		{name: "changed threshold", actual: strings.Replace(canonical, "0.8", "0.9", 1), wantUpdate: true},
+		{name: "changed rule labels", actual: canonical + "    labels: {team: service}\n", wantUpdate: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			desired := parseMimirRuleGroups(t, []byte(multiline))
+			actual := parseMimirRuleGroups(t, []byte(test.actual))
+			desiredExpr, actualExpr := desired[0].Rules[0].Expr, actual[0].Rules[0].Expr
+
+			diff := DiffMimirRuleGroupState(MimirRuleGroupsByNamespace{"ns": desired}, MimirRuleGroupsByNamespace{"ns": actual})
+
+			if test.wantUpdate {
+				require.Len(t, diff["ns"], 1)
+				require.Equal(t, RuleGroupDiffKindUpdate, diff["ns"][0].Kind)
+			} else {
+				require.Empty(t, diff)
+			}
+			require.Equal(t, desiredExpr, desired[0].Rules[0].Expr)
+			require.Equal(t, actualExpr, actual[0].Rules[0].Expr)
 		})
 	}
 }
