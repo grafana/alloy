@@ -7,8 +7,11 @@ labels:
   stage: general-availability
   products:
     - oss
+review_date: 2026-12-01
 title: prometheus.exporter.windows
 ---
+
+<!-- vale Grafana.Spelling = NO -->
 
 # `prometheus.exporter.windows`
 
@@ -16,16 +19,15 @@ The `prometheus.exporter.windows` component embeds the [`windows_exporter`][wind
 
 The `windows_exporter` itself comprises various _collectors_, which you can enable and disable as needed.
 
-The available collectors depend on the [`windows_exporter`][windows_exporter] version embedded in your {{< param "PRODUCT_NAME" >}} release. If a documented collector isn't available:
+The available collectors depend on the [`windows_exporter`][windows_exporter] version embedded in your {{< param "PRODUCT_NAME" >}} release.
+If a collector in the upstream documentation isn't available, check the {{< param "PRODUCT_NAME" >}} release notes and upgrade to a release that includes it.
 
-1. Make sure you're using the latest {{< param "PRODUCT_NAME" >}} version.
-1. Refer to the {{< param "PRODUCT_NAME" >}} release notes for component upgrades.
-1. Upgrade {{< param "PRODUCT_NAME" >}} to a version that includes the collector.
-
-For more information on available collectors, refer to the [Collectors list](#collectors-list).
+For more information on available collectors, refer to the [Collectors list][collectors-list].
 
 {{< admonition type="tip" >}}
 If a collector is available in the upstream [`windows_exporter`][windows_exporter] repository but isn't available in {{< param "PRODUCT_NAME" >}}, open a GitHub issue to request it.
+
+[windows_exporter]: https://github.com/prometheus-community/windows_exporter/tree/{{< param "PROM_WIN_EXP_VERSION" >}}
 {{< /admonition >}}
 
 {{< admonition type="note" >}}
@@ -34,8 +36,11 @@ Use the `include` and `exclude` arguments instead.
 {{< /admonition >}}
 
 [windows_exporter]: https://github.com/prometheus-community/windows_exporter/tree/{{< param "PROM_WIN_EXP_VERSION" >}}
+[collectors-list]: #collectors-list
 
 {{< docs/shared lookup="reference/components/exporter-clustering-warning.md" source="alloy" version="<ALLOY_VERSION>" >}}
+
+You can specify multiple `prometheus.exporter.windows` components by giving them different labels.
 
 ## Usage
 
@@ -52,15 +57,13 @@ You can use the following arguments with `prometheus.exporter.windows`:
 | -------------------- | -------------- | ----------------------------- | ------------------------------------------------------ | -------- |
 | `enabled_collectors` | `list(string)` | List of collectors to enable. | `["cpu","logical_disk","net","os","service","system"]` | no       |
 
-`enabled_collectors` defines a hand-picked list of collectors to enable by default.
+`enabled_collectors` replaces the default set of enabled collectors.
 If you set this argument, the component disables any collectors not in the list.
-Refer to the [Collectors list](#collectors-list) for the default set.
+The component reports an error if `enabled_collectors` contains a name that isn't a valid collector.
+Refer to the [Collectors list][collectors-list] for the default set.
 
-{{< admonition type="caution" >}}
-To use any of the configuration blocks below, you must add the corresponding collector name to the `enabled_collectors` list.
-For example, to use the `dns` block, you must include `"dns"` in your `enabled_collectors` list.
-A block has no effect unless you enable its collector.
-{{< /admonition >}}
+The component sets the `instance` label on its exported targets to the `HOSTNAME` environment variable.
+If `HOSTNAME` isn't set, the component uses the operating system hostname, or `unknown` if it can't determine one.
 
 ## Blocks
 
@@ -69,33 +72,34 @@ Each block only takes effect if you include its corresponding collector in `enab
 
 {{< docs/alloy-config >}}
 
-| Name                                       | Description                                                               | Required |
-| ------------------------------------------ | ------------------------------------------------------------------------- | -------- |
-| [`dfsr`][dfsr]                             | Configures the `dfsr` collector.                                          | no       |
-| [`dns`][dns]                               | Configures the `dns` collector.                                           | no       |
-| [`exchange`][exchange]                     | Configures the `exchange` collector.                                      | no       |
-| [`filetime`][filetime]                     | Configures the `filetime` collector.                                      | no       |
-| [`iis`][iis]                               | Configures the `iis` collector.                                           | no       |
-| [`logical_disk`][logical_disk]             | Configures the `logical_disk` collector.                                  | no       |
-| [`mscluster`][mscluster]                   | Configures the `mscluster` collector.                                     | no       |
-| [`mssql`][mssql]                           | Configures the `mssql` collector.                                         | no       |
-| [`netframework`][netframework]             | Configures the `netframework` collector.                                  | no       |
-| [`net`][net]                               | Configures the `net` collector.                                           | no       |
-| [`network`][network]                       | Configures the `network` collector.                                       | no       |
-| [`performancecounter`][performancecounter] | Configures the `performancecounter` collector.                            | no       |
-| [`physical_disk`][physical_disk]           | Configures the `physical_disk` collector.                                 | no       |
-| [`printer`][printer]                       | Configures the `printer` collector.                                       | no       |
-| [`process`][process]                       | Configures the `process` collector.                                       | no       |
-| [`scheduled_task`][scheduled_task]         | Configures the `scheduled_task` collector.                                | no       |
-| [`service`][service]                       | Configures the `service` collector.                                       | no       |
-| [`smb`][smb]                               | Deprecated. Add `"smb"` to [`enabled_collectors`][] instead.              | no       |
-| [`smb_client`][smb_client]                 | Deprecated. Add `"smb_client"` to [`enabled_collectors`][] instead.       | no       |
-| [`smtp`][smtp]                             | Configures the `smtp` collector.                                          | no       |
-| [`tcp`][tcp]                               | Configures the `tcp` collector.                                           | no       |
-| [`textfile`][textfile]                     | Configures the `textfile` collector.                                      | no       |
-| [`text_file`][text_file]                   | (Deprecated: use `textfile` instead) Configures the `textfile` collector. | no       |
-| [`time`][time]                             | Configures the `time` collector.                                          | no       |
-| [`update`][update]                         | Configures the `update` collector.                                        | no       |
+| Block                                      | Description                                                                        | Required |
+| ------------------------------------------ | ---------------------------------------------------------------------------------- | -------- |
+| [`dfsr`][dfsr]                             | Configures the `dfsr` collector.                                                   | no       |
+| [`dns`][dns]                               | Configures the `dns` collector.                                                    | no       |
+| [`exchange`][exchange]                     | Configures the `exchange` collector.                                               | no       |
+| [`filetime`][filetime]                     | Configures the `filetime` collector.                                               | no       |
+| [`iis`][iis]                               | Configures the `iis` collector.                                                    | no       |
+| [`logical_disk`][logical_disk]             | Configures the `logical_disk` collector.                                           | no       |
+| [`mscluster`][mscluster]                   | Configures the `mscluster` collector.                                              | no       |
+| [`msmq`][msmq]                             | Deprecated. Add `"msmq"` to [`enabled_collectors`][] instead.                      | no       |
+| [`mssql`][mssql]                           | Configures the `mssql` collector.                                                  | no       |
+| [`net`][net]                               | Configures the `net` collector.                                                    | no       |
+| [`netframework`][netframework]             | Configures the `netframework` collector.                                           | no       |
+| [`network`][network]                       | Configures the `network` collector.                                                | no       |
+| [`performancecounter`][performancecounter] | Configures the `performancecounter` collector.                                     | no       |
+| [`physical_disk`][physical_disk]           | Configures the `physical_disk` collector.                                          | no       |
+| [`printer`][printer]                       | Configures the `printer` collector.                                                | no       |
+| [`process`][process]                       | Configures the `process` collector.                                                | no       |
+| [`scheduled_task`][scheduled_task]         | Configures the `scheduled_task` collector.                                         | no       |
+| [`service`][service]                       | Configures the `service` collector.                                                | no       |
+| [`smb`][smb]                               | Deprecated. Add `"smb"` to [`enabled_collectors`][] instead.                       | no       |
+| [`smb_client`][smb_client]                 | Deprecated. Add `"smbclient"` to [`enabled_collectors`][] instead.                 | no       |
+| [`smtp`][smtp]                             | Configures the `smtp` collector.                                                   | no       |
+| [`tcp`][tcp]                               | Configures the `tcp` collector.                                                    | no       |
+| [`textfile`][textfile]                     | Configures the `textfile` collector.                                               | no       |
+| [`text_file`][text_file]                   | Deprecated. Use the `textfile` block instead. Configures the `textfile` collector. | no       |
+| [`time`][time]                             | Configures the `time` collector.                                                   | no       |
+| [`update`][update]                         | Configures the `update` collector.                                                 | no       |
 
 [dfsr]: #dfsr
 [dns]: #dns
@@ -104,6 +108,7 @@ Each block only takes effect if you include its corresponding collector in `enab
 [iis]: #iis
 [logical_disk]: #logical_disk
 [mscluster]: #mscluster
+[msmq]: #msmq
 [mssql]: #mssql
 [net]: #net
 [netframework]: #netframework
@@ -118,25 +123,19 @@ Each block only takes effect if you include its corresponding collector in `enab
 [smb]: #smb
 [smtp]: #smtp
 [textfile]: #textfile
-[text_file]: #text_file-deprecated-use-textfile-instead
+[text_file]: #text_file
 [tcp]: #tcp
 [time]: #time
 [update]: #update
-[`enabled_collectors`](#arguments)
+[`enabled_collectors`]: #arguments
 
 {{< /docs/alloy-config >}}
 
-{{< admonition type="caution" >}}
-The `text_file` block is deprecated as of {{< param "PRODUCT_NAME" >}} v1.11.0.
-Use the `textfile` block to configure the `textfile` collector.
-{{< /admonition >}}
-
-{{< admonition type="note" >}}
-The `msmq` block is deprecated as of {{< param "PRODUCT_NAME" >}} v1.9.0.
-You can still include this block in your configuration files, but it has no effect.
-{{< /admonition >}}
-
 ### `dfsr`
+
+The `dfsr` block configures the `dfsr` collector.
+
+You can use the following arguments with the `dfsr` block:
 
 | Name              | Type           | Description                              | Default                            | Required |
 | ----------------- | -------------- | ---------------------------------------- | ---------------------------------- | -------- |
@@ -144,11 +143,19 @@ You can still include this block in your configuration files, but it has no effe
 
 ### `dns`
 
+The `dns` block configures the `dns` collector.
+
+You can use the following arguments with the `dns` block:
+
 | Name           | Type           | Description                  | Default                    | Required |
 | -------------- | -------------- | ---------------------------- | -------------------------- | -------- |
 | `enabled_list` | `list(string)` | A list of collectors to use. | `["metrics", "wmi_stats"]` | no       |
 
 ### `exchange`
+
+The `exchange` block configures the `exchange` collector.
+
+You can use the following arguments with the `exchange` block:
 
 | Name           | Type           | Description                  | Default                                                                                                                                                                                     | Required |
 | -------------- | -------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
@@ -156,11 +163,19 @@ You can still include this block in your configuration files, but it has no effe
 
 ### `filetime`
 
+The `filetime` block configures the `filetime` collector.
+
+You can use the following arguments with the `filetime` block:
+
 | Name            | Type           | Description                                          | Default | Required |
 | --------------- | -------------- | ---------------------------------------------------- | ------- | -------- |
 | `file_patterns` | `list(string)` | A list of glob patterns that match files to monitor. | `[]`    | no       |
 
 ### `iis`
+
+The `iis` block configures the `iis` collector.
+
+You can use the following arguments with the `iis` block:
 
 | Name           | Type     | Description                                      | Default  | Required |
 | -------------- | -------- | ------------------------------------------------ | -------- | -------- |
@@ -172,6 +187,10 @@ You can still include this block in your configuration files, but it has no effe
 The component [wraps][wrap-regex] user-supplied `app_exclude`, `app_include`, `site_exclude`, and `site_include` strings in a regular expression.
 
 ### `logical_disk`
+
+The `logical_disk` block configures the `logical_disk` collector.
+
+You can use the following arguments with the `logical_disk` block:
 
 | Name           | Type           | Description                               | Default       | Required |
 | -------------- | -------------- | ----------------------------------------- | ------------- | -------- |
@@ -190,6 +209,10 @@ The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings 
 
 ### `mscluster`
 
+The `mscluster` block configures the `mscluster` collector.
+
+You can use the following arguments with the `mscluster` block:
+
 | Name           | Type           | Description                  | Default                                                   | Required |
 | -------------- | -------------- | ---------------------------- | --------------------------------------------------------- | -------- |
 | `enabled_list` | `list(string)` | A list of collectors to use. | `["cluster","network","node","resource","resourcegroup"]` | no       |
@@ -204,13 +227,41 @@ The collectors specified by `enabled_list` can include the following:
 
 For example, you can set `enabled_list` to `["cluster"]`.
 
+### `msmq`
+
+<!-- vale Grafana.GooglePassive = NO -->
+<!-- vale Grafana.GoogleWill = NO -->
+<!-- vale Grafana.Timeless = NO -->
+
+{{< admonition type="caution" >}}
+Starting with {{< param "PRODUCT_NAME" >}} v1.9, the `msmq` block and its `where_clause` argument are deprecated.
+They will be removed in a future release.
+You can still include this block and its argument in your configuration files, but they have no effect.
+{{< /admonition >}}
+
+<!-- vale Grafana.GooglePassive = YES -->
+<!-- vale Grafana.GoogleWill = YES -->
+<!-- vale Grafana.Timeless = YES -->
+
+To collect MSMQ metrics, include `"msmq"` in [`enabled_collectors`][enabled_collectors].
+
+[enabled_collectors]: #arguments
+
 ### `mssql`
+
+The `mssql` block configures the `mssql` collector.
+
+You can use the following arguments with the `mssql` block:
 
 | Name              | Type           | Description                         | Default                                                                                                                                                              | Required |
 | ----------------- | -------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
 | `enabled_classes` | `list(string)` | A list of MSSQL WMI classes to use. | `["accessmethods", "availreplica", "bufman", "databases", "dbreplica", "genstats", "info", "locks", "memmgr", "sqlerrors", "sqlstats", "transactions", "waitstats"]` | no       |
 
 ### `net`
+
+The `net` block configures the `net` collector.
+
+You can use the following arguments with the `net` block:
 
 | Name           | Type           | Description                                          | Default                   | Required |
 | -------------- | -------------- | ---------------------------------------------------- | ------------------------- | -------- |
@@ -227,18 +278,11 @@ The component includes network interface names that match the regular expression
 
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
-### `network`
-
-| Name      | Type     | Description                                          | Default  | Required |
-| --------- | -------- | ---------------------------------------------------- | -------- | -------- |
-| `exclude` | `string` | Regular expression of network interfaces to exclude. | `"^$"`   | no       |
-| `include` | `string` | Regular expression of network interfaces to include. | `"^.+$"` | no       |
-
-The component includes network interface names that match the regular expression specified by `include` and don't match the regular expression specified by `exclude`.
-
-The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
-
 ### `netframework`
+
+The `netframework` block configures the `netframework` collector.
+
+You can use the following arguments with the `netframework` block:
 
 | Name           | Type           | Description                  | Default                                                                                                             | Required |
 | -------------- | -------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------- | -------- |
@@ -257,7 +301,24 @@ The collectors specified by `enabled_list` can include the following:
 
 For example, you can set `enabled_list` to `["clrjit"]`.
 
+### `network`
+
+You can use the following arguments with the `network` block:
+
+| Name      | Type     | Description                                          | Default  | Required |
+| --------- | -------- | ---------------------------------------------------- | -------- | -------- |
+| `exclude` | `string` | Regular expression of network interfaces to exclude. | `"^$"`   | no       |
+| `include` | `string` | Regular expression of network interfaces to include. | `"^.+$"` | no       |
+
+The component includes network interface names that match the regular expression specified by `include` and don't match the regular expression specified by `exclude`.
+
+The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
+
 ### `performancecounter`
+
+The `performancecounter` block configures the `performancecounter` collector.
+
+You can use the following arguments with the `performancecounter` block:
 
 | Name      | Type     | Description                                       | Default | Required |
 | --------- | -------- | ------------------------------------------------- | ------- | -------- |
@@ -268,7 +329,7 @@ You can construct this directly in {{< param "PRODUCT_NAME" >}} syntax with [raw
 
 ```alloy
 local.file "counters" {
-  filename = "/etc/alloy/performance_counters.yaml"
+  filename = "C:\\Program Files\\GrafanaLabs\\Alloy\\performance_counters.yaml"
 }
 
 prometheus.exporter.windows "default" {
@@ -310,6 +371,10 @@ The `performance_counters.yaml` file should be a YAML file that represents an ar
 
 ### `physical_disk`
 
+The `physical_disk` block configures the `physical_disk` collector.
+
+You can use the following arguments with the `physical_disk` block:
+
 | Name      | Type     | Description                                     | Default  | Required |
 | --------- | -------- | ----------------------------------------------- | -------- | -------- |
 | `exclude` | `string` | Regular expression of physical disk to exclude. | `"^$"`   | no       |
@@ -318,6 +383,10 @@ The `performance_counters.yaml` file should be a YAML file that represents an ar
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
 ### `printer`
+
+The `printer` block configures the `printer` collector.
+
+You can use the following arguments with the `printer` block:
 
 | Name      | Type     | Description                               | Default  | Required |
 | --------- | -------- | ----------------------------------------- | -------- | -------- |
@@ -329,6 +398,10 @@ The component includes printers that match the regular expression specified by `
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
 ### `process`
+
+The `process` block configures the `process` collector.
+
+You can use the following arguments with the `process` block:
 
 | Name                        | Type     | Description                                 | Default  | Required |
 | --------------------------- | -------- | ------------------------------------------- | -------- | -------- |
@@ -354,6 +427,10 @@ The upstream collector warns that `enable_iis_worker_process` may leak memory. U
 
 ### `scheduled_task`
 
+The `scheduled_task` block configures the `scheduled_task` collector.
+
+You can use the following arguments with the `scheduled_task` block:
+
 | Name      | Type     | Description                             | Default  | Required |
 | --------- | -------- | --------------------------------------- | -------- | -------- |
 | `exclude` | `string` | Regular expression of tasks to exclude. | `"^$"`   | no       |
@@ -365,6 +442,10 @@ The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings 
 
 ### `service`
 
+The `service` block configures the `service` collector.
+
+You can use the following arguments with the `service` block:
+
 | Name      | Type     | Description                                | Default  | Required |
 | --------- | -------- | ------------------------------------------ | -------- | -------- |
 | `exclude` | `string` | Regular expression of services to exclude. | `"^$"`   | no       |
@@ -374,10 +455,19 @@ The component includes services that match the regular expression specified by `
 
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
-{{< admonition type="note" >}}
-The `use_api`, `where_clause`, and `enable_v2_collector` attributes are deprecated as of {{< param "PRODUCT_NAME" >}} v1.9.0.
+<!-- vale Grafana.GooglePassive = NO -->
+<!-- vale Grafana.GoogleWill = NO -->
+<!-- vale Grafana.Timeless = NO -->
+
+{{< admonition type="caution" >}}
+Starting with {{< param "PRODUCT_NAME" >}} v1.9, the `use_api`, `where_clause`, and `enable_v2_collector` attributes are deprecated.
+They will be removed in a future release.
 You can still include these attributes in your configuration files, but they have no effect.
 {{< /admonition >}}
+
+<!-- vale Grafana.GooglePassive = YES -->
+<!-- vale Grafana.GoogleWill = YES -->
+<!-- vale Grafana.Timeless = YES -->
 
 ### `smb`
 
@@ -385,7 +475,7 @@ This block and its `enabled_list` argument are deprecated.
 
 You can still include this block and its argument in your configuration files, but they have no effect.
 
-To collect SMB Server metrics, include `"smb"` in [`enabled_collectors`](#arguments).
+To collect SMB Server metrics, include `"smb"` in [`enabled_collectors`][enabled_collectors].
 
 ### `smb_client`
 
@@ -393,9 +483,13 @@ This block and its `enabled_list` argument are deprecated.
 
 You can still include this block and its argument in your configuration files, but they have no effect.
 
-To collect SMB Client metrics, include `"smb_client"` in [`enabled_collectors`](#arguments).
+To collect SMB Client metrics, include `"smbclient"` in [`enabled_collectors`][enabled_collectors].
 
 ### `smtp`
+
+The `smtp` block configures the `smtp` collector.
+
+You can use the following arguments with the `smtp` block:
 
 | Name      | Type     | Description                                       | Default  | Required |
 | --------- | -------- | ------------------------------------------------- | -------- | -------- |
@@ -407,6 +501,10 @@ The component includes server names that match the regular expression specified 
 The component [wraps][wrap-regex] user-supplied `exclude` and `include` strings in a regular expression.
 
 ### `tcp`
+
+The `tcp` block configures the `tcp` collector.
+
+You can use the following arguments with the `tcp` block:
 
 | Name           | Type           | Description                  | Default                           | Required |
 | -------------- | -------------- | ---------------------------- | --------------------------------- | -------- |
@@ -421,13 +519,17 @@ For example, you can set `enabled_list` to `["metrics"]`.
 
 ### `textfile`
 
-| Name                  | Type           | Description                                           | Default     | Required |
-| --------------------- | -------------- | ----------------------------------------------------- | ----------- | -------- |
-| `directories`         | `list(string)` | The list of directories containing files to ingest.   | _see below_ | no       |
-| `text_file_directory` | `string`       | Deprecated. The directory containing files to ingest. |             | no       |
+The `textfile` block configures the `textfile` collector.
+
+You can use the following arguments with the `textfile` block:
+
+| Name                  | Type           | Description                                                                                            | Default     | Required |
+| --------------------- | -------------- | ------------------------------------------------------------------------------------------------------ | ----------- | -------- |
+| `directories`         | `list(string)` | The list of directories containing files to ingest.                                                    | _see below_ | no       |
+| `text_file_directory` | `string`       | Deprecated. Use `directories` instead. Comma-separated list of directories containing files to ingest. |             | no       |
 
 By default, `directories` contains the `textfile_inputs` directory in the {{< param "PRODUCT_NAME" >}} installation directory.
-For example, if you install {{< param "PRODUCT_NAME" >}} in `C:\Program Files\GrafanaLabs\Alloy\`, the default is `["C:\Program Files\GrafanaLabs\Alloy\textfile_inputs"]`.
+For example, if you install {{< param "PRODUCT_NAME" >}} in `C:\Program Files\GrafanaLabs\Alloy\`, the default directory is `C:\Program Files\GrafanaLabs\Alloy\textfile_inputs`.
 
 The deprecated `text_file_directory` attribute accepts a comma-separated string of directories.
 If you set both `text_file_directory` and `directories`, the component combines them into a single list.
@@ -441,17 +543,29 @@ The component only reads files with the `.prom` extension inside the specified d
 The `.prom` files must end with an empty line feed for the component to recognize and read them.
 {{< /admonition >}}
 
-### `text_file` (Deprecated: use `textfile` instead)
+### `text_file`
 
-| Name                  | Type           | Description                                           | Default     | Required |
-| --------------------- | -------------- | ----------------------------------------------------- | ----------- | -------- |
-| `directories`         | `list(string)` | The list of directories containing files to ingest.   | _see below_ | no       |
-| `text_file_directory` | `string`       | Deprecated. The directory containing files to ingest. |             | no       |
+<!-- vale Grafana.GooglePassive = NO -->
+<!-- vale Grafana.GoogleWill = NO -->
+<!-- vale Grafana.Timeless = NO -->
 
-This block is deprecated. Use the `textfile` block instead.
+{{< admonition type="caution" >}}
+Starting with {{< param "PRODUCT_NAME" >}} v1.11, the `text_file` block is deprecated.
+It will be removed in a future release.
+Use the `textfile` block instead.
+{{< /admonition >}}
+
+<!-- vale Grafana.GooglePassive = YES -->
+<!-- vale Grafana.GoogleWill = YES -->
+<!-- vale Grafana.Timeless = YES -->
+
+| Name                  | Type           | Description                                                                                            | Default     | Required |
+| --------------------- | -------------- | ------------------------------------------------------------------------------------------------------ | ----------- | -------- |
+| `directories`         | `list(string)` | The list of directories containing files to ingest.                                                    | _see below_ | no       |
+| `text_file_directory` | `string`       | Deprecated. Use `directories` instead. Comma-separated list of directories containing files to ingest. |             | no       |
 
 By default, `directories` contains the `textfile_inputs` directory in the {{< param "PRODUCT_NAME" >}} installation directory.
-For example, if you install {{< param "PRODUCT_NAME" >}} in `C:\Program Files\GrafanaLabs\Alloy\`, the default is `["C:\Program Files\GrafanaLabs\Alloy\textfile_inputs"]`.
+For example, if you install {{< param "PRODUCT_NAME" >}} in `C:\Program Files\GrafanaLabs\Alloy\`, the default directory is `C:\Program Files\GrafanaLabs\Alloy\textfile_inputs`.
 
 The deprecated `text_file_directory` attribute accepts a comma-separated string of directories.
 If you set both `text_file_directory` and `directories`, the component combines them into a single list.
@@ -467,7 +581,9 @@ The `.prom` files must end with an empty line feed for the component to recogniz
 ### `time`
 
 The time collector exposes the Windows Time Service and other time related metrics.
-If the Windows Time Service is stopped after collection has started, collector metric values reset to 0.
+If the Windows Time Service stops after collection starts, the collector metric values reset to `0`.
+
+You can use the following arguments with the `time` block:
 
 | Name           | Type           | Description                  | Default                                       | Required |
 | -------------- | -------------- | ---------------------------- | --------------------------------------------- | -------- |
@@ -479,11 +595,15 @@ The collectors specified by `enabled_list` can include the following:
 - `ntp`
 - `system_time`
 
-The `ntp` sub-collector reads the Windows Time Service performance counters, which are only available on [Windows Server 2016 or newer][win2016-time-svc-improv]. It produces no metrics on older systems.
+The `ntp` sub-collector reads the Windows Time Service performance counters, which are only available on [Windows Server 2016 and later][win2016-time-svc-improv]. It produces no metrics on earlier versions.
 
 [win2016-time-svc-improv]: https://docs.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-server-2016-improvements
 
 ### `update`
+
+The `update` block configures the `update` collector.
+
+You can use the following arguments with the `update` block:
 
 | Name              | Type       | Description                                          | Default | Required |
 | ----------------- | ---------- | ---------------------------------------------------- | ------- | -------- |
@@ -513,22 +633,25 @@ debug metrics.
 
 ## Wrap regular expression strings
 
-Some collector blocks such as [`scheduled_task`][scheduled_task] accept a regular expression as a string argument.
+Some collector blocks such as [`scheduled_task`][scheduled_task-block] accept a regular expression as a string argument.
 `prometheus.exporter.windows` prefixes some regular expression string arguments with `^(?:` and suffixes them with `)$`.
-For example, if a user sets an `exclude` argument to `".*"`, Alloy sets it to `"^(?:.*)$"`.
+For example, if you set an `exclude` argument to `".*"`, {{< param "PRODUCT_NAME" >}} sets it to `"^(?:.*)$"`.
 
 To find out if the component wraps a particular regular expression argument, refer to the collector block documentation.
 
 {{< admonition type="note" >}}
-The wrapping may change the behaviour of your regular expression.
+The wrapping may change the behavior of your regular expression.
 For example, the `e.*` regular expression would normally match both the "service" and "email" strings.
 However, `^(?:e.*)$` would only match "email".
 {{< /admonition >}}
 
+[scheduled_task-block]: #scheduled_task
+
 ## Collectors list
 
 The following table lists the available collectors in `windows_exporter`.
-Some collectors only work on specific operating systems. If you enable a collector that the host OS doesn't support, it has no effect.
+Some collectors only work on specific operating systems.
+If the performance counters that a collector reads don't exist on the host, the component logs a warning and reports `windows_exporter_collector_success` as `0` for that collector.
 
 You can enable a subset of collectors to limit the amount of metrics that the `prometheus.exporter.windows` component exposes, or disable collectors that are expensive to run.
 
@@ -538,11 +661,12 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 | [`adcs`][adcs]                             | Active Directory Certificate Services                          |                    |
 | [`adfs`][adfs]                             | Active Directory Federation Services                           |                    |
 | [`cache`][cache]                           | Cache metrics                                                  |                    |
+| [`container`][container]                   | Container metrics                                              |                    |
 | [`cpu`][cpu]                               | CPU usage                                                      | Yes                |
 | [`cpu_info`][cpu_info]                     | CPU Information                                                |                    |
-| [`container`][container]                   | Container metrics                                              |                    |
 | [`dfsr`][dfsr]                             | DFSR metrics                                                   |                    |
 | [`dhcp`][dhcp]                             | DHCP Server                                                    |                    |
+| [`diskdrive`][diskdrive]                   | Disk drive metrics                                             |                    |
 | [`dns`][dns]                               | DNS Server                                                     |                    |
 | [`exchange`][exchange]                     | Exchange metrics                                               |                    |
 | [`filetime`][filetime]                     | File modification time metrics                                 |                    |
@@ -550,14 +674,16 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 | [`gpu`][gpu]                               | GPU usage and memory consumption                               |                    |
 | [`hyperv`][hyperv]                         | Hyper-V hosts                                                  |                    |
 | [`iis`][iis]                               | IIS sites and applications                                     |                    |
+| [`license`][license]                       | Windows license status                                         |                    |
 | [`logical_disk`][logical_disk]             | Logical disks, disk I/O                                        | Yes                |
 | [`memory`][memory]                         | Memory usage metrics                                           |                    |
 | [`mscluster`][mscluster]                   | MSCluster metrics                                              |                    |
 | [`msmq`][msmq]                             | MSMQ queues                                                    |                    |
 | [`mssql`][mssql]                           | [SQL Server Performance Objects][sql_server] metrics           |                    |
-| [`netframework`][netframework]             | .NET Framework metrics                                         |                    |
 | [`net`][net]                               | Network interface I/O                                          | Yes                |
-| [`os`][os]                                 | OS metrics (memory, processes, users)                          | Yes                |
+| [`netframework`][netframework]             | .NET Framework metrics                                         |                    |
+| [`nps`][nps]                               | NPS server metrics                                             |                    |
+| [`os`][os]                                 | OS metrics: memory, processes, and users                       | Yes                |
 | [`pagefile`][pagefile]                     | `pagefile` metrics                                             |                    |
 | [`performancecounter`][performancecounter] | Performance Counter metrics                                    |                    |
 | [`physical_disk`][physical_disk]           | Physical disks                                                 |                    |
@@ -567,14 +693,14 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 | [`scheduled_task`][scheduled_task]         | Scheduled Tasks metrics                                        |                    |
 | [`service`][service]                       | Service state metrics                                          | Yes                |
 | [`smb`][smb]                               | SMB Server shares                                              |                    |
-| [`smb_client`][smb_client]                 | SMB Client shares                                              |                    |
+| [`smbclient`][smbclient]                   | SMB Client shares                                              |                    |
 | [`smtp`][smtp]                             | IIS SMTP Server                                                |                    |
 | [`system`][system]                         | System calls                                                   | Yes                |
 | [`tcp`][tcp]                               | TCP connections                                                |                    |
-| [`time`][time]                             | Windows Time Service                                           |                    |
-| [`thermalzone`][thermalzone]               | Thermal information                                            |                    |
 | [`terminal_services`][terminal_services]   | Terminal services (RDS)                                        |                    |
 | [`textfile`][textfile]                     | Read Prometheus metrics from a text file                       |                    |
+| [`thermalzone`][thermalzone]               | Thermal information                                            |                    |
+| [`time`][time]                             | Windows Time Service                                           |                    |
 | [`udp`][udp]                               | UDP connections                                                |                    |
 | [`update`][update]                         | Windows Update service metrics                                 |                    |
 | [`vmware`][vmware]                         | Performance counters installed by the VMware Guest agent       |                    |
@@ -588,6 +714,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 [container]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.container.md
 [dfsr]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.dfsr.md
 [dhcp]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.dhcp.md
+[diskdrive]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.diskdrive.md
 [dns]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.dns.md
 [exchange]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.exchange.md
 [filetime]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.filetime.md
@@ -595,6 +722,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 [gpu]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.gpu.md
 [hyperv]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.hyperv.md
 [iis]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.iis.md
+[license]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.license.md
 [logical_disk]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.logical_disk.md
 [memory]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.memory.md
 [mscluster]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.mscluster.md
@@ -602,6 +730,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 [mssql]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.mssql.md
 [netframework]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.netframework.md
 [net]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.net.md
+[nps]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.nps.md
 [os]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.os.md
 [pagefile]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.pagefile.md
 [performancecounter]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.performancecounter.md
@@ -612,7 +741,7 @@ You can enable a subset of collectors to limit the amount of metrics that the `p
 [scheduled_task]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.scheduled_task.md
 [service]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.service.md
 [smb]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.smb.md
-[smb_client]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.smbclient.md
+[smbclient]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.smbclient.md
 [smtp]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.smtp.md
 [system]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.system.md
 [tcp]: https://github.com/prometheus-community/windows_exporter/blob/{{< param "PROM_WIN_EXP_VERSION" >}}/docs/collector.tcp.md
@@ -629,7 +758,7 @@ Refer to the linked documentation on each collector for more information on repo
 
 {{< admonition type="caution" >}}
 Certain collectors cause {{< param "PRODUCT_NAME" >}} to crash if you use them without the required infrastructure.
-These include but aren't limited to `mscluster`, `VMware`, `nps`, `dns`, `msmq`, `ad`, `hyperv`, and `scheduled_task`.
+These include but aren't limited to `mscluster`, `vmware`, `nps`, `dns`, `msmq`, `ad`, `hyperv`, and `scheduled_task`.
 
 The `cs` and `logon` collectors are deprecated and removed from the exporter.
 You can still configure these collectors, but they have no effect.
@@ -667,7 +796,7 @@ prometheus.exporter.windows "advanced" {
   // Enable additional collectors beyond the default set
   enabled_collectors = [
     "cpu", "logical_disk", "net", "os", "service", "system",  // defaults
-    "dns", "iis", "process", "scheduled_task"                 // additional
+    "dns", "iis", "process", "scheduled_task",                // additional
   ]
 
   // Configure DNS collector settings
