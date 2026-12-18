@@ -2479,6 +2479,8 @@ github.com/open-telemetry/opentelemetry-collector-contrib/exporter/awss3exporter
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/awss3exporter v0.166.0/go.mod h1:ThvxynDhGpHowTr47Tj6bcW/XbraO4qMFL/I154V7EU=
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter v0.166.0 h1:vGdD9XZZbNxtEEuU3+kohV9qKQrqfz7muLdlpw1bKxo=
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter v0.166.0/go.mod h1:YMxuIQ4kcTwDu11yixM0VcPBwzic2DMRMg4lg92QwYw=
+github.com/open-telemetry/opentelemetry-collector-contrib/exporter/clickhouseexporter v0.166.0 h1:YtVsFbCDVSckX9FKVqgosews4xhYo33o3zPRs+cWpFg=
+github.com/open-telemetry/opentelemetry-collector-contrib/exporter/clickhouseexporter v0.166.0/go.mod h1:nuqlg11F02Vjzz9i3njVoznQIbkuZeeODlxBNFt44MI=
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/datadogexporter v0.166.0 h1:fErLqAvin+8KY8tJqK5DWE4STcQjI2qCwvlySIzKuVk=
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/datadogexporter v0.166.0/go.mod h1:xcj9blD/8gh2WWo+q16HNU+IeIyk2rh2bUlHhG1/6YU=
 github.com/open-telemetry/opentelemetry-collector-contrib/exporter/faroexporter v0.166.0 h1:8kS6omkyh+75ooUzX5UBTovyHNBYrETLX67BTch2+rU=
