@@ -100,8 +100,6 @@ func (c *Component) Update(args component.Arguments) error {
 	}
 
 	c.tailer = tl
-	c.tailer.Start()
-
 	c.args = newArgs
 	return nil
 }

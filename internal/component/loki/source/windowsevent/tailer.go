@@ -113,18 +113,8 @@ func newTailer(
 		t.cfg.pollInterval = 3 * time.Second
 	}
 
-	return t, nil
-}
-
-func (t *tailer) Start() {
 	t.wg.Go(t.loop)
-}
-
-func (t *tailer) Stop() {
-	t.cancel()
-	t.wg.Wait()
-	t.bm.Stop()
-	win_eventlog.Close([]win_eventlog.EvtHandle{t.subscription})
+	return t, nil
 }
 
 // loop fetches new events and send them to via the Loki client.
@@ -218,4 +208,11 @@ func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 		res = append(res, entry)
 	}
 	return res
+}
+
+func (t *tailer) Stop() {
+	t.cancel()
+	t.wg.Wait()
+	t.bm.Stop()
+	win_eventlog.Close([]win_eventlog.EvtHandle{t.subscription})
 }

@@ -41,7 +41,6 @@ func TestTailer(t *testing.T) {
 		recv := loki.NewLogsReceiver()
 		tl, err := newTailer(logging.NewSlogNop(), loki.NewFanout([]loki.LogsReceiver{recv}), nil, cfg)
 		require.NoError(t, err)
-		tl.Start()
 		defer tl.Stop()
 
 		msg := "smoke " + time.Now().Format(time.RFC3339Nano)
@@ -72,7 +71,6 @@ func TestTailer(t *testing.T) {
 		blocked := loki.NewLogsReceiver()
 		tl, err := newTailer(logging.NewSlogNop(), loki.NewFanout([]loki.LogsReceiver{first, blocked}), nil, cfg)
 		require.NoError(t, err)
-		tl.Start()
 
 		require.NoError(t, wlog.Info(2, "blocked "+time.Now().Format(time.RFC3339Nano)))
 
@@ -124,7 +122,6 @@ func TestBookmarkUpdate(t *testing.T) {
 	handle := loki.NewLogsReceiver()
 	tl, err := newTailer(logging.NewSlogNop(), loki.NewFanout([]loki.LogsReceiver{handle}), nil, cfg)
 	require.NoError(t, err)
-	tl.Start()
 
 	tm := time.Now().Format(time.RFC3339Nano)
 	err = wlog.Info(2, tm)
