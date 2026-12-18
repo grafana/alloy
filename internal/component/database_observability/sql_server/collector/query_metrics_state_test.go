@@ -226,7 +226,7 @@ func TestQueryMetricsState_HashAbsentDuringRoleChangeRebaselinesOnReturn(t *test
 	require.InDelta(t, 8.0, counterValue(t, duration), 1e-9)
 }
 
-func TestQueryMetricsState_GetQueryHashes(t *testing.T) {
+func TestQueryMetricsState_TrackedQueries(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -242,6 +242,7 @@ func TestQueryMetricsState_GetQueryHashes(t *testing.T) {
 	state.now = func() time.Time { return now }
 
 	require.Empty(t, state.GetQueryHashes(testDatabase))
+	require.Empty(t, state.GetTrackedQueries())
 
 	state.update([]queryMetricSource{
 		{database: testDatabase, queryHash: testHash, executions: 10},
@@ -253,12 +254,18 @@ func TestQueryMetricsState_GetQueryHashes(t *testing.T) {
 	require.ElementsMatch(t, []string{otherKey}, state.GetQueryHashes(otherDB))
 	require.Empty(t, state.GetQueryHashes("missing_db"))
 
+	tracked := state.GetTrackedQueries()
+	require.Len(t, tracked, 2)
+	require.ElementsMatch(t, []string{testHash, otherHash}, tracked[testDatabase])
+	require.ElementsMatch(t, []string{otherKey}, tracked[otherDB])
+
 	// After the TTL elapses without re-observation, the hashes are pruned and no
 	// longer reported as tracked.
 	now = now.Add(6 * time.Minute)
 	state.update(nil)
 	require.Empty(t, state.GetQueryHashes(testDatabase))
 	require.Empty(t, state.GetQueryHashes(otherDB))
+	require.Empty(t, state.GetTrackedQueries())
 }
 
 func TestQueryMetricsState_Reset(t *testing.T) {

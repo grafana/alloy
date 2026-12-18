@@ -27,6 +27,9 @@ const (
 // by the query_metrics collector.
 type QueryTracker interface {
 	GetQueryHashes(database string) []string
+	// GetTrackedQueries returns the tracked query_hashes of every database,
+	// keyed by database.
+	GetTrackedQueries() map[string][]string
 }
 
 type QueryDetailsArguments struct {
@@ -35,6 +38,9 @@ type QueryDetailsArguments struct {
 	QueryTimeout       time.Duration
 	Tracker            QueryTracker
 	ExcludeCurrentUser bool
+	DiscoverDatabases  bool
+	ExcludeDatabases   []string
+	IncludeDatabases   []string
 	EntryHandler       loki.EntryHandler
 	TableRegistry      *TableRegistry
 
@@ -42,10 +48,10 @@ type QueryDetailsArguments struct {
 }
 
 type QueryDetails struct {
-	dbConnection       *sql.DB
 	collectInterval    time.Duration
 	queryTimeout       time.Duration
 	excludeCurrentUser bool
+	databases          *queryStoreDatabases
 	entryHandler       loki.EntryHandler
 	tracker            QueryTracker
 	obfuscator         *sqllexer.Obfuscator
@@ -72,15 +78,24 @@ type QueryDetails struct {
 }
 
 func NewQueryDetails(args QueryDetailsArguments) (*QueryDetails, error) {
+	logger := args.Logger.With("collector", QueryDetailsCollector)
+	queryTimeout := queryTimeoutOrDefault(args.QueryTimeout)
 	return &QueryDetails{
-		dbConnection:       args.DB,
 		collectInterval:    args.CollectInterval,
-		queryTimeout:       queryTimeoutOrDefault(args.QueryTimeout),
+		queryTimeout:       queryTimeout,
 		excludeCurrentUser: args.ExcludeCurrentUser,
-		entryHandler:       args.EntryHandler,
-		tracker:            args.Tracker,
-		obfuscator:         sqllexer.NewObfuscator(),
-		tableRegistry:      args.TableRegistry,
+		databases: newQueryStoreDatabases(queryStoreDatabasesArguments{
+			DB:               args.DB,
+			QueryTimeout:     queryTimeout,
+			Discover:         args.DiscoverDatabases,
+			ExcludeDatabases: args.ExcludeDatabases,
+			IncludeDatabases: args.IncludeDatabases,
+			Logger:           logger,
+		}),
+		entryHandler:  args.EntryHandler,
+		tracker:       args.Tracker,
+		obfuscator:    sqllexer.NewObfuscator(),
+		tableRegistry: args.TableRegistry,
 		normalizer: sqllexer.NewNormalizer(
 			sqllexer.WithCollectTables(true),
 			sqllexer.WithKeepIdentifierQuotation(true),
@@ -88,7 +103,7 @@ func NewQueryDetails(args QueryDetailsArguments) (*QueryDetails, error) {
 		lastEmittedAt: map[queryMetricsKey]time.Time{},
 		unvalidated:   map[queryMetricsKey]struct{}{},
 		now:           time.Now,
-		logger:        args.Logger.With("collector", QueryDetailsCollector),
+		logger:        logger,
 		running:       &atomic.Bool{},
 	}, nil
 }
@@ -145,16 +160,32 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 		return nil
 	}
 
-	target, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
-	if !ok {
+	// seen collects every (database, query_hash) returned this cycle, including
+	// throttled ones, so pruneThrottle only drops queries that truly left Query
+	// Store rather than those merely skipped by the throttle. read holds the
+	// databases whose query text was read completely this cycle.
+	seen := map[queryMetricsKey]struct{}{}
+	read := map[string]struct{}{}
+	_, err := c.databases.forEach(ctx, trackedDatabases(c.tracker), func(ctx context.Context, q queryer, target queryStoreTarget) error {
+		if err := c.collectDatabase(ctx, q, target, seen); err != nil {
+			return err
+		}
+		read[target.database] = struct{}{}
 		return nil
-	}
+	})
+
+	c.pruneThrottle(read, seen)
+	return err
+}
+
+// collectDatabase emits the query text of the tracked queries of the
+// database selected on q, adding every query it reads to seen.
+func (c *QueryDetails) collectDatabase(ctx context.Context, q queryer, target queryStoreTarget, seen map[queryMetricsKey]struct{}) error {
 	database := target.database
 
 	hashes := c.tracker.GetQueryHashes(database)
 	if len(hashes) == 0 {
 		// query_metrics is enabled but nothing is tracked yet: emit nothing.
-		c.pruneThrottle(nil)
 		return nil
 	}
 
@@ -169,13 +200,8 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 
 	now := c.now()
 
-	// seen collects every (database, query_hash) returned this cycle, including
-	// throttled ones, so pruneThrottle only drops queries that truly left Query
-	// Store rather than those merely skipped by the throttle.
-	seen := map[queryMetricsKey]struct{}{}
-
-	err = withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
-		rs, err := c.dbConnection.QueryContext(queryCtx, query, args...)
+	return withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
+		rs, err := q.QueryContext(queryCtx, query, args...)
 		if err != nil {
 			return fmt.Errorf("failed to fetch query text: %w", err)
 		}
@@ -222,12 +248,6 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	c.pruneThrottle(seen)
-	return nil
 }
 
 // emit strips comments and obfuscates literals while preserving the query's
@@ -496,13 +516,47 @@ func isSQLServerTypeStart(char byte) bool {
 
 // pruneThrottle drops throttle entries whose (database, query_hash) was not
 // observed this cycle so the map stays bounded as queries leave Query Store.
-func (c *QueryDetails) pruneThrottle(seen map[queryMetricsKey]struct{}) {
-	for key := range c.lastEmittedAt {
-		if _, ok := seen[key]; !ok {
-			delete(c.lastEmittedAt, key)
-			delete(c.unvalidated, key)
+func (c *QueryDetails) pruneThrottle(read map[string]struct{}, seen map[queryMetricsKey]struct{}) {
+	for _, key := range staleQueryKeys(c.lastEmittedAt, c.tracker, read, seen) {
+		delete(c.lastEmittedAt, key)
+		delete(c.unvalidated, key)
+	}
+}
+
+// trackedDatabases returns a forEach include filter that only admits the
+// databases tracker tracks a query of when it's called, so that a database
+// without tracked queries costs neither a connection switch nor a Query Store
+// inspection.
+func trackedDatabases(tracker QueryTracker) func(database string) bool {
+	tracked := tracker.GetTrackedQueries()
+	return func(database string) bool {
+		_, ok := tracked[database]
+		return ok
+	}
+}
+
+// staleQueryKeys returns the keys of state that a collector no longer needs:
+// those of databases read completely this cycle that weren't seen, and those
+// of databases the tracker no longer tracks. The state of a database that
+// couldn't be read this cycle is kept, so a transient failure doesn't defeat
+// the collector's throttling on the next cycle.
+func staleQueryKeys[V any](state map[queryMetricsKey]V, tracker QueryTracker, read map[string]struct{}, seen map[queryMetricsKey]struct{}) []queryMetricsKey {
+	if len(state) == 0 {
+		return nil
+	}
+	tracked := tracker.GetTrackedQueries()
+	var stale []queryMetricsKey
+	for key := range state {
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		_, wasRead := read[key.database]
+		_, isTracked := tracked[key.database]
+		if wasRead || !isTracked {
+			stale = append(stale, key)
 		}
 	}
+	return stale
 }
 
 // buildQueryTextStatement returns the Query Store query text statement plus

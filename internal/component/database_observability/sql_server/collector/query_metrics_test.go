@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -23,8 +24,9 @@ import (
 var queryHashBytes = []byte{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77}
 
 const (
-	testDatabase = "books_store"
-	testHash     = "0011223344556677"
+	testDatabase   = "books_store"
+	testDatabaseID = 5
+	testHash       = "0011223344556677"
 )
 
 func mockSelectQueryStoreState(mock sqlmock.Sqlmock, state string) {
@@ -46,11 +48,11 @@ func mockSelectQueryStoreStateWithSupport(mock sqlmock.Sqlmock, state string, re
 func mockSelectQueryStoreStateRow(mock sqlmock.Sqlmock, state string, readonlyReason int64, replicaRolesSupported, cloudDBInternalQueriesColumnSupported bool) {
 	mock.ExpectQuery(selectQueryStoreState).WillReturnRows(
 		sqlmock.NewRows(queryStoreStateColumns).
-			AddRow(testDatabase, state, "ALL", readonlyReason, replicaRolesSupported, cloudDBInternalQueriesColumnSupported),
+			AddRow(testDatabase, testDatabaseID, state, "ALL", readonlyReason, replicaRolesSupported, cloudDBInternalQueriesColumnSupported),
 	)
 }
 
-var queryStoreStateColumns = []string{"database_name", "actual_state_desc", "query_capture_mode_desc", "readonly_reason", "replica_roles_supported", "clouddb_internal_queries_supported"}
+var queryStoreStateColumns = []string{"database_name", "database_id", "actual_state_desc", "query_capture_mode_desc", "readonly_reason", "replica_roles_supported", "clouddb_internal_queries_supported"}
 
 func mockReplicaProperties(mock sqlmock.Sqlmock, engineEdition int, updateability string) {
 	mockReplicaPropertiesWithEdition(mock, engineEdition, "GeneralPurpose", updateability)
@@ -76,9 +78,19 @@ func mockGeoSecondaryLinks(mock sqlmock.Sqlmock, links int) {
 	)
 }
 
+var queryMetricsColumns = []string{"query_hash", "executions", "errors", "total_duration_us", "window_duration_us"}
+
 func mockQueryMetricsRows(executions, errorExecutions int64, durationMicroseconds float64) *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"query_hash", "executions", "errors", "total_duration_us"}).
-		AddRow(queryHashBytes, executions, errorExecutions, durationMicroseconds)
+	return sqlmock.NewRows(queryMetricsColumns).
+		AddRow(queryHashBytes, executions, errorExecutions, durationMicroseconds, durationMicroseconds)
+}
+
+var planCacheMetricsColumns = []string{"database_id", "query_hash", "executions", "errors", "total_duration_us", "window_duration_us"}
+
+// mockPlanCacheMetricsRows returns plan cache totals of testDatabaseID.
+func mockPlanCacheMetricsRows(executions, errorExecutions int64, durationMicroseconds float64) *sqlmock.Rows {
+	return sqlmock.NewRows(planCacheMetricsColumns).
+		AddRow(testDatabaseID, queryHashBytes, executions, errorExecutions, durationMicroseconds, durationMicroseconds)
 }
 
 func TestQueryMetrics_CollectAcrossIntervalRollover(t *testing.T) {
@@ -212,6 +224,7 @@ func TestQueryMetrics_ReadsConnectedReplicaRole(t *testing.T) {
 		expectPreflight func(mock sqlmock.Sqlmock)
 		query           string
 		args            []driver.Value
+		planCache       bool
 	}{
 		{
 			name: "primary with replica roles reads primary rows only",
@@ -280,8 +293,9 @@ func TestQueryMetrics_ReadsConnectedReplicaRole(t *testing.T) {
 			expectPreflight: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreStateWithReason(mock, "READ_ONLY", queryStoreReadonlyReasonSecondary)
 			},
-			query: selectPlanCacheQueryMetrics,
-			args:  queryMetricsArgs(),
+			query:     selectPlanCacheQueryMetrics,
+			args:      queryMetricsArgs(sql.Named("database_ids", ",5,")),
+			planCache: true,
 		},
 		{
 			name: "secondary capturing to Query Store outside azure sql database reads its plan cache",
@@ -289,8 +303,9 @@ func TestQueryMetrics_ReadsConnectedReplicaRole(t *testing.T) {
 				mockSelectQueryStoreStateWithReplicaRoles(mock, "READ_CAPTURE_SECONDARY", true)
 				mockReplicaProperties(mock, 3, "READ_ONLY")
 			},
-			query: selectPlanCacheQueryMetrics,
-			args:  queryMetricsArgs(),
+			query:     selectPlanCacheQueryMetrics,
+			args:      queryMetricsArgs(sql.Named("database_ids", ",5,")),
+			planCache: true,
 		},
 	}
 
@@ -310,10 +325,14 @@ func TestQueryMetrics_ReadsConnectedReplicaRole(t *testing.T) {
 			})
 			require.NoError(t, err)
 
+			rows := mockQueryMetricsRows
+			if tc.planCache {
+				rows = mockPlanCacheMetricsRows
+			}
 			tc.expectPreflight(mock)
-			mock.ExpectQuery(tc.query).WithArgs(tc.args...).WillReturnRows(mockQueryMetricsRows(10, 2, 5_000_000))
+			mock.ExpectQuery(tc.query).WithArgs(tc.args...).WillReturnRows(rows(10, 2, 5_000_000))
 			tc.expectPreflight(mock)
-			mock.ExpectQuery(tc.query).WithArgs(tc.args...).WillReturnRows(mockQueryMetricsRows(14, 3, 8_500_000))
+			mock.ExpectQuery(tc.query).WithArgs(tc.args...).WillReturnRows(rows(14, 3, 8_500_000))
 
 			require.NoError(t, c.collect(context.Background()))
 			require.NoError(t, c.collect(context.Background()))
@@ -470,6 +489,48 @@ func TestQueryMetrics_LogsSourceWhenItChanges(t *testing.T) {
 	require.Contains(t, sourceLogs[1], "source=query_store_primary role_type=1")
 }
 
+func TestQueryMetrics_DiscoveryLogsSourceAgainForARelistedDatabase(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	var logs bytes.Buffer
+	c, err := NewQueryMetrics(QueryMetricsArguments{
+		DB:                db,
+		Registry:          prometheus.NewRegistry(),
+		CollectInterval:   time.Minute,
+		Limit:             50,
+		Lookback:          time.Hour,
+		DiscoverDatabases: true,
+		Logger:            slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	require.NoError(t, err)
+
+	collectDatabaseA := func() {
+		t.Helper()
+		expectListDatabases(mock, "db_a")
+		expectUseDatabase(mock, "db_a")
+		expectDatabaseQueryStoreState(mock, "db_a", "READ_WRITE")
+		mock.ExpectQuery(selectQueryMetrics).WithArgs(queryMetricsArgs()...).
+			WillReturnRows(mockQueryMetricsRows(10, 0, 0))
+		require.NoError(t, c.collect(t.Context()))
+	}
+
+	collectDatabaseA()
+	collectDatabaseA()
+	// db_a drops out of the listing, for example while the login has no
+	// access to it, then comes back.
+	expectListDatabases(mock)
+	require.NoError(t, c.collect(t.Context()))
+	require.Empty(t, c.lastOrigins)
+	collectDatabaseA()
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.Equal(t, 2, strings.Count(logs.String(), `msg="query metrics source changed" collector=query_metrics source=query_store_primary role_type=1 database=db_a`))
+}
+
 func TestQueryMetrics_StartRegistersAndStopUnregisters(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
@@ -515,6 +576,278 @@ func TestQueryMetrics_StartRegistersAndStopUnregisters(t *testing.T) {
 	}
 
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSelectTopQueryMetrics(t *testing.T) {
+	source := func(database, queryHash string, rankDuration float64) queryMetricSource {
+		return queryMetricSource{database: database, queryHash: queryHash, rankDuration: rankDuration}
+	}
+
+	tests := []struct {
+		name     string
+		sources  []queryMetricSource
+		limit    int
+		expected []queryMetricSource
+	}{
+		{
+			name:     "keeps the highest ranked queries across databases",
+			sources:  []queryMetricSource{source("db_a", "1", 10), source("db_b", "2", 30), source("db_a", "3", 20)},
+			limit:    2,
+			expected: []queryMetricSource{source("db_b", "2", 30), source("db_a", "3", 20)},
+		},
+		{
+			name:     "breaks ties by database, then query_hash",
+			sources:  []queryMetricSource{source("db_b", "1", 5), source("db_a", "2", 5), source("db_a", "1", 5)},
+			limit:    2,
+			expected: []queryMetricSource{source("db_a", "1", 5), source("db_a", "2", 5)},
+		},
+		{
+			name:     "keeps every query under the limit",
+			sources:  []queryMetricSource{source("db_a", "1", 1)},
+			limit:    50,
+			expected: []queryMetricSource{source("db_a", "1", 1)},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.expected, selectTopQueryMetrics(tt.sources, tt.limit))
+		})
+	}
+}
+
+func TestQueryMetrics_DiscoveryAppliesTheLimitToTheServer(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	c, err := NewQueryMetrics(QueryMetricsArguments{
+		DB:                db,
+		Registry:          prometheus.NewRegistry(),
+		CollectInterval:   time.Minute,
+		Limit:             1,
+		Lookback:          time.Hour,
+		DiscoverDatabases: true,
+		Logger:            util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	args := []driver.Value{sql.Named("limit", 1), sql.Named("lookback_window", 3600), sql.Named("exclude_current_user", false), sql.Named("collector_marker", QueryMarker)}
+	expectListDatabases(mock, "db_a", "db_b")
+	expectUseDatabase(mock, "db_a")
+	expectDatabaseQueryStoreState(mock, "db_a", "READ_WRITE")
+	mock.ExpectQuery(selectQueryMetrics).WithArgs(args...).
+		WillReturnRows(sqlmock.NewRows(queryMetricsColumns).AddRow(queryHashBytes, 10, 0, 90_000_000, 10_000_000))
+	expectUseDatabase(mock, "db_b")
+	expectDatabaseQueryStoreState(mock, "db_b", "READ_WRITE")
+	mock.ExpectQuery(selectQueryMetrics).WithArgs(args...).
+		WillReturnRows(sqlmock.NewRows(queryMetricsColumns).AddRow(queryHashBytes, 5, 0, 30_000_000, 20_000_000))
+
+	require.NoError(t, c.collect(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// db_b's query ran longer within the lookback window, so it takes the only
+	// slot even though db_a's query has the larger total duration.
+	require.Equal(t, map[string][]string{"db_b": {testHash}}, c.Tracker().GetTrackedQueries())
+	require.Equal(t, 1, testutil.CollectAndCount(c.executionsMetric))
+}
+
+func TestQueryMetrics_DiscoveryReadsThePlanCacheOnceForEveryDatabase(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	otherHashBytes := []byte{0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff}
+
+	testCases := []struct {
+		name string
+		// expectPlanCache mocks the plan cache statement that runs once every
+		// database has been visited.
+		expectPlanCache func(mock sqlmock.Sqlmock, args []driver.Value)
+		expectTracked   map[string][]string
+	}{
+		{
+			name: "the limit applies across the plan cache and Query Store databases",
+			expectPlanCache: func(mock sqlmock.Sqlmock, args []driver.Value) {
+				mock.ExpectQuery(selectPlanCacheQueryMetrics).WithArgs(args...).
+					WillReturnRows(sqlmock.NewRows(planCacheMetricsColumns).
+						AddRow(5, queryHashBytes, 10, 0, 20_000_000, 20_000_000).
+						AddRow(7, otherHashBytes, 10, 0, 10_000_000, 10_000_000))
+			},
+			// db_c's query ranks below db_a's plan cache query and db_b's
+			// Query Store query, so it doesn't fit within the limit.
+			expectTracked: map[string][]string{"db_a": {testHash}, "db_b": {testHash}},
+		},
+		{
+			name: "a plan cache failure doesn't prevent tracking the Query Store databases",
+			expectPlanCache: func(mock sqlmock.Sqlmock, args []driver.Value) {
+				mock.ExpectQuery(selectPlanCacheQueryMetrics).WithArgs(args...).
+					WillReturnError(errors.New("plan cache unavailable"))
+			},
+			expectTracked: map[string][]string{"db_b": {testHash}},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+
+			c, err := NewQueryMetrics(QueryMetricsArguments{
+				DB:                db,
+				Registry:          prometheus.NewRegistry(),
+				CollectInterval:   time.Minute,
+				Limit:             2,
+				Lookback:          time.Hour,
+				DiscoverDatabases: true,
+				Logger:            util.TestAlloyLogger(t).Slog(),
+			})
+			require.NoError(t, err)
+
+			args := []driver.Value{sql.Named("limit", 2), sql.Named("lookback_window", 3600), sql.Named("exclude_current_user", false), sql.Named("collector_marker", QueryMarker)}
+			expectListDatabases(mock, "db_a", "db_b", "db_c")
+			expectUseDatabase(mock, "db_a")
+			expectDatabaseQueryStoreStateRow(mock, "db_a", 5, "READ_ONLY", queryStoreReadonlyReasonSecondary)
+			expectUseDatabase(mock, "db_b")
+			expectDatabaseQueryStoreStateWithID(mock, "db_b", 6, "READ_WRITE")
+			mock.ExpectQuery(selectQueryMetrics).WithArgs(args...).
+				WillReturnRows(sqlmock.NewRows(queryMetricsColumns).AddRow(queryHashBytes, 5, 0, 15_000_000, 15_000_000))
+			expectUseDatabase(mock, "db_c")
+			expectDatabaseQueryStoreStateRow(mock, "db_c", 7, "READ_ONLY", queryStoreReadonlyReasonSecondary)
+			tc.expectPlanCache(mock, append(args, sql.Named("database_ids", ",5,7,")))
+
+			require.NoError(t, c.collect(t.Context()))
+			require.NoError(t, mock.ExpectationsWereMet())
+			require.Equal(t, tc.expectTracked, c.Tracker().GetTrackedQueries())
+		})
+	}
+}
+
+func TestQueryMetrics_PlanCacheFailureWithoutDiscoveryLeavesStateUntouched(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	c, err := NewQueryMetrics(QueryMetricsArguments{
+		DB:              db,
+		Registry:        prometheus.NewRegistry(),
+		CollectInterval: time.Minute,
+		Limit:           50,
+		Lookback:        time.Hour,
+		Logger:          util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	now := time.Now()
+	c.state.now = func() time.Time { return now }
+	args := queryMetricsArgs(sql.Named("database_ids", ",5,"))
+
+	mockSelectQueryStoreStateWithReason(mock, "READ_ONLY", queryStoreReadonlyReasonSecondary)
+	mock.ExpectQuery(selectPlanCacheQueryMetrics).WithArgs(args...).WillReturnRows(mockPlanCacheMetricsRows(10, 0, 5_000_000))
+	require.NoError(t, c.collect(t.Context()))
+
+	// Past the TTL, an update would prune the query.
+	now = now.Add(2 * time.Hour)
+	mockSelectQueryStoreStateWithReason(mock, "READ_ONLY", queryStoreReadonlyReasonSecondary)
+	mock.ExpectQuery(selectPlanCacheQueryMetrics).WithArgs(args...).WillReturnError(errors.New("plan cache unavailable"))
+	require.ErrorContains(t, c.collect(t.Context()), "failed to query plan cache metrics")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.Equal(t, map[string][]string{testDatabase: {testHash}}, c.Tracker().GetTrackedQueries())
+}
+
+func TestQueryMetrics_DiscoveryPrunesWhenNoDatabaseIsReadable(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	testCases := []struct {
+		name string
+		// expectCollect mocks the collection that runs after the TTL has
+		// elapsed.
+		expectCollect    func(mock sqlmock.Sqlmock)
+		expectErr        bool
+		expectTracked    map[string][]string
+		expectAccessible map[string]struct{}
+	}{
+		{
+			name: "every listed database is unreadable",
+			expectCollect: func(mock sqlmock.Sqlmock) {
+				expectListDatabases(mock, "db_a")
+				expectUseDatabase(mock, "db_a")
+				expectDatabaseQueryStoreState(mock, "db_a", "OFF")
+			},
+			expectTracked:    map[string][]string{},
+			expectAccessible: map[string]struct{}{"db_a": {}},
+		},
+		{
+			name: "no database is listed",
+			expectCollect: func(mock sqlmock.Sqlmock) {
+				expectListDatabases(mock)
+			},
+			expectTracked:    map[string][]string{},
+			expectAccessible: map[string]struct{}{},
+		},
+		{
+			name: "listing databases fails",
+			expectCollect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(fmt.Sprintf(selectDatabasesTemplate, databasesExclusionClause)).
+					WillReturnError(errors.New("connection reset"))
+			},
+			expectErr:     true,
+			expectTracked: map[string][]string{"db_a": {testHash}},
+			// The last known set is kept.
+			expectAccessible: map[string]struct{}{"db_a": {}},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+
+			c, err := NewQueryMetrics(QueryMetricsArguments{
+				DB:                db,
+				Registry:          prometheus.NewRegistry(),
+				CollectInterval:   time.Minute,
+				Limit:             50,
+				Lookback:          time.Hour,
+				DiscoverDatabases: true,
+				Logger:            util.TestAlloyLogger(t).Slog(),
+			})
+			require.NoError(t, err)
+
+			now := time.Now()
+			c.state.now = func() time.Time { return now }
+
+			expectListDatabases(mock, "db_a")
+			expectUseDatabase(mock, "db_a")
+			expectDatabaseQueryStoreState(mock, "db_a", "READ_WRITE")
+			mock.ExpectQuery(selectQueryMetrics).WithArgs(queryMetricsArgs()...).
+				WillReturnRows(mockQueryMetricsRows(10, 0, 5_000_000))
+			require.Empty(t, c.Tracker().AccessibleDatabases())
+			require.NoError(t, c.collect(t.Context()))
+			require.Equal(t, map[string][]string{"db_a": {testHash}}, c.Tracker().GetTrackedQueries())
+			require.Equal(t, map[string]struct{}{"db_a": {}}, c.Tracker().AccessibleDatabases())
+
+			now = now.Add(2 * time.Hour)
+			tc.expectCollect(mock)
+			if tc.expectErr {
+				require.Error(t, c.collect(t.Context()))
+			} else {
+				require.NoError(t, c.collect(t.Context()))
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+
+			require.Equal(t, tc.expectTracked, c.Tracker().GetTrackedQueries())
+			require.Equal(t, tc.expectAccessible, c.Tracker().AccessibleDatabases())
+			require.Equal(t, len(tc.expectTracked), testutil.CollectAndCount(c.executionsMetric))
+			require.Equal(t, len(tc.expectTracked), testutil.CollectAndCount(c.errorsMetric))
+			require.Equal(t, len(tc.expectTracked), testutil.CollectAndCount(c.durationMetric))
+		})
+	}
 }
 
 func TestFormatQueryHash(t *testing.T) {

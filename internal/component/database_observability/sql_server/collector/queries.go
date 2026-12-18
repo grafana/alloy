@@ -36,7 +36,9 @@ const SelectOriginalLogin = `SELECT ` + QueryMarker + ` ORIGINAL_LOGIN()`
 //
 // Note: the final SELECT sums the full retained history per ranked hash
 // (no lookback filter on the aggregation), while the lookback window only
-// constrains the top-N ranking in the ranked CTE.
+// constrains the top-N ranking in the ranked CTE. The duration a hash was
+// ranked by is returned too, as window_duration_us, so that the top-N of
+// several databases can be merged into one top-N for the server.
 // A hash is ranked only when one of the runtime_stats rows the statement reads
 // ran within the window, so on a secondary replica the window applies to the
 // connected replica's own executions. The window can't be checked against
@@ -89,19 +91,27 @@ WITH runtime_stats AS (
 `
 
 // selectPlanCacheQueryMetrics reads per-query totals from the connected
-// server's plan cache. It's used on read-only secondary replicas whose Query
-// Store only holds the primary's executions.
+// server's plan cache. It's used for the databases of read-only secondary
+// replicas whose Query Store only holds the primary's executions.
+//
+// The plan cache is server-wide, so a single statement reads every such
+// database: @database_ids lists their DB_ID()s as a comma-separated string
+// that also starts and ends with a comma, such as ",5,7,". A string, rather
+// than one parameter per database, keeps the statement within SQL Server's
+// 2100-parameter limit however many databases there are, and the plan cache
+// is scanned once per cycle rather than once per database.
 //
 // The plan cache keeps cumulative totals per cached plan, with no intervals:
-// the top-N are ranked by their cached total duration among the queries
-// executed within the lookback window. last_execution_time is in the server's
-// local time zone, so the window is computed from GETDATE(). Totals drop when
-// a plan is evicted or the server restarts, which the state treats like a
-// Query Store cleanup. The plan cache doesn't record failed executions, so
-// errors is always 0 and isn't reported.
+// the top-N, across every database read, are ranked by their cached total
+// duration among the queries executed within the lookback window.
+// last_execution_time is in the server's local time zone, so the window is
+// computed from GETDATE(). Totals drop when a plan is evicted or the server
+// restarts, which the state treats like a Query Store cleanup. The plan cache
+// doesn't record failed executions, so errors is always 0 and isn't reported.
 const selectPlanCacheQueryMetrics = `
 WITH plan_stats AS (
 	SELECT ` + QueryMarker + `
+		plan_db.dbid,
 		qs.query_hash,
 		qs.execution_count,
 		qs.total_elapsed_time,
@@ -112,7 +122,7 @@ WITH plan_stats AS (
 		FROM sys.dm_exec_plan_attributes(qs.plan_handle) pa
 		WHERE pa.attribute = N'dbid'
 	) plan_db
-	WHERE plan_db.dbid = DB_ID()
+	WHERE CHARINDEX(',' + CONVERT(varchar(11), plan_db.dbid) + ',', @database_ids) > 0
 		AND qs.query_hash IS NOT NULL
 		AND (@exclude_current_user = 0 OR NOT EXISTS (
 			SELECT 1
@@ -121,22 +131,28 @@ WITH plan_stats AS (
 		))
 ),
 ranked AS (
-	SELECT TOP (@limit) query_hash
+	SELECT TOP (@limit)
+		dbid,
+		query_hash,
+		SUM(CONVERT(float, total_elapsed_time)) AS window_duration_us
 	FROM plan_stats
-	GROUP BY query_hash
+	GROUP BY dbid, query_hash
 	HAVING MAX(last_execution_time) >= DATEADD(SECOND, -CONVERT(int, @lookback_window), GETDATE())
 	ORDER BY SUM(CONVERT(float, total_elapsed_time)) DESC,
+		dbid ASC,
 		query_hash ASC
 )
 SELECT
+	ps.dbid AS database_id,
 	ps.query_hash,
 	SUM(CONVERT(bigint, ps.execution_count)) AS executions,
 	CONVERT(bigint, 0) AS errors,
-	SUM(CONVERT(float, ps.total_elapsed_time)) AS total_duration_us
+	SUM(CONVERT(float, ps.total_elapsed_time)) AS total_duration_us,
+	MAX(r.window_duration_us) AS window_duration_us
 FROM plan_stats ps
-JOIN ranked r ON r.query_hash = ps.query_hash
-GROUP BY ps.query_hash
-ORDER BY ps.query_hash ASC`
+JOIN ranked r ON r.dbid = ps.dbid AND r.query_hash = ps.query_hash
+GROUP BY ps.dbid, ps.query_hash
+ORDER BY ps.dbid ASC, ps.query_hash ASC`
 
 // queryMetricsFilteredQueries opens the filtered_queries CTE. Each statement
 // can append further conditions to its WHERE clause before
@@ -158,7 +174,9 @@ const excludeCloudDBInternalQueries = `
 const queryMetricsRanked = `
 ),
 ranked AS (
-	SELECT TOP (@limit) q.query_hash
+	SELECT TOP (@limit)
+		q.query_hash,
+		SUM(CONVERT(float, rs.avg_duration) * CONVERT(float, rs.count_executions)) AS window_duration_us
 	FROM filtered_queries q
 	JOIN sys.query_store_plan p ON p.query_id = q.query_id
 	JOIN runtime_stats rs ON rs.plan_id = p.plan_id
@@ -179,7 +197,8 @@ SELECT
 		WHEN rs.execution_type IN (3, 4)
 		THEN CONVERT(bigint, rs.count_executions)
 		ELSE 0 END) AS errors,
-	SUM(CONVERT(float, rs.avg_duration) * CONVERT(float, rs.count_executions)) AS total_duration_us
+	SUM(CONVERT(float, rs.avg_duration) * CONVERT(float, rs.count_executions)) AS total_duration_us,
+	MAX(r.window_duration_us) AS window_duration_us
 FROM filtered_queries q
 JOIN ranked r ON r.query_hash = q.query_hash
 JOIN sys.query_store_plan p ON p.query_id = q.query_id
@@ -340,7 +359,7 @@ WITH tracked_requests AS (
 	WHERE
 		r.session_id <> @@SPID
 		AND s.is_user_process = 1
-		AND r.database_id = DB_ID()
+		AND %s
 		AND r.query_hash IN (%s)
 		AND (@exclude_current_user = 0 OR s.program_name IS NULL OR s.program_name <> @collector_app_name)
 		%s
@@ -390,8 +409,8 @@ LEFT JOIN current_waits AS w
 WHERE (@exclude_current_user = 0 OR r.statement_text IS NULL OR CHARINDEX(@collector_marker, r.statement_text) = 0)
 ORDER BY r.session_id, r.request_id, w.exec_context_id`
 
-// selectQueryStoreState reads the connected database's Query Store state, and
-// whether Query Store tags runtime statistics with the replica role that
+// selectQueryStoreState reads the connected database's name, ID and Query
+// Store state, and whether Query Store tags runtime statistics with the replica role that
 // recorded them: the replica_group_id column and sys.query_store_replicas exist
 // starting with SQL Server 2022 and in Azure SQL. It also reads whether
 // sys.query_store_query has the is_clouddb_internal_query column, which isn't
@@ -403,6 +422,7 @@ ORDER BY r.session_id, r.request_id, w.exec_context_id`
 const selectQueryStoreState = `
 	SELECT ` + QueryMarker + `
 		DB_NAME(),
+		DB_ID(),
 		actual_state_desc,
 		query_capture_mode_desc,
 		readonly_reason,

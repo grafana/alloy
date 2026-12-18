@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,11 +32,20 @@ const (
 	maxWaitOccurrencesPerRequest = 1000
 )
 
+// QuerySampleTracker is the QueryTracker query_samples admits requests by,
+// which also knows the databases query_samples may sample with discovery.
+type QuerySampleTracker interface {
+	QueryTracker
+	// AccessibleDatabases returns the databases returned by query_metrics'
+	// latest successful listing. It's empty before the first listing.
+	AccessibleDatabases() map[string]struct{}
+}
+
 type QuerySamplesArguments struct {
 	DB                    *sql.DB
 	CollectInterval       time.Duration
 	QueryTimeout          time.Duration
-	Tracker               QueryTracker
+	Tracker               QuerySampleTracker
 	EntryHandler          loki.EntryHandler
 	Logger                *slog.Logger
 	DisableQueryRedaction bool
@@ -48,13 +58,17 @@ type QuerySamplesArguments struct {
 	ExcludeUsers          []string
 	IncludeUsers          []string
 	ExcludeCurrentUser    bool
+	// DiscoverDatabases makes the collector sample the requests of every
+	// accessible database the tracker tracks queries for, instead of the
+	// connected database only.
+	DiscoverDatabases bool
 }
 
 type QuerySamples struct {
 	dbConnection          *sql.DB
 	collectInterval       time.Duration
 	queryTimeout          time.Duration
-	tracker               QueryTracker
+	tracker               QuerySampleTracker
 	entryHandler          loki.EntryHandler
 	disableQueryRedaction bool
 	sampleMinDuration     time.Duration
@@ -66,6 +80,7 @@ type QuerySamples struct {
 	excludeUsers          []string
 	includeUsers          []string
 	excludeCurrentUser    bool
+	discoverDatabases     bool
 
 	logger  *slog.Logger
 	running *atomic.Bool
@@ -103,10 +118,14 @@ type querySampleRow struct {
 	Resource          sql.NullString
 }
 
+// querySampleKey identifies a sampled request. It includes the database
+// because a request's database follows its session's current database, which
+// a batch can change with USE while running the same query_hash.
 type querySampleKey struct {
 	sessionID  int64
 	requestID  int64
 	startNanos int64
+	database   string
 	queryHash  string
 }
 
@@ -207,6 +226,7 @@ func NewQuerySamples(args QuerySamplesArguments) (*QuerySamples, error) {
 		excludeUsers:          uniqueSorted(args.ExcludeUsers),
 		includeUsers:          args.IncludeUsers,
 		excludeCurrentUser:    args.ExcludeCurrentUser,
+		discoverDatabases:     args.DiscoverDatabases,
 		logger:                args.Logger.With("collector", QuerySamplesCollector),
 		running:               atomic.NewBool(false),
 		samples:               make(map[querySampleKey]*querySampleState),
@@ -266,29 +286,62 @@ func (c *QuerySamples) collect(ctx context.Context) error {
 		return nil
 	}
 
-	target, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
-	if !ok {
-		return nil
-	}
-	database := target.database
-	if c.databaseExcluded(database) {
-		return nil
+	// tracked holds the registered query_hashes of each database sampled this
+	// cycle. Without discovery, only the connected database is sampled, and
+	// the statement filters requests to it with DB_ID().
+	var tracked map[string][]string
+	if c.discoverDatabases {
+		// The tracker keeps a database's query_hashes for its whole TTL
+		// window, but a database the latest listing didn't return, for
+		// example because the login lost access to it, mustn't be sampled
+		// any longer. Its admitted requests are dropped without being
+		// emitted.
+		accessible := c.tracker.AccessibleDatabases()
+		tracked = make(map[string][]string)
+		for database, hashes := range c.tracker.GetTrackedQueries() {
+			if _, ok := accessible[database]; ok && !c.databaseExcluded(database) {
+				tracked[database] = hashes
+			}
+		}
+		for key := range c.samples {
+			if _, ok := accessible[key.database]; !ok {
+				delete(c.samples, key)
+			}
+		}
+	} else {
+		target, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
+		if !ok {
+			return nil
+		}
+		if c.databaseExcluded(target.database) {
+			return nil
+		}
+		tracked = map[string][]string{target.database: c.tracker.GetQueryHashes(target.database)}
 	}
 
-	registryHashes := c.tracker.GetQueryHashes(database)
-	registrySet := make(map[string]struct{}, len(registryHashes))
-	for _, queryHash := range registryHashes {
-		registrySet[queryHash] = struct{}{}
+	registrySet := make(map[queryMetricsKey]struct{})
+	var candidateHashes []string
+	for database, hashes := range tracked {
+		for _, queryHash := range hashes {
+			registrySet[queryMetricsKey{database: database, queryHash: queryHash}] = struct{}{}
+		}
+		candidateHashes = append(candidateHashes, hashes...)
 	}
 
 	// Keep hashes for requests admitted by an earlier registry snapshot pinned
-	// until those requests disappear. Rows for new requests with a pinned but no
-	// longer registered hash are rejected below.
-	candidateHashes := slices.Clone(registryHashes)
+	// until those requests disappear, along with their database when discovery
+	// samples several. Rows for new requests whose (database, query_hash) is
+	// pinned but no longer registered are rejected below.
+	pinnedDatabases := make(map[string]struct{})
 	for _, state := range c.samples {
-		if state.lastRow.DatabaseName == database {
-			candidateHashes = append(candidateHashes, state.lastRow.QueryHash)
+		database := state.lastRow.DatabaseName
+		if _, ok := tracked[database]; !ok {
+			if !c.discoverDatabases || c.databaseExcluded(database) {
+				continue
+			}
+			pinnedDatabases[database] = struct{}{}
 		}
+		candidateHashes = append(candidateHashes, state.lastRow.QueryHash)
 	}
 	if len(candidateHashes) == 0 {
 		return nil
@@ -297,7 +350,20 @@ func (c *QuerySamples) collect(ctx context.Context) error {
 	// TODO(cristian): GetQueryHashes returns TTL-retained hashes and can exceed
 	// query_metrics.statements_limit. Introduce an exact latest-top-N snapshot
 	// before relying on the tracker as a strict admission bound.
-	query, args, err := buildQuerySamplesStatement(candidateHashes, c.excludeUsers, c.includeUsers, c.excludeCurrentUser)
+	var (
+		query string
+		args  []any
+		err   error
+	)
+	if c.discoverDatabases {
+		databases := slices.Collect(maps.Keys(tracked))
+		for database := range pinnedDatabases {
+			databases = append(databases, database)
+		}
+		query, args, err = buildDatabasesQuerySamplesStatement(databases, candidateHashes, c.excludeUsers, c.includeUsers, c.excludeCurrentUser)
+	} else {
+		query, args, err = buildQuerySamplesStatement(candidateHashes, c.excludeUsers, c.includeUsers, c.excludeCurrentUser)
+	}
 	if err != nil {
 		return err
 	}
@@ -370,7 +436,7 @@ func scanQuerySampleRow(rows *sql.Rows) (querySampleRow, error) {
 	return row, nil
 }
 
-func (c *QuerySamples) applySnapshot(snapshot []querySampleRow, registrySet map[string]struct{}) {
+func (c *QuerySamples) applySnapshot(snapshot []querySampleRow, registrySet map[queryMetricsKey]struct{}) {
 	activeKeys := make(map[querySampleKey]struct{})
 	seenWaitTasks := make(map[querySampleKey]map[int64]struct{})
 
@@ -378,7 +444,7 @@ func (c *QuerySamples) applySnapshot(snapshot []querySampleRow, registrySet map[
 		key := newQuerySampleKey(row)
 		state, admitted := c.samples[key]
 		if !admitted {
-			if _, registered := registrySet[row.QueryHash]; !registered {
+			if _, registered := registrySet[queryMetricsKey{database: row.DatabaseName, queryHash: row.QueryHash}]; !registered {
 				continue
 			}
 			state = &querySampleState{waits: newQueryWaitTracker()}
@@ -447,6 +513,9 @@ func (c *QuerySamples) applySnapshot(snapshot []querySampleRow, registrySet map[
 		if diff := cmp.Compare(a.key.requestID, b.key.requestID); diff != 0 {
 			return diff
 		}
+		if diff := cmp.Compare(a.key.database, b.key.database); diff != 0 {
+			return diff
+		}
 		return cmp.Compare(a.key.queryHash, b.key.queryHash)
 	})
 
@@ -480,6 +549,7 @@ func newQuerySampleKey(row querySampleRow) querySampleKey {
 		sessionID:  row.SessionID,
 		requestID:  row.RequestID,
 		startNanos: row.StartTime.UnixNano(),
+		database:   row.DatabaseName,
 		queryHash:  row.QueryHash,
 	}
 }
@@ -610,10 +680,40 @@ func (c *QuerySamples) buildWaitEventLine(row querySampleRow, wait queryWaitOccu
 	return line + fmt.Sprintf(` wait_time=%s`, strconv.Quote(wait.duration.String()))
 }
 
+// buildQuerySamplesStatement returns the statement that samples the requests
+// running the given query_hashes in the connected database.
 func buildQuerySamplesStatement(hashes, excludedUsers, includedUsers []string, excludeCurrentUser bool) (string, []any, error) {
+	return buildQuerySamplesStatementForDatabases(nil, hashes, excludedUsers, includedUsers, excludeCurrentUser)
+}
+
+// buildDatabasesQuerySamplesStatement returns the statement that samples the
+// requests running the given query_hashes in any of the given databases.
+func buildDatabasesQuerySamplesStatement(databases, hashes, excludedUsers, includedUsers []string, excludeCurrentUser bool) (string, []any, error) {
+	if len(databases) == 0 {
+		return "", nil, fmt.Errorf("cannot build query samples statement without databases")
+	}
+	return buildQuerySamplesStatementForDatabases(databases, hashes, excludedUsers, includedUsers, excludeCurrentUser)
+}
+
+// buildQuerySamplesStatementForDatabases fills selectQuerySamplesTemplate. An
+// empty databases filters requests to the connected database.
+func buildQuerySamplesStatementForDatabases(databases, hashes, excludedUsers, includedUsers []string, excludeCurrentUser bool) (string, []any, error) {
 	hashes = uniqueSorted(hashes)
+	databases = uniqueSorted(databases)
 	hashPlaceholders := make([]string, 0, len(hashes))
-	args := make([]any, 0, len(hashes)+len(excludedUsers)+len(includedUsers))
+	args := make([]any, 0, len(databases)+len(hashes)+len(excludedUsers)+len(includedUsers))
+
+	databaseClause := "r.database_id = DB_ID()"
+	if len(databases) > 0 {
+		databasePlaceholders := make([]string, 0, len(databases))
+		for i, database := range databases {
+			name := fmt.Sprintf("d%d", i)
+			databasePlaceholders = append(databasePlaceholders, "@"+name)
+			args = append(args, sql.Named(name, database))
+		}
+		databaseClause = fmt.Sprintf("DB_NAME(r.database_id) IN (%s)", strings.Join(databasePlaceholders, ", "))
+	}
+
 	for i, queryHash := range hashes {
 		raw, err := hex.DecodeString(queryHash)
 		if err != nil {
@@ -657,7 +757,7 @@ func buildQuerySamplesStatement(hashes, excludedUsers, includedUsers []string, e
 
 	args = append(args, sql.Named("exclude_current_user", excludeCurrentUser), sql.Named("collector_app_name", AppName), sql.Named("collector_marker", QueryMarker))
 
-	return fmt.Sprintf(selectQuerySamplesTemplate, strings.Join(hashPlaceholders, ", "), userClause), args, nil
+	return fmt.Sprintf(selectQuerySamplesTemplate, databaseClause, strings.Join(hashPlaceholders, ", "), userClause), args, nil
 }
 
 func uniqueSorted(values []string) []string {

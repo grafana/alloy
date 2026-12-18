@@ -92,7 +92,37 @@ func querySampleRows(rows ...[]driver.Value) *sqlmock.Rows {
 	return result
 }
 
-func newQuerySamplesForTest(t *testing.T, db *sql.DB, handler loki.EntryHandler, tracker QueryTracker, opts ...func(*QuerySamplesArguments)) *QuerySamples {
+// registeredHashes returns the registry applySnapshot admits new requests
+// from, with the given hashes registered for testDatabase.
+func registeredHashes(hashes ...string) map[queryMetricsKey]struct{} {
+	registered := make(map[queryMetricsKey]struct{}, len(hashes))
+	for _, hash := range hashes {
+		registered[queryMetricsKey{database: testDatabase, queryHash: hash}] = struct{}{}
+	}
+	return registered
+}
+
+// fakeSampleTracker is a fakeTracker that also reports the databases
+// query_samples may sample with discovery.
+type fakeSampleTracker struct {
+	fakeTracker
+	accessible map[string]struct{}
+}
+
+func (f fakeSampleTracker) AccessibleDatabases() map[string]struct{} {
+	return f.accessible
+}
+
+// sampleTrackerFor returns a tracker of the given hashes in testDatabase,
+// which is accessible.
+func sampleTrackerFor(hashes ...string) fakeSampleTracker {
+	return fakeSampleTracker{
+		fakeTracker: fakeTracker{hashes: map[string][]string{testDatabase: hashes}},
+		accessible:  map[string]struct{}{testDatabase: {}},
+	}
+}
+
+func newQuerySamplesForTest(t *testing.T, db *sql.DB, handler loki.EntryHandler, tracker QuerySampleTracker, opts ...func(*QuerySamplesArguments)) *QuerySamples {
 	t.Helper()
 	args := QuerySamplesArguments{
 		DB:              db,
@@ -140,7 +170,23 @@ func TestBuildQuerySamplesStatement(t *testing.T) {
 	query, args, err = buildQuerySamplesStatement([]string{testHash}, nil, nil, false)
 	require.NoError(t, err)
 	require.NotContains(t, query, "original_login_name NOT IN")
+	require.Contains(t, query, `AND r.database_id = DB_ID()`)
 	require.Len(t, args, 4)
+
+	query, args, err = buildDatabasesQuerySamplesStatement([]string{"db_b", "db_a", "db_b"}, []string{testHash}, nil, nil, false)
+	require.NoError(t, err)
+	require.Contains(t, query, `AND DB_NAME(r.database_id) IN (@d0, @d1)`)
+	require.NotContains(t, query, "DB_ID()")
+	require.Equal(t, []driver.Value{
+		sql.Named("d0", "db_a"),
+		sql.Named("d1", "db_b"),
+		sql.Named("h0", queryHashBytes),
+		sql.Named("exclude_current_user", false),
+		sql.Named("collector_app_name", "grafana:alloy:database_observability"),
+		sql.Named("collector_marker", "/* grafana:alloy:database_observability */"),
+	}, namedArgs(args))
+	_, _, err = buildDatabasesQuerySamplesStatement(nil, []string{testHash}, nil, nil, false)
+	require.ErrorContains(t, err, "without databases")
 
 	_, _, err = buildQuerySamplesStatement(nil, nil, nil, false)
 	require.ErrorContains(t, err, "without query hashes")
@@ -211,12 +257,145 @@ func TestQuerySamples_SkipsUnavailableQueryStore(t *testing.T) {
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
-	collector := newQuerySamplesForTest(t, db, handler, trackerFor(testHash))
+	collector := newQuerySamplesForTest(t, db, handler, sampleTrackerFor(testHash))
 	mockSelectQueryStoreState(mock, "OFF")
 
 	require.NoError(t, collector.collect(context.Background()))
 	require.NoError(t, mock.ExpectationsWereMet())
 	require.Empty(t, handler.Received())
+}
+
+func TestQuerySamples_DiscoverySamplesTrackedQueriesOfEachDatabase(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+	handler := loki.NewCollectingHandler()
+	defer handler.Stop()
+
+	const otherHash = "aabbccddeeff0011"
+	otherHashBytes := []byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11}
+	tracker := fakeSampleTracker{
+		fakeTracker: fakeTracker{hashes: map[string][]string{
+			"db_a":     {testHash},
+			"db_b":     {otherHash},
+			"excluded": {testHash},
+		}},
+		accessible: map[string]struct{}{"db_a": {}, "db_b": {}, "excluded": {}},
+	}
+	collector := newQuerySamplesForTest(t, db, handler, tracker, func(args *QuerySamplesArguments) {
+		args.DiscoverDatabases = true
+		args.ExcludeDatabases = []string{"excluded"}
+	})
+
+	inDatabase := func(database string, sessionID int64, hash []byte) []driver.Value {
+		return querySampleValues(func(values []driver.Value) {
+			values[1] = database
+			values[2] = sessionID
+			values[11] = hash
+		})
+	}
+
+	// No Query Store preflight runs: one statement samples every tracked,
+	// non-excluded database.
+	query, args, err := buildDatabasesQuerySamplesStatement([]string{"db_a", "db_b"}, []string{testHash, otherHash}, nil, nil, false)
+	require.NoError(t, err)
+	mock.ExpectQuery(query).WithArgs(namedArgs(args)...).RowsWillBeClosed().
+		WillReturnRows(querySampleRows(
+			inDatabase("db_a", 51, queryHashBytes),
+			// db_b runs a query_hash that's only tracked for db_a.
+			inDatabase("db_b", 52, queryHashBytes),
+			inDatabase("db_b", 53, otherHashBytes),
+		))
+	require.NoError(t, collector.collect(t.Context()))
+	require.Len(t, collector.samples, 2)
+
+	// The admitted requests finish.
+	mock.ExpectQuery(query).WithArgs(namedArgs(args)...).RowsWillBeClosed().WillReturnRows(querySampleRows())
+	require.NoError(t, collector.collect(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.Eventually(t, func() bool { return len(handler.Received()) == 4 }, 5*time.Second, 20*time.Millisecond)
+	var samples []string
+	for _, entry := range handler.Received() {
+		if entry.Labels["op"] == database_observability.OP_QUERY_SAMPLE {
+			samples = append(samples, entry.Line)
+		}
+	}
+	require.Len(t, samples, 2)
+	require.Contains(t, samples[0], `database="db_a"`)
+	require.Contains(t, samples[0], `session_id="51"`)
+	require.Contains(t, samples[1], `database="db_b"`)
+	require.Contains(t, samples[1], `session_id="53"`)
+}
+
+func TestQuerySamples_DiscoveryStopsSamplingADatabaseThatIsNoLongerAccessible(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+	handler := loki.NewCollectingHandler()
+	defer handler.Stop()
+
+	tracker := fakeSampleTracker{
+		fakeTracker: fakeTracker{hashes: map[string][]string{"db_a": {testHash}, "db_b": {testHash}}},
+		accessible:  map[string]struct{}{"db_a": {}, "db_b": {}},
+	}
+	collector := newQuerySamplesForTest(t, db, handler, tracker, func(args *QuerySamplesArguments) {
+		args.DiscoverDatabases = true
+	})
+
+	inDatabase := func(database string, sessionID int64) []driver.Value {
+		return querySampleValues(func(values []driver.Value) {
+			values[1] = database
+			values[2] = sessionID
+		})
+	}
+
+	query, args, err := buildDatabasesQuerySamplesStatement([]string{"db_a", "db_b"}, []string{testHash}, nil, nil, false)
+	require.NoError(t, err)
+	mock.ExpectQuery(query).WithArgs(namedArgs(args)...).RowsWillBeClosed().
+		WillReturnRows(querySampleRows(inDatabase("db_a", 51), inDatabase("db_b", 52)))
+	require.NoError(t, collector.collect(t.Context()))
+	require.Len(t, collector.samples, 2)
+
+	// The latest listing no longer returns db_b, although its query_hash is
+	// still tracked: db_b isn't sampled, and its admitted request is dropped
+	// without being emitted.
+	delete(tracker.accessible, "db_b")
+	query, args, err = buildDatabasesQuerySamplesStatement([]string{"db_a"}, []string{testHash}, nil, nil, false)
+	require.NoError(t, err)
+	mock.ExpectQuery(query).WithArgs(namedArgs(args)...).RowsWillBeClosed().WillReturnRows(querySampleRows())
+	require.NoError(t, collector.collect(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.Eventually(t, func() bool { return len(handler.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+	for _, entry := range handler.Received() {
+		require.Contains(t, entry.Line, `database="db_a"`)
+	}
+	require.Empty(t, collector.samples)
+}
+
+func TestQuerySamples_DiscoverySamplesNothingBeforeTheFirstListing(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+	handler := loki.NewCollectingHandler()
+	defer handler.Stop()
+
+	tracker := fakeSampleTracker{fakeTracker: fakeTracker{hashes: map[string][]string{"db_a": {testHash}}}}
+	collector := newQuerySamplesForTest(t, db, handler, tracker, func(args *QuerySamplesArguments) {
+		args.DiscoverDatabases = true
+	})
+
+	// An unexpected sampling statement would fail the collection.
+	require.NoError(t, collector.collect(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Empty(t, collector.samples)
 }
 
 func TestQuerySamples_SkipsExcludedDatabase(t *testing.T) {
@@ -228,7 +407,7 @@ func TestQuerySamples_SkipsExcludedDatabase(t *testing.T) {
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
 
-	collector := newQuerySamplesForTest(t, db, handler, trackerFor(testHash), func(args *QuerySamplesArguments) {
+	collector := newQuerySamplesForTest(t, db, handler, sampleTrackerFor(testHash), func(args *QuerySamplesArguments) {
 		args.ExcludeDatabases = []string{"BOOKS_STORE"}
 	})
 	mockSelectQueryStoreState(mock, "READ_WRITE")
@@ -259,7 +438,7 @@ func TestQuerySamples_CollectAndFinalize(t *testing.T) {
 	defer handler.Stop()
 
 	users := []string{"alloy_monitor"}
-	collector := newQuerySamplesForTest(t, db, handler, trackerFor(testHash), func(args *QuerySamplesArguments) {
+	collector := newQuerySamplesForTest(t, db, handler, sampleTrackerFor(testHash), func(args *QuerySamplesArguments) {
 		args.ExcludeUsers = users
 	})
 
@@ -307,7 +486,7 @@ func TestQuerySamples_OmitsClientPortWhenUnavailable(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	registered := map[string]struct{}{testHash: {}}
+	registered := registeredHashes(testHash)
 	row := querySampleRow{
 		Now:           querySampleNow,
 		DatabaseName:  testDatabase,
@@ -342,7 +521,7 @@ func TestQuerySamples_OmitsBlockingSessionIDWhenUnavailable(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	registered := map[string]struct{}{testHash: {}}
+	registered := registeredHashes(testHash)
 	row := querySampleRow{
 		Now:            querySampleNow,
 		DatabaseName:   testDatabase,
@@ -389,8 +568,8 @@ func TestQuerySamples_RawQueryIsOptInAndQuoted(t *testing.T) {
 		QueryHash:     testHash,
 		StatementText: sql.NullString{String: "SELECT \"secret\"\nFROM t", Valid: true},
 	}
-	collector.applySnapshot([]querySampleRow{row}, map[string]struct{}{testHash: {}})
-	collector.applySnapshot(nil, map[string]struct{}{testHash: {}})
+	collector.applySnapshot([]querySampleRow{row}, registeredHashes(testHash))
+	collector.applySnapshot(nil, registeredHashes(testHash))
 
 	require.Eventually(t, func() bool { return len(handler.Received()) == 1 }, 5*time.Second, 20*time.Millisecond)
 	require.Contains(t, handler.Received()[0].Line, `query="SELECT \"secret\"\nFROM t"`)
@@ -422,7 +601,7 @@ func TestQuerySamples_TaskWaitTracking(t *testing.T) {
 		},
 		Resource: sql.NullString{String: "keylock", Valid: true},
 	}
-	registered := map[string]struct{}{testHash: {}}
+	registered := registeredHashes(testHash)
 	collector.applySnapshot([]querySampleRow{base}, registered)
 
 	extended := base
@@ -470,7 +649,7 @@ func TestQuerySamples_WaitOccurrencesAreCapped(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	registered := map[string]struct{}{testHash: {}}
+	registered := registeredHashes(testHash)
 	base := querySampleRow{
 		Now:            querySampleNow,
 		DatabaseName:   testDatabase,
@@ -538,8 +717,8 @@ func TestQuerySamples_ParallelWaitsProduceOneSample(t *testing.T) {
 	second.WaitType.String = "CXPACKET"
 	second.WaitDurationMs.Int64 = 30
 
-	collector.applySnapshot([]querySampleRow{first, second}, map[string]struct{}{testHash: {}})
-	collector.applySnapshot(nil, map[string]struct{}{testHash: {}})
+	collector.applySnapshot([]querySampleRow{first, second}, registeredHashes(testHash))
+	collector.applySnapshot(nil, registeredHashes(testHash))
 
 	require.Eventually(t, func() bool { return len(handler.Received()) == 3 }, 5*time.Second, 20*time.Millisecond)
 	entries := handler.Received()
@@ -565,16 +744,16 @@ func TestQuerySamples_RegistryControlsAdmissionAndPinsExistingRequests(t *testin
 		StartTime:    querySampleStart,
 		QueryHash:    testHash,
 	}
-	collector.applySnapshot([]querySampleRow{admitted}, map[string]struct{}{testHash: {}})
+	collector.applySnapshot([]querySampleRow{admitted}, registeredHashes(testHash))
 
 	updated := admitted
 	updated.Now = updated.Now.Add(time.Second)
 	newRequest := updated
 	newRequest.SessionID = 52
-	collector.applySnapshot([]querySampleRow{updated, newRequest}, map[string]struct{}{})
+	collector.applySnapshot([]querySampleRow{updated, newRequest}, registeredHashes())
 
 	require.Len(t, collector.samples, 1, "the admitted request remains pinned while a new request is rejected")
-	collector.applySnapshot(nil, map[string]struct{}{})
+	collector.applySnapshot(nil, registeredHashes())
 	require.Eventually(t, func() bool { return len(handler.Received()) == 1 }, 5*time.Second, 20*time.Millisecond)
 }
 
@@ -586,7 +765,7 @@ func TestQuerySamples_CollectKeepsAdmittedHashPinned(t *testing.T) {
 	defer db.Close()
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
-	tracker := fakeTracker{hashes: map[string][]string{testDatabase: {testHash}}}
+	tracker := sampleTrackerFor(testHash)
 	collector := newQuerySamplesForTest(t, db, handler, tracker)
 
 	expectQuerySamples(t, mock, []string{testHash}, nil, querySampleRows(querySampleValues()))
@@ -626,11 +805,57 @@ func TestQuerySamples_ConcurrentRequestsAndRequestIDReuse(t *testing.T) {
 	reused := first
 	reused.StartTime = first.StartTime.Add(time.Second)
 
-	registered := map[string]struct{}{testHash: {}}
+	registered := registeredHashes(testHash)
 	collector.applySnapshot([]querySampleRow{first, second, reused}, registered)
 	require.Len(t, collector.samples, 3)
 	collector.applySnapshot(nil, registered)
 	require.Eventually(t, func() bool { return len(handler.Received()) == 3 }, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestQuerySamples_DatabaseSwitchCompletesSampleAndReadmits(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	handler := loki.NewCollectingHandler()
+	defer handler.Stop()
+	collector, err := NewQuerySamples(QuerySamplesArguments{
+		EntryHandler: handler,
+		Logger:       util.TestAlloyLogger(t).Slog(),
+	})
+	require.NoError(t, err)
+
+	inTracked := querySampleRow{
+		Now:            querySampleNow,
+		DatabaseName:   testDatabase,
+		SessionID:      51,
+		RequestID:      0,
+		StartTime:      querySampleStart,
+		QueryHash:      testHash,
+		ExecContextID:  sql.NullInt64{Int64: 0, Valid: true},
+		WaitType:       sql.NullString{String: "LCK_M_S", Valid: true},
+		WaitDurationMs: sql.NullInt64{Int64: 100, Valid: true},
+	}
+	// The same batch moves on with USE and runs the same statement in a
+	// database where its query_hash isn't tracked.
+	inUntracked := inTracked
+	inUntracked.Now = inUntracked.Now.Add(time.Second)
+	inUntracked.DatabaseName = "other_db"
+	inUntracked.WaitType.String = "PAGEIOLATCH_SH"
+	inUntracked.WaitDurationMs.Int64 = 300
+
+	registered := registeredHashes(testHash)
+	collector.applySnapshot([]querySampleRow{inTracked}, registered)
+	require.Len(t, collector.samples, 1)
+	collector.applySnapshot([]querySampleRow{inUntracked}, registered)
+
+	require.Eventually(t, func() bool { return len(handler.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+	entries := handler.Received()
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+	require.Contains(t, entries[0].Line, `database="books_store"`)
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, entries[1].Labels)
+	require.Contains(t, entries[1].Line, `database="books_store"`)
+	require.Contains(t, entries[1].Line, `wait_event_name="LCK_M_S"`)
+	require.Contains(t, entries[1].Line, `wait_time="100ms"`)
+	require.Empty(t, collector.samples, "the request in the untracked database isn't admitted")
 }
 
 func TestQuerySamples_QueryAndRowErrorsPreserveState(t *testing.T) {
@@ -641,7 +866,7 @@ func TestQuerySamples_QueryAndRowErrorsPreserveState(t *testing.T) {
 	defer db.Close()
 	handler := loki.NewCollectingHandler()
 	defer handler.Stop()
-	collector := newQuerySamplesForTest(t, db, handler, trackerFor(testHash))
+	collector := newQuerySamplesForTest(t, db, handler, sampleTrackerFor(testHash))
 
 	collector.applySnapshot([]querySampleRow{{
 		Now:          querySampleNow,
@@ -650,7 +875,7 @@ func TestQuerySamples_QueryAndRowErrorsPreserveState(t *testing.T) {
 		RequestID:    0,
 		StartTime:    querySampleStart,
 		QueryHash:    testHash,
-	}}, map[string]struct{}{testHash: {}})
+	}}, registeredHashes(testHash))
 
 	query, args, err := buildQuerySamplesStatement([]string{testHash}, nil, nil, false)
 	require.NoError(t, err)
@@ -729,7 +954,7 @@ func TestQuerySamples_SampleMinDurationDropsShortRequestsAndWaits(t *testing.T) 
 	})
 	require.NoError(t, err)
 
-	registered := map[string]struct{}{testHash: {}}
+	registered := registeredHashes(testHash)
 	shortReq := querySampleRow{
 		Now:               querySampleNow,
 		DatabaseName:      testDatabase,
@@ -789,7 +1014,7 @@ func TestQuerySamples_WaitEventMinDurationFiltersWaitOccurrences(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	registered := map[string]struct{}{testHash: {}}
+	registered := registeredHashes(testHash)
 	base := querySampleRow{
 		Now:               querySampleNow,
 		DatabaseName:      testDatabase,
@@ -844,10 +1069,7 @@ func TestQuerySamples_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	registered := map[string]struct{}{
-		testHash:  {},
-		otherHash: {},
-	}
+	registered := registeredHashes(testHash, otherHash)
 
 	makeRow := func(sessionID int64, hash string, elapsedMs, cpuMs int64, waitType string) querySampleRow {
 		return querySampleRow{
