@@ -35,7 +35,6 @@ var (
 type Component struct {
 	opts component.Options
 
-	handle loki.LogsReceiver
 	fanout *loki.Fanout
 
 	mut    sync.Mutex
@@ -48,7 +47,6 @@ func New(o component.Options, args Arguments) (*Component, error) {
 	c := &Component{
 		opts:   o,
 		fanout: loki.NewFanout(args.ForwardTo),
-		handle: loki.NewLogsReceiver(),
 		args:   args,
 	}
 
@@ -61,18 +59,13 @@ func New(o component.Options, args Arguments) (*Component, error) {
 
 // Run implements component.Component.
 func (c *Component) Run(ctx context.Context) error {
-	defer func() {
-		loki.Drain(c.handle, c.fanout, loki.DefaultDrainTimeout, func() {
-			c.mut.Lock()
-			defer c.mut.Unlock()
-			if c.tailer != nil {
-				c.tailer.Stop()
-			}
+	<-ctx.Done()
 
-		})
-	}()
-
-	loki.Consume(ctx, c.handle, c.fanout)
+	c.mut.Lock()
+	defer c.mut.Unlock()
+	if c.tailer != nil {
+		c.tailer.Stop()
+	}
 	return nil
 }
 
@@ -101,7 +94,7 @@ func (c *Component) Update(args component.Arguments) error {
 		c.tailer = nil
 	}
 
-	tl, err := newTailer(c.opts.Logger, c.handle, nil, convertConfig(newArgs))
+	tl, err := newTailer(c.opts.Logger, c.fanout, nil, convertConfig(newArgs))
 	if err != nil {
 		return err
 	}

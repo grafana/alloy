@@ -1,7 +1,5 @@
 //go:build windows
 
-// This code is adapted from loki/promtail. Last revision used to port changes to Alloy was v1.6.2-0.20231004111112-07cbef92268a.
-
 package windowsevent
 
 import (
@@ -49,7 +47,7 @@ type tailerConfig struct {
 
 type tailer struct {
 	logger        *slog.Logger
-	handler       loki.LogsReceiver
+	fanout        *loki.Fanout
 	subscription  win_eventlog.EvtHandle
 	relabelConfig []*relabel.Config
 	cfg           tailerConfig
@@ -66,7 +64,7 @@ type tailer struct {
 // newTailer creates a new windows event tailer, that will fetch windows event logs.
 func newTailer(
 	logger *slog.Logger,
-	handler loki.LogsReceiver,
+	fanout *loki.Fanout,
 	relabel []*relabel.Config,
 	cfg tailerConfig,
 ) (*tailer, error) {
@@ -92,7 +90,7 @@ func newTailer(
 		bm:            bm,
 		relabelConfig: relabel,
 		logger:        logger,
-		handler:       handler,
+		fanout:        fanout,
 		fetcher:       win_eventlog.NewEventFetcher(),
 		ctx:           ctx,
 		cancel:        cancel,
@@ -147,7 +145,11 @@ func (t *tailer) loop() {
 			}
 			// we have received events to handle.
 			for _, entry := range t.renderEntries(events) {
-				t.handler.Chan() <- entry
+				if err := t.fanout.Send(t.ctx, entry); err != nil {
+					// Stopped while sending, the bookmark stays at the last fully sent batch.
+					win_eventlog.Close(handles)
+					return
+				}
 			}
 			if len(handles) != 0 {
 				err = t.bm.update(handles[len(handles)-1])
