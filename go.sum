@@ -2287,6 +2287,8 @@ github.com/leodido/ragel-machinery v0.0.0-20190525184631-5f46317e436b/go.mod h1:
 github.com/lib/pq v1.1.1/go.mod h1:5WUZQaWbwv1U+lTReE5YruASi9Al49XbQIvNi/34Woo=
 github.com/lib/pq v1.12.3 h1:tTWxr2YLKwIvK90ZXEw8GP7UFHtcbTtty8zsI+YjrfQ=
 github.com/lib/pq v1.12.3/go.mod h1:/p+8NSbOcwzAEI7wiMXFlgydTwcgTr3OSKMsD2BitpA=
+github.com/libp2p/go-reuseport v0.4.0 h1:nR5KU7hD0WxXCJbmw7r2rhRYruNRl2koHw8fQscQm2s=
+github.com/libp2p/go-reuseport v0.4.0/go.mod h1:ZtI03j/wO5hZVDFo2jKywN6bYKWLOy8Se6DrI2E1cLU=
 github.com/lightstep/go-expohisto v1.0.0 h1:UPtTS1rGdtehbbAF7o/dhkWLTDI73UifG8LbfQI7cA4=
 github.com/lightstep/go-expohisto v1.0.0/go.mod h1:xDXD0++Mu2FOaItXtdDfksfgxfV0z1TMPa+e/EUd0cs=
 github.com/linode/go-metadata v0.3.1 h1:F34TL9aF2qNDEViTOxFf9cXOMrdhckczVg3T80h1XZY=
@@ -2484,6 +2486,8 @@ github.com/ncabatoff/go-seq v0.0.0-20180805175032-b08ef85ed833 h1:t4WWQ9I797y7QU
 github.com/ncabatoff/go-seq v0.0.0-20180805175032-b08ef85ed833/go.mod h1:0CznHmXSjMEqs5Tezj/w2emQoM41wzYM9KpDKUHPYag=
 github.com/ncabatoff/process-exporter v0.8.7 h1:V+Xtlq7Q9ticzNtkIR9fUlyNxD+rQLs1P8qzumsCWQI=
 github.com/ncabatoff/process-exporter v0.8.7/go.mod h1:tzUO/+OadS/ynh8xu2lO66zb72a8x0VrIWLPddKGilU=
+github.com/netsampler/goflow2/v2 v2.2.7 h1:4TYOgwHsdSCOCrS1GeoXCv4HA7naAhpSouyUeHe64aM=
+github.com/netsampler/goflow2/v2 v2.2.7/go.mod h1:sKVfADpYP0NvkEeMRMh8/vz6T1yq4z1JZqO+N0+RGqk=
 github.com/nginx/nginx-prometheus-exporter v1.5.3 h1:jyVHCkDlbu2fZyChXPyebGcMRupxu5YKj7+PTEMppEI=
 github.com/nginx/nginx-prometheus-exporter v1.5.3/go.mod h1:4M5ZmmcsiFhXGHsc7d5adwxt5Ak1lWMKo4H55V9Ruak=
 github.com/nicolai86/scaleway-sdk v1.10.2-0.20180628010248-798f60e20bb2 h1:BQ1HW7hr4IVovMwWg0E0PYcyW8CzqDcVmaew9cujU4s=
@@ -2729,6 +2733,8 @@ github.com/open-telemetry/opentelemetry-collector-contrib/receiver/jaegerreceive
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/jaegerreceiver v0.166.0/go.mod h1:EagVanUEHdoov7ELbWix1o29slwTsjvbt1GG1uwYgRU=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/kafkareceiver v0.166.0 h1:u6sZQm582WOaHw6hbeVqrM2hr19Bdwi2Evm5QshdiIE=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/kafkareceiver v0.166.0/go.mod h1:tojQ/yBRKsDLqk3FmyssVqSddXBi72+gfJzI2lcgu6A=
+github.com/open-telemetry/opentelemetry-collector-contrib/receiver/netflowreceiver v0.166.0 h1:tIVgs7LDxDpDF1WArIx1Hvh49nYTvDd1H0pc3sv8NpA=
+github.com/open-telemetry/opentelemetry-collector-contrib/receiver/netflowreceiver v0.166.0/go.mod h1:Z16YGYEz5g9r6vgumFJvjTnGKQRxOGMeWE/lfBCs3Fs=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/nginxreceiver v0.166.0 h1:Lvqvm4uFig7nGQtGoaGBzT961/ycLh8q7IueZ/XsGkY=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/nginxreceiver v0.166.0/go.mod h1:49+Kax04ia8bpaYeWQTRw9WQKnpQqyBBYEnBrF6SYnE=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/prometheusreceiver v0.166.0 h1:vqKzeaYiqtkJlquCC7r0t1tfV54gBU0YPbzMme8rSBM=
