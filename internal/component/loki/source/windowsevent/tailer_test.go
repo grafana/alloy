@@ -39,6 +39,7 @@ func TestBookmarkUpdate(t *testing.T) {
 		query:                "*",
 		useIncomingTimestamp: false,
 		bookmarkPath:         filePath,
+		bookmarkSyncPeriod:   1000 * time.Millisecond,
 		pollInterval:         10 * time.Millisecond,
 		excludeEventData:     false,
 		excludeEventMessage:  false,
@@ -47,7 +48,7 @@ func TestBookmarkUpdate(t *testing.T) {
 	}
 
 	handle := loki.NewLogsReceiver()
-	tl, err := newTailer(logging.NewSlogNop(), handle, nil, cfg, 1000*time.Millisecond)
+	tl, err := newTailer(logging.NewSlogNop(), handle, nil, cfg)
 	require.NoError(t, err)
 	tl.Start()
 

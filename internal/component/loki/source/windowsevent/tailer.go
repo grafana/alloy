@@ -33,6 +33,8 @@ type tailerConfig struct {
 	useIncomingTimestamp bool
 	// File the bookmark position is saved to.
 	bookmarkPath string
+	// How often the bookmark is saved to bookmarkPath.
+	bookmarkSyncPeriod time.Duration
 	// How often to check for new events.
 	pollInterval time.Duration
 	// Leave the event's EventData out of the log line.
@@ -53,9 +55,8 @@ type tailer struct {
 	cfg           tailerConfig
 
 	// bookmark to save positions.
-	bm                 *bookMark
-	bookmarkSyncPeriod time.Duration
-	fetcher            *win_eventlog.EventFetcher
+	bm      *bookMark
+	fetcher *win_eventlog.EventFetcher
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -68,7 +69,6 @@ func newTailer(
 	handler loki.LogsReceiver,
 	relabel []*relabel.Config,
 	cfg tailerConfig,
-	bookmarkSyncPeriod time.Duration,
 ) (*tailer, error) {
 	sigEvent, err := windows.CreateEvent(nil, 0, 0, nil)
 	if err != nil {
@@ -76,7 +76,7 @@ func newTailer(
 	}
 	defer windows.CloseHandle(sigEvent)
 
-	bm, err := newBookMark(cfg.bookmarkPath)
+	bm, err := newBookMark(cfg.bookmarkPath, logger, cfg.bookmarkSyncPeriod)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create bookmark using path=%s: %w", cfg.bookmarkPath, err)
 	}
@@ -88,15 +88,14 @@ func newTailer(
 	ctx, cancel := context.WithCancel(context.Background())
 
 	t := &tailer{
-		cfg:                cfg,
-		bm:                 bm,
-		bookmarkSyncPeriod: bookmarkSyncPeriod,
-		relabelConfig:      relabel,
-		logger:             logger,
-		handler:            handler,
-		fetcher:            win_eventlog.NewEventFetcher(),
-		ctx:                ctx,
-		cancel:             cancel,
+		cfg:           cfg,
+		bm:            bm,
+		relabelConfig: relabel,
+		logger:        logger,
+		handler:       handler,
+		fetcher:       win_eventlog.NewEventFetcher(),
+		ctx:           ctx,
+		cancel:        cancel,
 	}
 
 	var subsHandle win_eventlog.EvtHandle
@@ -107,6 +106,7 @@ func newTailer(
 	}
 
 	if err != nil {
+		bm.Stop()
 		return nil, fmt.Errorf("error subscribing to windows events: %w", err)
 	}
 	t.subscription = subsHandle
@@ -120,14 +120,13 @@ func newTailer(
 
 func (t *tailer) Start() {
 	t.wg.Go(t.loop)
-	t.wg.Go(t.updateBookmark)
 }
 
 func (t *tailer) Stop() {
 	t.cancel()
 	t.wg.Wait()
-	t.saveBookmarkPosition()
-	win_eventlog.Close([]win_eventlog.EvtHandle{t.subscription, t.bm.handle})
+	t.bm.Stop()
+	win_eventlog.Close([]win_eventlog.EvtHandle{t.subscription})
 }
 
 // loop fetches new events and send them to via the Loki client.
@@ -164,26 +163,6 @@ func (t *tailer) loop() {
 			return
 		case <-interval.C:
 		}
-	}
-}
-
-func (t *tailer) updateBookmark() {
-	bookmarkTick := time.NewTicker(t.bookmarkSyncPeriod)
-	defer bookmarkTick.Stop()
-
-	for {
-		select {
-		case <-bookmarkTick.C:
-			t.saveBookmarkPosition()
-		case <-t.ctx.Done():
-			return
-		}
-	}
-}
-
-func (t *tailer) saveBookmarkPosition() {
-	if err := t.bm.save(); err != nil {
-		t.logger.Error("error saving bookmark", "err", err)
 	}
 }
 

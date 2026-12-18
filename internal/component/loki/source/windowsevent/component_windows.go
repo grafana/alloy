@@ -101,9 +101,7 @@ func (c *Component) Update(args component.Arguments) error {
 		c.tailer = nil
 	}
 
-	// Same as the loki.source.file sync position period
-	bookmarkSyncPeriod := 10 * time.Second
-	tl, err := newTailer(c.opts.Logger, c.handle, nil, convertConfig(newArgs), bookmarkSyncPeriod)
+	tl, err := newTailer(c.opts.Logger, c.handle, nil, convertConfig(newArgs))
 	if err != nil {
 		return err
 	}
@@ -151,10 +149,12 @@ func convertConfig(arg Arguments) tailerConfig {
 		query:                arg.XPathQuery,
 		useIncomingTimestamp: arg.UseIncomingTimestamp,
 		bookmarkPath:         arg.BookmarkPath,
-		pollInterval:         arg.PollInterval,
-		excludeEventData:     arg.ExcludeEventData,
-		excludeEventMessage:  arg.ExcludeEventMessage,
-		excludeUserData:      arg.ExcludeUserdata,
-		labels:               util.MapToModelLabelSet(arg.Labels),
+		// Same as the loki.source.file sync position period
+		bookmarkSyncPeriod:  10 * time.Second,
+		pollInterval:        arg.PollInterval,
+		excludeEventData:    arg.ExcludeEventData,
+		excludeEventMessage: arg.ExcludeEventMessage,
+		excludeUserData:     arg.ExcludeUserdata,
+		labels:              util.MapToModelLabelSet(arg.Labels),
 	}
 }
