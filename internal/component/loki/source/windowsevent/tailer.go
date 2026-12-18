@@ -152,10 +152,7 @@ func (t *tailer) loop() {
 				}
 			}
 			if len(handles) != 0 {
-				err = t.bm.update(handles[len(handles)-1])
-				if err != nil {
-					t.logger.Error("error updating in-memory bookmark", "err", err)
-				}
+				t.bm.update(handles[len(handles)-1])
 			}
 			win_eventlog.Close(handles)
 		}

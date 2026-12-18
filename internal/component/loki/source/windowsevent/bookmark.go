@@ -116,13 +116,13 @@ func (b *bookMark) run(ctx context.Context, syncPeriod time.Duration) {
 	}
 }
 
-func (b *bookMark) update(event win_eventlog.EvtHandle) error {
+func (b *bookMark) update(event win_eventlog.EvtHandle) {
 	newBookmark, err := win_eventlog.UpdateBookmark(b.handle, event, b.buf)
 	if err != nil {
-		return err
+		b.logger.Error("error updating in-memory bookmark", "err", err)
+		return
 	}
 	b.bookmarkStr.Store(newBookmark)
-	return nil
 }
 
 // save Saves the bookmark at the current event position.
