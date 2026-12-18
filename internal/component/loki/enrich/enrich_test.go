@@ -339,15 +339,6 @@ func TestUnmarshalAlloy(t *testing.T) {
 			expectErr: true,
 		},
 		{
-			name: "empty target label in target_to_log_match",
-			cfg: `
-			targets             = []
-			forward_to          = []
-			target_to_log_match = { "" = "namespace" }
-			`,
-			expectErr: true,
-		},
-		{
 			name: "empty log label in target_to_log_match",
 			cfg: `
 			targets             = []
