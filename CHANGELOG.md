@@ -1,5 +1,49 @@
 # Changelog
 
+## [1.24.0](https://github.com/grafana/alloy/compare/v1.23.0...v1.24.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **prometheus.exporter.snmp:** In `prometheus.exporter.snmp`, a `walk_param` block that doesn't set `retries` now uses the module's value instead of `0`. Targets that use it now retry failed requests (3 times with the bundled modules), so an unresponsive device takes longer to fail. Set `retries = 0` in the `walk_param` block to keep the previous behavior. ([#7948](https://github.com/grafana/alloy/issues/7948))
+
+### Features 🌟
+
+* **cli:** Add --mode flag to validate to only check syntax ([#7878](https://github.com/grafana/alloy/issues/7878)) ([92601cc](https://github.com/grafana/alloy/commit/92601ccf89702fde845e71ed1951f905075848ba))
+* **loki.source.file:** Add option to set max size for log lines ([#6026](https://github.com/grafana/alloy/issues/6026)) ([4a955a4](https://github.com/grafana/alloy/commit/4a955a435bb4d0d3585360026c4eef80a02c8696))
+* **otelcol.receiver.awscloudwatch:** Add logs delay argument ([#7795](https://github.com/grafana/alloy/issues/7795)) ([82a4062](https://github.com/grafana/alloy/commit/82a4062516bb540f217e9e227afbf32f17c2bc54))
+* **prometheus.snmp_exporter:** Support multiple inline configs ([#7605](https://github.com/grafana/alloy/issues/7605)) ([45989e2](https://github.com/grafana/alloy/commit/45989e230b49b105554f1148fafaf8be96a67747))
+
+
+### Bug Fixes 🐛
+
+* **cluster:** Update ckit to send leave message before shutdown ([#7985](https://github.com/grafana/alloy/issues/7985)) ([481d77e](https://github.com/grafana/alloy/commit/481d77eb66a874f6ab542737162578bedba0ce8d))
+* **helm:** Fix ClusterRole failing to render when only one of rbac.rules or rbac.clusterRules is empty ([#7539](https://github.com/grafana/alloy/issues/7539)) ([fe9b55c](https://github.com/grafana/alloy/commit/fe9b55ce1620f1197b0b87fa31a44ccb6fc66881))
+* **helm:** Omit nodePort from Service ports when it is not set ([#7452](https://github.com/grafana/alloy/issues/7452)) ([a71f1f4](https://github.com/grafana/alloy/commit/a71f1f44a0a2fbbc977fb5fb3c2946c1005e00fd))
+* **loki.process:** Fix stage change check  ([#8014](https://github.com/grafana/alloy/issues/8014)) ([b2365c4](https://github.com/grafana/alloy/commit/b2365c47f32d247eb16f3761e8314757d84dcf54))
+* **loki.process:** Implement syntax.Validator for stage.json and stage.geoip ([#8019](https://github.com/grafana/alloy/issues/8019)) ([0300250](https://github.com/grafana/alloy/commit/03002507f9956bfae301521b2b2fee1d61f6d954))
+* **loki.process:** Implement syntax.Validator for stage.label_drop ([#8004](https://github.com/grafana/alloy/issues/8004)) ([b141079](https://github.com/grafana/alloy/commit/b141079e23ee71b6028c754eeb3dece348367a9c))
+* **loki.process:** Validate stage.metrics ([#7999](https://github.com/grafana/alloy/issues/7999)) ([d4b9141](https://github.com/grafana/alloy/commit/d4b91411dffbcf39feaf55ea806f86c230e2b4f6))
+* **loki.source.azure_event_hubs:** Stop previous target on config reload ([#8035](https://github.com/grafana/alloy/issues/8035)) ([cf7134e](https://github.com/grafana/alloy/commit/cf7134e1f803181155fea9dd3a640f389f241538))
+* **loki.source.file:** Continue from the stored position after a restart with tail_from_end ([#7916](https://github.com/grafana/alloy/issues/7916)) ([2a82414](https://github.com/grafana/alloy/commit/2a82414bab64664bebf1cecb550f409d603dc3e9))
+* **loki.source.syslog:** Bound octet counts by max_message_length in raw format ([#7203](https://github.com/grafana/alloy/issues/7203)) ([2012151](https://github.com/grafana/alloy/commit/2012151fedb82586c2b366d75daa0e88be28a95a))
+* **mimir.rules.kubernetes:** Sync rule expressions that start with whitespace ([#7603](https://github.com/grafana/alloy/issues/7603)) ([6450175](https://github.com/grafana/alloy/commit/64501755e637450a144a310c6dc694c098b3a7b0))
+* **otelcol.exporter.prometheus:** Evict stale metadata entries in Converter.GC ([#8010](https://github.com/grafana/alloy/issues/8010)) ([d9cd548](https://github.com/grafana/alloy/commit/d9cd54854f8b210a9a8eb5ccc3778ca05dbba6f2))
+* **otelcol.processor.resourcedetection:** Default eks auth_type to serviceAccount ([#7761](https://github.com/grafana/alloy/issues/7761)) ([e0ed966](https://github.com/grafana/alloy/commit/e0ed9668e2c350504b6f40191436f3b753c6b736))
+* **otelcol.receiver.prometheus:** Keep the exported receiver the same across updates ([#7462](https://github.com/grafana/alloy/issues/7462)) ([356d4ed](https://github.com/grafana/alloy/commit/356d4edc4c540120da723cdc8e1d778ea2874a4d))
+* **prometheus.exporter.cloudwatch:** Update YACE to v0.69.0 ([#8009](https://github.com/grafana/alloy/issues/8009)) ([23c15bb](https://github.com/grafana/alloy/commit/23c15bb249374b1348c3daf6b85b01657e9656af))
+* **prometheus.exporter.mongodb:** Add missing arguments ([#7956](https://github.com/grafana/alloy/issues/7956)) ([5e81fce](https://github.com/grafana/alloy/commit/5e81fce8f6e0e525417ed955eedb0bd6e797a8f4))
+* **prometheus.exporter.snmp:** Apply walk_param settings to the module the way upstream does ([#7948](https://github.com/grafana/alloy/issues/7948)) ([79063a9](https://github.com/grafana/alloy/commit/79063a9ca32b8c3286d371afaf6453e73ecd4b85))
+* **prometheus.exporter.snmp:** Stop walk params from leaking into other scrapes of the same module ([#7939](https://github.com/grafana/alloy/issues/7939)) ([9899b38](https://github.com/grafana/alloy/commit/9899b38615e478683a5d258bd3d45d401949135b))
+* **prometheus.exporter.unix:** Honor cpu_vulnerabilities in set_collectors ([#8008](https://github.com/grafana/alloy/issues/8008)) ([9a72482](https://github.com/grafana/alloy/commit/9a7248244fa31a86dbd004f0c0ee7f7d89b82d91))
+* **prometheus.exporter.unix:** Validate regular expressions to avoid process panic ([#7946](https://github.com/grafana/alloy/issues/7946)) ([d40adb6](https://github.com/grafana/alloy/commit/d40adb6a8b6694e2b3827033d6072d66a97e3816))
+* **prometheus.operator:** Fix keepequal and dropequal rules failing every monitor ([#7783](https://github.com/grafana/alloy/issues/7783)) ([379b7e6](https://github.com/grafana/alloy/commit/379b7e6a37e079fb169f3e3e182d5c4527a14838))
+* **prometheus.operator:** Reduce memory used by clustered target filtering ([#7992](https://github.com/grafana/alloy/issues/7992)) ([861f7b0](https://github.com/grafana/alloy/commit/861f7b0b5ca63a73c87c7a656015827feec0e389))
+* **prometheus.relabel:** Avoid a clock read on every TTL cache hit ([#7704](https://github.com/grafana/alloy/issues/7704)) ([5db74ec](https://github.com/grafana/alloy/commit/5db74ec4e6006ba55c99303b3ca5f2d269933070))
+* **prometheus.remote_write:** Drop late staleness markers instead of forwarding them ([#7892](https://github.com/grafana/alloy/issues/7892)) ([84ec2e0](https://github.com/grafana/alloy/commit/84ec2e074e67e54736a0af2507fd3d2b70b53442))
+* **pyroscope.ebpf:** Skip native symbol conversion for PE images ([#7876](https://github.com/grafana/alloy/issues/7876)) ([ef31cca](https://github.com/grafana/alloy/commit/ef31ccad60839db3448c68f43a08b33c1b3a952d))
+* **security:** Update golang.org/x/net to v0.64.0 ([#7960](https://github.com/grafana/alloy/issues/7960)) ([d257ca1](https://github.com/grafana/alloy/commit/d257ca1c806af2cb96541aba82457ffa0c1dddbd))
+
 ## [1.23.0](https://github.com/grafana/alloy/compare/v1.22.0...v1.23.0) (2026-12-14)
 
 
