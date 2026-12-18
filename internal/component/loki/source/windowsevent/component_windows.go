@@ -96,7 +96,7 @@ func (c *Component) Update(args component.Arguments) error {
 		c.tailer = nil
 	}
 
-	tl, err := newTailer(c.opts.Logger, c.fanout, nil, convertConfig(newArgs))
+	tl, err := newTailer(c.opts.Logger, c.fanout, convertConfig(newArgs))
 	if err != nil {
 		return err
 	}

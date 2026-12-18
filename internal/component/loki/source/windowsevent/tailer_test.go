@@ -41,7 +41,7 @@ func TestTailer(t *testing.T) {
 		}
 
 		recv := loki.NewLogsReceiver()
-		tl, err := newTailer(logging.NewSlogNop(), loki.NewFanout([]loki.LogsReceiver{recv}), nil, cfg)
+		tl, err := newTailer(logging.NewSlogNop(), loki.NewFanout([]loki.LogsReceiver{recv}), cfg)
 		require.NoError(t, err)
 
 		msg := "smoke " + time.Now().Format(time.RFC3339Nano)
@@ -78,7 +78,7 @@ func TestTailer(t *testing.T) {
 		// tailer is blocked sending to blocked, which is never read.
 		first := loki.NewLogsReceiver(loki.WithChannel(make(chan loki.Entry, 1)))
 		blocked := loki.NewLogsReceiver()
-		tl, err := newTailer(logging.NewSlogNop(), loki.NewFanout([]loki.LogsReceiver{first, blocked}), nil, cfg)
+		tl, err := newTailer(logging.NewSlogNop(), loki.NewFanout([]loki.LogsReceiver{first, blocked}), cfg)
 		require.NoError(t, err)
 
 		require.NoError(t, wlog.Info(2, "blocked "+time.Now().Format(time.RFC3339Nano)))
@@ -122,7 +122,7 @@ func TestTailer(t *testing.T) {
 			failed:  make(chan struct{}),
 		}
 		recv := loki.NewLogsReceiver()
-		tl, err := newTailerWithFetcher(logging.NewSlogNop(), loki.NewFanout([]loki.LogsReceiver{recv}), nil, cfg, fetcher)
+		tl, err := newTailerWithFetcher(logging.NewSlogNop(), loki.NewFanout([]loki.LogsReceiver{recv}), cfg, fetcher)
 		require.NoError(t, err)
 
 		before := "before " + time.Now().Format(time.RFC3339Nano)

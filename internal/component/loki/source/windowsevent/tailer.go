@@ -14,7 +14,6 @@ import (
 	"github.com/grafana/loki/pkg/push"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
-	"github.com/prometheus/prometheus/model/relabel"
 	"golang.org/x/sys/windows"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
@@ -52,11 +51,10 @@ type tailerConfig struct {
 }
 
 type tailer struct {
-	logger        *slog.Logger
-	fanout        *loki.Fanout
-	subscription  win_eventlog.EvtHandle
-	relabelConfig []*relabel.Config
-	cfg           tailerConfig
+	logger       *slog.Logger
+	fanout       *loki.Fanout
+	subscription win_eventlog.EvtHandle
+	cfg          tailerConfig
 
 	// bookmark to save positions.
 	bm      *bookMark
@@ -75,16 +73,14 @@ type eventFetcher interface {
 func newTailer(
 	logger *slog.Logger,
 	fanout *loki.Fanout,
-	relabel []*relabel.Config,
 	cfg tailerConfig,
 ) (*tailer, error) {
-	return newTailerWithFetcher(logger, fanout, relabel, cfg, win_eventlog.NewEventFetcher())
+	return newTailerWithFetcher(logger, fanout, cfg, win_eventlog.NewEventFetcher())
 }
 
 func newTailerWithFetcher(
 	logger *slog.Logger,
 	fanout *loki.Fanout,
-	relabel []*relabel.Config,
 	cfg tailerConfig,
 	fetcher eventFetcher,
 ) (*tailer, error) {
@@ -106,14 +102,13 @@ func newTailerWithFetcher(
 	ctx, cancel := context.WithCancel(context.Background())
 
 	t := &tailer{
-		cfg:           cfg,
-		bm:            bm,
-		relabelConfig: relabel,
-		logger:        logger,
-		fanout:        fanout,
-		fetcher:       fetcher,
-		ctx:           ctx,
-		cancel:        cancel,
+		cfg:     cfg,
+		bm:      bm,
+		logger:  logger,
+		fanout:  fanout,
+		fetcher: fetcher,
+		ctx:     ctx,
+		cancel:  cancel,
 	}
 
 	if err := t.subscribe(); err != nil {
@@ -233,13 +228,7 @@ func (t *tailer) sendEvents(events []win_eventlog.Event) error {
 			br.Set("computer", event.Computer)
 		}
 
-		// apply relabelings.
-		processed := labels.EmptyLabels()
-		if relabel.ProcessBuilder(br, t.relabelConfig...) {
-			processed = br.Labels()
-		}
-
-		processed.Range(func(l labels.Label) {
+		br.Labels().Range(func(l labels.Label) {
 			if strings.HasPrefix(l.Name, "__") {
 				return
 			}
