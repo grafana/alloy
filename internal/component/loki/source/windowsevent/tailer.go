@@ -133,13 +133,10 @@ func (t *tailer) loop() {
 				}
 				break loop
 			}
-			// we have received events to handle.
-			for _, entry := range t.renderEntries(events) {
-				if err := t.fanout.Send(t.ctx, entry); err != nil {
-					// Stopped while sending, the bookmark stays at the last fully sent batch.
-					win_eventlog.Close(handles)
-					return
-				}
+			if err := t.sendEvents(events); err != nil {
+				// Stopped while sending, the bookmark stays at the last fully sent batch.
+				win_eventlog.Close(handles)
+				return
 			}
 			if len(handles) != 0 {
 				t.bm.update(handles[len(handles)-1])
@@ -155,12 +152,9 @@ func (t *tailer) loop() {
 	}
 }
 
-// renderEntries renders Loki entries from windows event logs
-func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
-	var (
-		br  = labels.NewBuilder(labels.EmptyLabels())
-		res = make([]loki.Entry, 0, len(events))
-	)
+// sendEvents converts events to Loki entries and sends them one by one. It returns an error if the tailer is stopped while sending.
+func (t *tailer) sendEvents(events []win_eventlog.Event) error {
+	br := labels.NewBuilder(labels.EmptyLabels())
 
 	for _, event := range events {
 		br.Reset(labels.EmptyLabels())
@@ -210,9 +204,12 @@ func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 			continue
 		}
 		entry.Line = line
-		res = append(res, entry)
+
+		if err := t.fanout.Send(t.ctx, entry); err != nil {
+			return err
+		}
 	}
-	return res
+	return nil
 }
 
 func (t *tailer) Stop() {
