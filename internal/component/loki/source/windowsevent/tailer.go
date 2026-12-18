@@ -14,7 +14,6 @@ import (
 	"github.com/grafana/loki/pkg/push"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
-	"golang.org/x/sys/windows"
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/loki/source/windowsevent/win_eventlog"
@@ -84,12 +83,6 @@ func newTailerWithFetcher(
 	cfg tailerConfig,
 	fetcher eventFetcher,
 ) (*tailer, error) {
-	sigEvent, err := windows.CreateEvent(nil, 0, 0, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer windows.CloseHandle(sigEvent)
-
 	bm, err := newBookMark(cfg.bookmarkPath, logger, cfg.bookmarkSyncPeriod)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create bookmark using path=%s: %w", cfg.bookmarkPath, err)
