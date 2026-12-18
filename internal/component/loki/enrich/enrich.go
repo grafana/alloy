@@ -134,7 +134,6 @@ func (c *Component) Consume(ctx context.Context, batch loki.Batch) error {
 		return fmt.Errorf("%s: %w", c.opts.ID, loki.ErrConsumerStopped)
 	}
 
-	// FilterMapStreams passes a copy of the labels, so they can be changed in place.
 	batch.FilterMapStreams(func(stream loki.Stream) (loki.Stream, bool) {
 		stream.Labels = mc.enrich(stream.Labels, false)
 		return stream, true
