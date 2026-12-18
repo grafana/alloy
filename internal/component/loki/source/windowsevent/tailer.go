@@ -60,7 +60,7 @@ func newTailer(
 	handler loki.LogsReceiver,
 	cfg tailerConfig,
 ) (*tailer, error) {
-	bm, err := newBookMark(cfg.bookmarkPath)
+	bm, err := newBookMark(cfg.bookmarkPath, logger, cfg.bookmarkSyncPeriod)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create bookmark using path=%s: %w", cfg.bookmarkPath, err)
 	}
@@ -79,13 +79,14 @@ func newTailer(
 	}
 
 	var subsHandle win_eventlog.EvtHandle
-	if bm.isNew {
+	if bm.isEmpty() {
 		subsHandle, err = win_eventlog.EvtSubscribe(logger, cfg.eventlogName, cfg.query)
 	} else {
 		subsHandle, err = win_eventlog.EvtSubscribeWithBookmark(logger, cfg.eventlogName, cfg.query, bm.handle)
 	}
 
 	if err != nil {
+		bm.Stop()
 		return nil, fmt.Errorf("error subscribing to windows events: %w", err)
 	}
 	t.subscription = subsHandle
@@ -95,7 +96,6 @@ func newTailer(
 	}
 
 	t.wg.Go(t.loop)
-	t.wg.Go(func() { t.updateBookmark(cfg.bookmarkSyncPeriod) })
 	return t, nil
 }
 
@@ -120,10 +120,7 @@ func (t *tailer) loop() {
 				t.handler.Chan() <- entry
 			}
 			if len(handles) != 0 {
-				err = t.bm.update(handles[len(handles)-1])
-				if err != nil {
-					t.logger.Error("error updating in-memory bookmark", "err", err)
-				}
+				t.bm.update(handles[len(handles)-1])
 			}
 			win_eventlog.Close(handles)
 		}
@@ -133,26 +130,6 @@ func (t *tailer) loop() {
 			return
 		case <-interval.C:
 		}
-	}
-}
-
-func (t *tailer) updateBookmark(bookmarkSyncPeriod time.Duration) {
-	bookmarkTick := time.NewTicker(bookmarkSyncPeriod)
-	defer bookmarkTick.Stop()
-
-	for {
-		select {
-		case <-bookmarkTick.C:
-			t.saveBookmarkPosition()
-		case <-t.done:
-			return
-		}
-	}
-}
-
-func (t *tailer) saveBookmarkPosition() {
-	if err := t.bm.save(); err != nil {
-		t.logger.Error("error saving bookmark", "err", err)
 	}
 }
 
@@ -202,5 +179,5 @@ func (t *tailer) renderEntries(events []win_eventlog.Event) []loki.Entry {
 func (t *tailer) Stop() {
 	close(t.done)
 	t.wg.Wait()
-	t.saveBookmarkPosition()
+	t.bm.Stop()
 }
