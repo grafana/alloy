@@ -189,7 +189,7 @@
          "targets": [
             {
                "datasource": "${datasource}",
-               "expr": "clamp((\n  sum(stddev by (state) (cluster_node_peers{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"}) != 0) or\n  (sum(abs(sum without (state) (cluster_node_peers{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"})) - scalar(count(cluster_node_info{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"})) != 0))\n  ),\n  1, 1\n)\n",
+               "expr": "clamp(\n  sum(stddev by (cluster, namespace, job, cluster_name, state) (cluster_node_peers{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"}) != 0)\n  or\n  sum(\n    sum without (state) (cluster_node_peers{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"})\n    != on (cluster, namespace, job, cluster_name) group_left\n    count by (cluster, namespace, job, cluster_name) (cluster_node_info{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"})\n  ),\n  1, 1\n)\n",
                "format": "time_series",
                "instant": true,
                "legendFormat": "__auto",
@@ -243,7 +243,7 @@
          "targets": [
             {
                "datasource": "${datasource}",
-               "expr": "ceil(clamp((\n  sum(stddev by (state) (cluster_node_peers{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"})) or\n  (sum(abs(sum without (state) (cluster_node_peers{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"})) - scalar(count(cluster_node_info{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"}))))\n  ),\n  0, 1\n))\n",
+               "expr": "clamp(\n  sum(stddev by (cluster, namespace, job, cluster_name, state) (cluster_node_peers{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"}) != 0)\n  or\n  sum(\n    sum without (state) (cluster_node_peers{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"})\n    != on (cluster, namespace, job, cluster_name) group_left\n    count by (cluster, namespace, job, cluster_name) (cluster_node_info{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"})\n  ),\n  1, 1\n)\nor 0 * count(cluster_node_info{cluster=~\"$cluster\", namespace=~\"$namespace\", job=~\"$job\"})",
                "instant": false,
                "legendFormat": "Converged",
                "range": true
