@@ -154,10 +154,10 @@ func (s *Service) Run(ctx context.Context, host service.Host) error {
 	s.fetchLoadConfig(true) // Allow cache fallback on startup
 	s.registerCollector()
 
-	// Run the service's own controller.
-	go func() {
-		s.cm.getController().Run(ctx)
-	}()
+	// Wait for remote components to finish shutting down before the service exits.
+	var wg sync.WaitGroup
+	wg.Go(func() { c.Run(ctx) })
+	defer wg.Wait()
 
 	for {
 		select {
