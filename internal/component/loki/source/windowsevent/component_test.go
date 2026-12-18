@@ -22,7 +22,7 @@ import (
 )
 
 func TestEventLogger(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("go.opencensus.io/stats/view.(*worker).start"))
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	var loggerName = "alloy_test"
 	//Setup Windows Event log with the log source name and logging levels
 	_ = eventlog.InstallAsEventCreate(loggerName, eventlog.Info|eventlog.Warning|eventlog.Error)
@@ -55,7 +55,7 @@ func TestEventLogger(t *testing.T) {
 	require.NoError(t, err)
 	found := false
 	stop := componenttest.RunInBackground(t, c.Run)
-	defer stopAndDrain(stop, rec)
+	defer stop()
 	tm := time.Now().Format(time.RFC3339Nano)
 	err = wlog.Info(2, tm)
 	require.NoError(t, err)
@@ -72,33 +72,8 @@ func TestEventLogger(t *testing.T) {
 	require.True(t, found)
 }
 
-// stopAndDrain calls stop while reading from rec. Waiting for the component
-// to stop matters for goleak: on shutdown the component saves the bookmark
-// file, which can be slow enough on Windows for goleak to report the
-// still-running goroutines as leaked. Shutdown also forwards pending entries,
-// so without a reader stop could block until loki.DefaultDrainTimeout.
-func stopAndDrain(stop func(), rec loki.LogsReceiver) {
-	quit, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-rec.Chan():
-			case <-quit:
-				return
-			}
-		}
-	}()
-	defer func() {
-		close(quit)
-		<-done
-	}()
-
-	stop()
-}
-
 func TestLegacyBookmarkConversion(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("go.opencensus.io/stats/view.(*worker).start"))
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	bookmarkText := `<BookmarkList>
   <Bookmark Channel='Application' RecordId='415060' IsCurrent='true'/>
 </BookmarkList>`
@@ -138,6 +113,7 @@ func TestLegacyBookmarkConversion(t *testing.T) {
 	// The New function will convert via calling update.
 	require.True(t, string(dd) == bookmarkText)
 
-	// Run the component and cancel it to stop the target that was started in New()
-	stopAndDrain(componenttest.RunInBackground(t, c.Run), rec)
+	// Run the component and cancel it to stop the tailer that was started in New()
+	stop := componenttest.RunInBackground(t, c.Run)
+	stop()
 }
