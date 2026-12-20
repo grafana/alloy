@@ -4,14 +4,17 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/value"
+	"github.com/prometheus/prometheus/scrape"
 	"github.com/stretchr/testify/require"
 )
 
@@ -143,6 +146,8 @@ func TestStaleness(t *testing.T) {
 	})
 	require.Len(t, mapping.staleGlobals, 1)
 	require.Len(t, mapping.labelsHashToGlobal, 2)
+	old := staleDuration
+	t.Cleanup(func() { staleDuration = old })
 	staleDuration = 1 * time.Millisecond
 	time.Sleep(10 * time.Millisecond)
 	mapping.CheckAndRemoveStaleMarkers()
@@ -235,4 +240,71 @@ func BenchmarkStaleness(b *testing.B) {
 		}()
 	}
 	wg.Wait()
+}
+
+// expireOwner simulates collection without relying on GC timing.
+func expireOwner(t *testing.T, s *Service, l labels.Labels) {
+	t.Helper()
+	hash := l.Hash()
+	bucket := s.scraped[uint8(hash)]
+	ref, ok := bucket[hash]
+	require.True(t, ok)
+	ref.target = weak.Pointer[scrape.Target]{}
+	bucket[hash] = ref
+}
+
+func TestScrapeOwnership(t *testing.T) {
+	s := newLabelStore(slog.Default(), prometheus.NewRegistry())
+	l := labels.FromStrings("__name__", "counter")
+	active := new(scrape.Target)
+	defer runtime.KeepAlive(active)
+	other := new(scrape.Target)
+	defer runtime.KeepAlive(other)
+	id := s.GetOrAddScrapeRef(l, other)
+	s.AddLocalLink("rw", id, 7)
+	require.Equal(t, id, s.GetOrAddScrapeRef(l, active))
+	expireOwner(t, s, l)
+	s.CheckAndRemoveStaleMarkers()
+	require.Empty(t, s.staleGlobals)
+	expireOwner(t, s, l)
+	s.CheckAndRemoveStaleMarkers()
+	require.True(t, s.staleGlobals[id].orphan)
+	require.Equal(t, uint64(7), s.GetLocalRefID("rw", id))
+
+	// Reacquisition during grace cancels pending cleanup before the first commit.
+	require.Equal(t, id, s.GetOrAddScrapeRef(l, new(scrape.Target)))
+	require.Empty(t, s.staleGlobals)
+	expireOwner(t, s, l)
+	s.CheckAndRemoveStaleMarkers()
+	s.staleGlobals[id].lastMarkedStale = time.Time{}
+	s.CheckAndRemoveStaleMarkers()
+	require.Zero(t, s.GetGlobalRefID(l))
+	require.Zero(t, s.GetLocalRefID("rw", id))
+	require.Empty(t, s.scraped[uint8(l.Hash())])
+}
+
+func TestUnknownScrapeOwner(t *testing.T) {
+	for _, mode := range []string{"prior writer", "new writer", "late write"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newLabelStore(slog.Default(), prometheus.NewRegistry())
+			l := labels.FromStrings("__name__", "up")
+			if mode == "prior writer" {
+				s.GetOrAddGlobalRefID(l)
+			}
+			id := s.GetOrAddScrapeRef(l, new(scrape.Target))
+			if mode == "late write" || mode == "new writer" {
+				expireOwner(t, s, l)
+				s.markOrphans()
+				if mode == "late write" {
+					s.TrackStaleness([]StalenessTracker{{GlobalRefID: id, Labels: l, Value: 1}})
+				} else {
+					require.Equal(t, id, s.GetOrAddGlobalRefID(l))
+				}
+			}
+			s.CheckAndRemoveStaleMarkers()
+			require.Empty(t, s.staleGlobals)
+			_, tracked := s.scraped[uint8(l.Hash())][l.Hash()]
+			require.False(t, tracked)
+		})
+	}
 }

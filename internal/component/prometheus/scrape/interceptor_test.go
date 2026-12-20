@@ -5,16 +5,19 @@ import (
 	"fmt"
 	"testing"
 
+	client "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/metadata"
+	promscrape "github.com/prometheus/prometheus/scrape"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/alloy/internal/component/prometheus"
 	"github.com/grafana/alloy/internal/component/prometheus/appenders"
 	"github.com/grafana/alloy/internal/component/prometheus/livedebuggingtest"
+	"github.com/grafana/alloy/internal/service/labelstore"
 	"github.com/grafana/alloy/internal/service/livedebugging"
 )
 
@@ -63,3 +66,39 @@ func (r *metadataRecorder) Append(_ storage.SeriesRef, _ labels.Labels, _, _ int
 type metadataAppendable struct{ app storage.AppenderV2 }
 
 func (a metadataAppendable) AppenderV2(context.Context) storage.AppenderV2 { return a.app }
+
+type contextRecorder struct{ ctx context.Context }
+
+func (r *contextRecorder) AppenderV2(ctx context.Context) storage.AppenderV2 {
+	r.ctx = ctx
+	return appenders.NoopV2{}
+}
+
+func TestClusteredScrapeContext(t *testing.T) {
+	for _, honor := range []bool{true, false} {
+		t.Run(fmt.Sprintf("honor_metadata=%t", honor), func(t *testing.T) {
+			reg := client.NewRegistry()
+			next := new(contextRecorder)
+			store := labelstore.New(nil, reg)
+			f := prometheus.NewFanout([]storage.AppendableV2{next}, "test", reg, store)
+			f.TrackScrapeTargets(honor)
+			target := new(promscrape.Target)
+			md := &prometheus.NoopMetadataStore{}
+			ctx := promscrape.ContextWithTarget(t.Context(), target)
+			app := f.AppenderV2(promscrape.ContextWithMetricMetadataStore(ctx, md))
+			l := labels.FromStrings("__name__", "up")
+			ref, err := app.Append(0, l, 0, 10, 1, nil, nil, storage.AppendV2Options{})
+			require.NoError(t, err)
+			require.NoError(t, app.Commit())
+			require.NotZero(t, ref)
+			require.Equal(t, uint64(ref), store.GetGlobalRefID(l))
+			got, ok := promscrape.TargetFromContext(next.ctx)
+			require.True(t, ok)
+			require.NotNil(t, got)
+			require.Equal(t, honor, got == target)
+			metadataStore, ok := promscrape.MetricMetadataStoreFromContext(next.ctx)
+			require.True(t, ok)
+			require.Equal(t, honor, metadataStore == md)
+		})
+	}
+}
