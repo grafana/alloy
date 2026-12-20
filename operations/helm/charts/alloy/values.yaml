@@ -32,6 +32,9 @@ crds:
 ## chart, this field may also be called "agent". Naming this field "agent" is
 ## deprecated and will be removed in a future release.
 alloy:
+  # -- Name of the Alloy container. If you enable vertical autoscaling, use the same name in the Alloy container policy.
+  containerName: alloy
+
   configMap:
     # -- Create a new ConfigMap for the config file.
     create: true
