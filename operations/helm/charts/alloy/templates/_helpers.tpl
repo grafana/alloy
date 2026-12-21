@@ -54,11 +54,8 @@ helm.sh/chart: {{ include "alloy.chart" . }}
 {{- if index .Values "$chart_tests" }}
 app.kubernetes.io/version: "vX.Y.Z"
 app.kubernetes.io/managed-by: {{ .Release.Service }}
-{{- else -}}
-{{/* substr trims delimeter prefix char from alloy.imageId output
-    e.g. ':' for tags and '@' for digests.
-    For digests, we crop the string to a 7-char (short) sha. */}}
-app.kubernetes.io/version: {{ (include "alloy.imageId" .) | trimPrefix "@sha256" | trimPrefix ":" | trunc 63 | quote }}
+{{- else }}
+app.kubernetes.io/version: {{ include "alloy.versionLabel" . }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: alloy
 {{- end }}
@@ -101,6 +98,38 @@ Calculate name of image ID to use for "alloy.
 {{- printf ":%s" $tag }}
 {{- end }}
 {{- end }}
+
+{{/*
+Calculate the app.kubernetes.io/version label value.
+A label value only allows alphanumerics, '-', '_' and '.', so an image reference
+has to be reduced to the version it pins: the digest of a pinned image becomes
+the label value, and a tag carrying a digest keeps only its tag part.
+*/}}
+{{- define "alloy.versionLabel" -}}
+{{- $version := "" -}}
+{{- $digest := "" -}}
+{{- if .Values.image.digest -}}
+{{- $digest = .Values.image.digest -}}
+{{- else -}}
+{{- $tag := .Values.image.tag | default .Chart.AppVersion -}}
+{{- if .Values.image.distroless -}}
+{{- $tag = printf "%s-distroless" $tag -}}
+{{- end -}}
+{{- $parts := splitList "@" $tag -}}
+{{- $version = index $parts 0 -}}
+{{- if gt (len $parts) 1 -}}
+{{- $digest = index $parts 1 -}}
+{{- else if regexMatch "^sha(256|512):" $version -}}
+{{- /* A digest-only tag pins no version, so label the digest itself. */ -}}
+{{- $digest = $version -}}
+{{- $version = "" -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $version "" -}}
+{{- $version = regexReplaceAll "^sha(256|512):" $digest "" -}}
+{{- end -}}
+{{- $version | trunc 63 | quote -}}
+{{- end -}}
 
 {{/*
 Calculate name of image ID to use for "config-reloader".

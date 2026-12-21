@@ -100,3 +100,36 @@ jobs:
             | grep -q "mutually exclusive" \
             || { echo "ERROR: helm template failed but error message did not match expected text" >&2; exit 1; }
           echo "OK: external HPA validation fails with expected message"
+
+      - name: Assert the version label is a valid label value
+        run: |
+          set -e
+          cd operations/helm/charts/alloy
+          digest="sha256:af1c2d3e4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0"
+          app_version=$(helm show chart . | sed -n 's/^appVersion: *//p' | tr -d '"')
+          assert_version() {
+            local expected="$1"
+            shift
+            local rendered
+            # A label value is alphanumerics, '-', '_' and '.', at most 63 characters.
+            if ! printf '%s' "${expected}" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$' || [ "${#expected}" -gt 63 ]; then
+              echo "ERROR: \"${expected}\" is not a valid label value" >&2
+              exit 1
+            fi
+            rendered=$(helm template . "$@" | grep 'app.kubernetes.io/version:' | sed 's/^ *app\.kubernetes\.io\/version: //' | sort -u) \
+              || { echo "ERROR: helm template failed with [$*]" >&2; exit 1; }
+            if [ "${rendered}" != "\"${expected}\"" ]; then
+              echo "ERROR: expected app.kubernetes.io/version to be \"${expected}\" with [$*], got: ${rendered}" >&2
+              exit 1
+            fi
+          }
+          # A label value is capped at 63 characters, so a digest is truncated to fit.
+          sha="${digest#sha256:}"
+          assert_version "${app_version}"
+          assert_version "v1.22.0" --set "image.tag=v1.22.0@${digest}"
+          assert_version "${sha:0:63}" --set "image.tag=${digest}"
+          assert_version "${sha:0:63}" --set "image.digest=${digest}"
+          # image.distroless with a digest-pinned tag labels the version only; the image
+          # reference itself keeps its pre-existing `...-distroless` suffix ordering.
+          assert_version "v1.22.0" --set "image.tag=v1.22.0@${digest}" --set "image.distroless=true"
+          echo "OK: app.kubernetes.io/version never carries an image digest"
