@@ -1187,7 +1187,7 @@ replace github.com/openshift/client-go => github.com/openshift/client-go v0.0.0-
 
 // Pin runc to v1.3.6: cadvisor and other deps import runc libcontainer packages (auto-synced from collector/builder-config.yaml)
 // (intelrdt, user) that v1.4+ removed, so runc cannot float higher. (auto-synced from collector/builder-config.yaml)
-replace github.com/opencontainers/runc => github.com/opencontainers/runc v1.3.6
+replace github.com/opencontainers/runc => github.com/opencontainers/runc v1.6.1
 
 // Pin go-metrics to v0.6.1. v0.7.0 removed the armon/go-metrics compat package, which the grafana/memberlist fork (auto-synced from collector/builder-config.yaml)
 // still imports. otel-contrib v0.166.0 (resourcedetectionprocessor) and serf v0.11.0 require v0.7.0. (auto-synced from collector/builder-config.yaml)
