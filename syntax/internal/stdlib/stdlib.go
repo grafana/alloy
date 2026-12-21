@@ -3,12 +3,14 @@ package stdlib
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/ohler55/ojg/jp"
@@ -80,9 +82,13 @@ var encoding = map[string]any{
 	"from_yaml":      yamlDecode,
 	"from_base64":    base64Decode,
 	"from_URLbase64": base64URLDecode,
+	"from_hex":       hexDecode,
+	"from_hexnum":    hexNumDecode,
 	"to_json":        jsonEncode,
 	"to_base64":      base64Encode,
 	"to_URLbase64":   base64URLEncode,
+	"to_hex":         hexEncode,
+	"to_hexnum":      hexNumEncode,
 	"url_encode":     urlEncode,
 	"url_decode":     urlDecode,
 }
@@ -477,6 +483,39 @@ func base64URLEncode(in string) (string, error) {
 func base64Encode(in string) (string, error) {
 	encoded := base64.StdEncoding.EncodeToString([]byte(in))
 	return encoded, nil
+}
+
+func hexDecode(in string) (string, error) {
+	decoded, err := hex.DecodeString(in)
+	if err != nil {
+		return "", fmt.Errorf("from_hex: %w", err)
+	}
+	return string(decoded), nil
+}
+
+func hexEncode(in string) string {
+	return hex.EncodeToString([]byte(in))
+}
+
+func hexNumDecode(in string) (int64, error) {
+	sign, rest := "", in
+	if len(rest) > 0 && (rest[0] == '-' || rest[0] == '+') {
+		sign, rest = rest[:1], rest[1:]
+	}
+	rest = strings.TrimPrefix(strings.TrimPrefix(rest, "0x"), "0X")
+	if strings.ContainsAny(rest, "+-") {
+		return 0, fmt.Errorf("from_hexnum: %q is not a hexadecimal integer", in)
+	}
+
+	n, err := strconv.ParseInt(sign+rest, 16, 64)
+	if err != nil {
+		return 0, fmt.Errorf("from_hexnum: %w", err)
+	}
+	return n, nil
+}
+
+func hexNumEncode(in int64) string {
+	return strconv.FormatInt(in, 16)
 }
 
 func urlEncode(in string) (string, error) {

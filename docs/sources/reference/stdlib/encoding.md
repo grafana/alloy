@@ -39,6 +39,37 @@ encoding.from_URLbase64("c3RyaW5nMTIzIT8kKiYoKSctPUB-")
 string123!?$*&()'-=@~
 ```
 
+## `encoding.from_hex`
+
+The `encoding.from_hex` function decodes a hexadecimal string into the string its bytes represent.
+`encoding.from_hex` accepts uppercase and lowercase hex digits, and fails if the input has an odd number of
+characters or contains anything that isn't a hex digit.
+
+The result is a byte string and isn't necessarily valid UTF-8.
+A value that holds those bytes and is emitted as JSON, for example an object passed to `encoding.to_json`,
+replaces the bytes that aren't valid UTF-8 with U+FFFD.
+
+### Example `encoding.from_hex`
+
+```alloy
+encoding.from_hex("68656c6c6f")
+hello
+```
+
+## `encoding.from_hexnum`
+
+The `encoding.from_hexnum` function parses a base-16 integer string into a number.
+The string is case-insensitive and may carry a `0x` or `0X` prefix and a leading `-`.
+`encoding.from_hexnum` fails if the string isn't a valid base-16 integer or doesn't fit in a signed 64-bit
+integer.
+
+### Example `encoding.from_hexnum`
+
+```alloy
+encoding.from_hexnum("0a2024db")
+169878747
+```
+
 ## `encoding.to_base64`
 
 The `encoding.to_base64` function encodes the original string into RFC4648-compliant Base64 encoded string.
@@ -59,6 +90,33 @@ The `encoding.to_URLbase64` function encodes the original string into RFC4648-co
 ```alloy
 encoding.to_URLbase64("string123!?$*&()'-=@~")
 c3RyaW5nMTIzIT8kKiYoKSctPUB-
+```
+
+## `encoding.to_hex`
+
+The `encoding.to_hex` function encodes a string into a lowercase hexadecimal string of its bytes, without a
+`0x` prefix.
+
+### Example `encoding.to_hex`
+
+```alloy
+encoding.to_hex("hello")
+68656c6c6f
+```
+
+## `encoding.to_hexnum`
+
+The `encoding.to_hexnum` function formats a signed 64-bit integer as a lowercase hexadecimal string, without a
+`0x` prefix and without leading zeros.
+Negative numbers keep their sign.
+A number argument is converted to that integer first, so a fractional part is truncated toward zero:
+`encoding.to_hexnum(1.9)` returns `"1"`, and a value outside the signed 64-bit range isn't representable.
+
+### Example `encoding.to_hexnum`
+
+```alloy
+encoding.to_hexnum(169878747)
+a2024db
 ```
 
 ## `encoding.url_encode`
