@@ -550,6 +550,40 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 						"456",
 						"457",
 					},
+					[]driver.Value{
+						"some_schema",
+						"890",
+						"123",
+						"234",
+						"some_digest",
+						nil,
+						"70000000",
+						"20000000",
+						"5",
+						"5",
+						"0",
+						"0",
+						nil,
+						nil,
+						nil,
+						"125",
+						"126",
+						"wait/io/file/innodb/innodb_log_file",
+						"another_wait_object_name",
+						"wait_object_type",
+						"200000000",
+						nil,
+						nil,
+						nil,
+						nil,
+						nil,
+						nil,
+						"some_user",
+						"some_host",
+						"10000000",
+						"456",
+						"457",
+					},
 				),
 			)
 
@@ -557,7 +591,7 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Eventually(t, func() bool {
-			return len(lokiClient.Received()) == 2
+			return len(lokiClient.Received()) == 3
 		}, 5*time.Second, 100*time.Millisecond)
 
 		collector.Stop()
@@ -571,10 +605,13 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		require.NoError(t, err)
 
 		lokiEntries := lokiClient.Received()
+		require.Len(t, lokiEntries, 3)
 		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" event_id=\"123\" end_event_id=\"234\" digest=\"some_digest\" rows_examined=\"5\" rows_sent=\"5\" rows_affected=\"0\" errors=\"0\" mysql_errno=\"0\" returned_sqlstate=\"\" max_controlled_memory=\"456b\" max_total_memory=\"457b\" cpu_time=\"0.010000ms\" elapsed_time=\"0.020000ms\" elapsed_time_ms=\"0.020000ms\"", lokiEntries[0].Line)
 		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"124\" wait_end_event_id=\"124\" wait_event_name=\"wait/io/file/innodb/innodb_data_file\" wait_object_name=\"wait_object_name\" wait_object_type=\"wait_object_type\" wait_time=\"0.100000ms\"", lokiEntries[1].Line)
+		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[2].Labels)
+		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"125\" wait_end_event_id=\"126\" wait_event_name=\"wait/io/file/innodb/innodb_log_file\" wait_object_name=\"another_wait_object_name\" wait_object_type=\"wait_object_type\" wait_time=\"0.200000ms\"", lokiEntries[2].Line)
 	})
 
 	t.Run("wait event with NULL timer_wait is skipped", func(t *testing.T) {

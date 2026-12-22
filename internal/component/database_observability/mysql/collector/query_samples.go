@@ -173,6 +173,52 @@ type QuerySamples struct {
 	lastUptime             float64
 }
 
+type mysqlQueryStatement struct {
+	// sample query details
+	Schema              sql.NullString
+	ThreadID            sql.NullString
+	StatementEventID    sql.NullString
+	StatementEndEventID sql.NullString
+	Digest              sql.NullString
+	SQLText             sql.NullString
+
+	// sample time
+	ElapsedTimePicoseconds sql.NullFloat64
+	CPUTime                float64
+
+	// sample row info
+	RowsExamined uint64
+	RowsSent     uint64
+	RowsAffected uint64
+	Errors       uint64
+
+	// sample error info
+	MysqlErrno       sql.NullInt64
+	ReturnedSQLState sql.NullString
+	MessageText      sql.NullString
+
+	// sample memory info
+	MaxControlledMemory uint64
+	MaxTotalMemory      uint64
+
+	// user and host who issued the query
+	User sql.NullString
+	Host sql.NullString
+}
+
+// mysqlQuerySampleCandidate is a completed statement together with the wait events that were observed while it ran.
+type mysqlQuerySampleCandidate struct {
+	mysqlQueryStatement
+	timestampMilliseconds float64
+	waitEvents            []mysqlQueryWaitEvent
+}
+
+type mysqlQueryWaitEvent struct {
+	eventID, endEventID          sql.NullString
+	name, objectName, objectType sql.NullString
+	waitTime                     sql.NullFloat64
+}
+
 // timerWindow is the range of the performance_schema timer that a poll collects statements from: after the
 // bookmark, up to and including limit.
 type timerWindow struct {
@@ -390,61 +436,19 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 	c.timerBookmarkOverflows = window.overflows
 	c.lastUptime = uptime
 
-	lastThreadIDLogged := ""
-	lastDigestLogged := ""
-	lastEventIDLogged := ""
+	samples := make([]*mysqlQuerySampleCandidate, 0)
+	var currentSample *mysqlQuerySampleCandidate
 
+	// selectQuerySamples orders by statement thread and event ID, keeping all wait rows for a statement adjacent.
 	for rs.Next() {
-		row := struct {
-			// sample query details
-			Schema              sql.NullString
-			ThreadID            sql.NullString
-			StatementEventID    sql.NullString
-			StatementEndEventID sql.NullString
-			Digest              sql.NullString
-			SQLText             sql.NullString
-
-			// sample time
-			TimerEndPicoseconds    sql.NullFloat64
-			TimestampMilliseconds  float64
-			ElapsedTimePicoseconds sql.NullFloat64
-			CPUTime                float64
-
-			// sample row info
-			RowsExamined uint64
-			RowsSent     uint64
-			RowsAffected uint64
-			Errors       uint64
-
-			// sample error info
-			MysqlErrno       sql.NullInt64
-			ReturnedSQLState sql.NullString
-			MessageText      sql.NullString
-
-			// sample memory info
-			MaxControlledMemory uint64
-			MaxTotalMemory      uint64
-
+		var row struct {
+			mysqlQueryStatement
+			timerEndPicoseconds sql.NullFloat64
 			// wait event info
-			WaitEventID    sql.NullString
-			WaitEndEventID sql.NullString
-			WaitEventName  sql.NullString
-			WaitObjectName sql.NullString
-			WaitObjectType sql.NullString
-			WaitTime       sql.NullFloat64
-
+			wait mysqlQueryWaitEvent
 			// nested wait event info (when outer event is wait/io/table/sql/handler)
-			NestedWaitEventID    sql.NullString
-			NestedWaitEndEventID sql.NullString
-			NestedWaitEventName  sql.NullString
-			NestedWaitObjectName sql.NullString
-			NestedWaitObjectType sql.NullString
-			NestedWaitTime       sql.NullFloat64
-
-			// user and host who issued the query
-			User sql.NullString
-			Host sql.NullString
-		}{}
+			nestedWait mysqlQueryWaitEvent
+		}
 
 		scanArgs := []any{
 			&row.Schema,
@@ -453,7 +457,7 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 			&row.StatementEndEventID,
 			&row.Digest,
 			&row.SQLText,
-			&row.TimerEndPicoseconds,
+			&row.timerEndPicoseconds,
 			&row.ElapsedTimePicoseconds,
 			&row.RowsExamined,
 			&row.RowsSent,
@@ -462,18 +466,18 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 			&row.MysqlErrno,
 			&row.ReturnedSQLState,
 			&row.MessageText,
-			&row.WaitEventID,
-			&row.WaitEndEventID,
-			&row.WaitEventName,
-			&row.WaitObjectName,
-			&row.WaitObjectType,
-			&row.WaitTime,
-			&row.NestedWaitEventID,
-			&row.NestedWaitEndEventID,
-			&row.NestedWaitEventName,
-			&row.NestedWaitObjectName,
-			&row.NestedWaitObjectType,
-			&row.NestedWaitTime,
+			&row.wait.eventID,
+			&row.wait.endEventID,
+			&row.wait.name,
+			&row.wait.objectName,
+			&row.wait.objectType,
+			&row.wait.waitTime,
+			&row.nestedWait.eventID,
+			&row.nestedWait.endEventID,
+			&row.nestedWait.name,
+			&row.nestedWait.objectName,
+			&row.nestedWait.objectType,
+			&row.nestedWait.waitTime,
 			&row.User,
 			&row.Host,
 		}
@@ -492,141 +496,138 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 			continue
 		}
 
-		if !row.TimerEndPicoseconds.Valid {
-			c.logger.Debug("skipping query with invalid timer end timestamp", "schema", row.Schema.String, "digest", row.Digest.String, "timer_end", row.TimerEndPicoseconds.Float64)
+		if !row.timerEndPicoseconds.Valid {
+			c.logger.Debug("skipping query with invalid timer end timestamp", "schema", row.Schema.String, "digest", row.Digest.String, "timer_end", row.timerEndPicoseconds.Float64)
 			continue
 		}
 
-		serverStartTime := now - uptime
-		endMilliseconds := calculateWallTime(serverStartTime, row.TimerEndPicoseconds.Float64, window.overflowsBefore(row.TimerEndPicoseconds.Float64))
-		elapsedTime := picosecondsToMilliseconds(row.ElapsedTimePicoseconds.Float64)
-		row.TimestampMilliseconds = endMilliseconds - elapsedTime
-		cpuTime := picosecondsToMilliseconds(row.CPUTime)
-		traceParent := database_observability.TryExtractTraceParent(row.SQLText.String)
-
-		logMessage := fmt.Sprintf(
-			`schema=%s user=%s client_host=%s thread_id=%s event_id=%s end_event_id=%s digest=%s rows_examined="%d" rows_sent="%d" rows_affected="%d" errors="%d" mysql_errno="%d" returned_sqlstate=%s max_controlled_memory="%db" max_total_memory="%db" cpu_time="%fms" elapsed_time="%fms" elapsed_time_ms="%fms"`,
-			strconv.Quote(row.Schema.String), strconv.Quote(row.User.String), strconv.Quote(row.Host.String), strconv.Quote(row.ThreadID.String),
-			strconv.Quote(row.StatementEventID.String), strconv.Quote(row.StatementEndEventID.String),
-			strconv.Quote(row.Digest.String),
-			row.RowsExamined,
-			row.RowsSent,
-			row.RowsAffected,
-			row.Errors,
-			row.MysqlErrno.Int64,
-			strconv.Quote(row.ReturnedSQLState.String),
-			row.MaxControlledMemory,
-			row.MaxTotalMemory,
-			cpuTime,
-			elapsedTime,
-			elapsedTime,
-		)
-		if traceParent != "" {
-			logMessage += fmt.Sprintf(` traceparent=%s`, strconv.Quote(traceParent))
-		}
-		if c.disableQueryRedaction && row.SQLText.Valid {
-			logMessage += fmt.Sprintf(` sql_text=%s`, strconv.Quote(row.SQLText.String))
-		}
-		// message_text can embed literal values (e.g. a duplicate key value), so
-		// it is only emitted when query redaction is disabled, like sql_text.
-		if c.disableQueryRedaction && row.MessageText.Valid {
-			logMessage += fmt.Sprintf(` message_text=%s`, strconv.Quote(row.MessageText.String))
+		if currentSample == nil ||
+			currentSample.ThreadID.String != row.ThreadID.String ||
+			currentSample.StatementEventID.String != row.StatementEventID.String {
+			serverStartTime := now - uptime
+			endMilliseconds := calculateWallTime(serverStartTime, row.timerEndPicoseconds.Float64,
+				window.overflowsBefore(row.timerEndPicoseconds.Float64))
+			elapsedTime := picosecondsToMilliseconds(row.ElapsedTimePicoseconds.Float64)
+			currentSample = &mysqlQuerySampleCandidate{
+				mysqlQueryStatement:   row.mysqlQueryStatement,
+				timestampMilliseconds: endMilliseconds - elapsedTime,
+			}
+			samples = append(samples, currentSample)
 		}
 
-		if lastThreadIDLogged != row.ThreadID.String || lastDigestLogged != row.Digest.String || lastEventIDLogged != row.StatementEventID.String {
-			lastThreadIDLogged = row.ThreadID.String
-			lastDigestLogged = row.Digest.String
-			lastEventIDLogged = row.StatementEventID.String
-
-			c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
-				logging.LevelInfo,
-				database_observability.OP_QUERY_SAMPLE,
-				logMessage,
-				int64(millisecondsToNanoseconds(row.TimestampMilliseconds)),
-			)
-		}
-
-		if row.WaitEventID.Valid && row.WaitTime.Valid {
-			eventID := row.WaitEventID.String
-			endEventID := row.WaitEndEventID.String
-			eventName := row.WaitEventName.String
-			objectName := row.WaitObjectName.String
-			objectType := row.WaitObjectType.String
-			waitTime := row.WaitTime.Float64
-
+		if row.wait.eventID.Valid && row.wait.waitTime.Valid {
+			wait := row.wait
 			// wait/io/table/sql/handler is a molecule event wrapping the actual I/O;
 			// the SQL JOIN populates nested_waits.* only for that outer name, so a
 			// valid nested row means we should surface its fields instead.
 			// See https://dev.mysql.com/doc/refman/8.0/en/performance-schema-atom-molecule-events.html
-			if row.NestedWaitEventID.Valid && row.NestedWaitTime.Valid {
-				eventID = row.NestedWaitEventID.String
-				endEventID = row.NestedWaitEndEventID.String
-				eventName = row.NestedWaitEventName.String
-				objectName = row.NestedWaitObjectName.String
-				objectType = row.NestedWaitObjectType.String
-				waitTime = row.NestedWaitTime.Float64
+			if row.nestedWait.eventID.Valid && row.nestedWait.waitTime.Valid {
+				wait = row.nestedWait
 			}
+			currentSample.waitEvents = append(currentSample.waitEvents, wait)
+		}
+	}
 
-			waitTimeMs := picosecondsToMilliseconds(waitTime)
+	rowsErr := rs.Err()
+	c.emitSamples(samples)
+	if rowsErr != nil {
+		return fmt.Errorf("failed to iterate over samples result set: %w", rowsErr)
+	}
 
-			if c.enablePreClassifiedWaitEvents {
-				waitV2LogMessage := fmt.Sprintf(
-					`schema=%s user=%s client_host=%s thread_id=%s digest=%s event_id=%s wait_event_id=%s wait_end_event_id=%s wait_event_name=%s wait_event_type=%s wait_object_name=%s wait_object_type=%s wait_time="%fms"`,
-					strconv.Quote(row.Schema.String),
-					strconv.Quote(row.User.String),
-					strconv.Quote(row.Host.String),
-					strconv.Quote(row.ThreadID.String),
-					strconv.Quote(row.Digest.String),
-					strconv.Quote(row.StatementEventID.String),
-					strconv.Quote(eventID),
-					strconv.Quote(endEventID),
-					strconv.Quote(eventName),
-					strconv.Quote(classifyMySQLWaitEventType(eventName)),
-					strconv.Quote(objectName),
-					strconv.Quote(objectType),
-					waitTimeMs,
-				)
-				c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
-					logging.LevelInfo,
-					database_observability.OP_WAIT_EVENT_V2,
-					waitV2LogMessage,
-					int64(millisecondsToNanoseconds(row.TimestampMilliseconds)),
-				)
+	return nil
+}
 
-				if c.waitEventCounter != nil {
-					c.waitEventCounter.WithLabelValues(row.Digest.String, row.Schema.String).Add(picosecondsToSeconds(waitTime))
-				}
-			} else {
-				waitLogMessage := fmt.Sprintf(
-					`schema=%s user=%s client_host=%s thread_id=%s digest=%s event_id=%s wait_event_id=%s wait_end_event_id=%s wait_event_name=%s wait_object_name=%s wait_object_type=%s wait_time="%fms"`,
-					strconv.Quote(row.Schema.String),
-					strconv.Quote(row.User.String),
-					strconv.Quote(row.Host.String),
-					strconv.Quote(row.ThreadID.String),
-					strconv.Quote(row.Digest.String),
-					strconv.Quote(row.StatementEventID.String),
-					strconv.Quote(eventID),
-					strconv.Quote(endEventID),
-					strconv.Quote(eventName),
-					strconv.Quote(objectName),
-					strconv.Quote(objectType),
-					waitTimeMs,
-				)
-				c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
-					logging.LevelInfo,
-					database_observability.OP_WAIT_EVENT,
-					waitLogMessage,
-					int64(millisecondsToNanoseconds(row.TimestampMilliseconds)),
-				)
+func (c *QuerySamples) emitSamples(samples []*mysqlQuerySampleCandidate) {
+	if c.enablePreClassifiedWaitEvents && c.waitEventCounter != nil {
+		for _, sample := range samples {
+			for _, wait := range sample.waitEvents {
+				c.waitEventCounter.WithLabelValues(sample.Digest.String, sample.Schema.String).Add(picosecondsToSeconds(wait.waitTime.Float64))
 			}
 		}
 	}
 
-	if err := rs.Err(); err != nil {
-		return fmt.Errorf("failed to iterate over samples result set: %w", err)
+	for _, sample := range samples {
+		c.emitSample(sample)
 	}
+}
 
-	return nil
+func (c *QuerySamples) emitSample(sample *mysqlQuerySampleCandidate) {
+	timestamp := int64(millisecondsToNanoseconds(sample.timestampMilliseconds))
+	c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
+		logging.LevelInfo,
+		database_observability.OP_QUERY_SAMPLE,
+		c.buildQuerySampleLine(sample.mysqlQueryStatement),
+		timestamp,
+	)
+
+	operation := database_observability.OP_WAIT_EVENT
+	if c.enablePreClassifiedWaitEvents {
+		operation = database_observability.OP_WAIT_EVENT_V2
+	}
+	for _, wait := range sample.waitEvents {
+		c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
+			logging.LevelInfo,
+			operation,
+			c.buildWaitEventLine(sample.mysqlQueryStatement, wait),
+			timestamp,
+		)
+	}
+}
+
+func (c *QuerySamples) buildQuerySampleLine(row mysqlQueryStatement) string {
+	logMessage := fmt.Sprintf(
+		`schema=%s user=%s client_host=%s thread_id=%s event_id=%s end_event_id=%s digest=%s rows_examined="%d" rows_sent="%d" rows_affected="%d" errors="%d" mysql_errno="%d" returned_sqlstate=%s max_controlled_memory="%db" max_total_memory="%db" cpu_time="%fms" elapsed_time="%fms" elapsed_time_ms="%fms"`,
+		strconv.Quote(row.Schema.String), strconv.Quote(row.User.String), strconv.Quote(row.Host.String), strconv.Quote(row.ThreadID.String),
+		strconv.Quote(row.StatementEventID.String), strconv.Quote(row.StatementEndEventID.String),
+		strconv.Quote(row.Digest.String),
+		row.RowsExamined,
+		row.RowsSent,
+		row.RowsAffected,
+		row.Errors,
+		row.MysqlErrno.Int64,
+		strconv.Quote(row.ReturnedSQLState.String),
+		row.MaxControlledMemory,
+		row.MaxTotalMemory,
+		picosecondsToMilliseconds(row.CPUTime),
+		picosecondsToMilliseconds(row.ElapsedTimePicoseconds.Float64),
+		picosecondsToMilliseconds(row.ElapsedTimePicoseconds.Float64),
+	)
+	traceParent := database_observability.TryExtractTraceParent(row.SQLText.String)
+	if traceParent != "" {
+		logMessage += fmt.Sprintf(` traceparent=%s`, strconv.Quote(traceParent))
+	}
+	if c.disableQueryRedaction && row.SQLText.Valid {
+		logMessage += fmt.Sprintf(` sql_text=%s`, strconv.Quote(row.SQLText.String))
+	}
+	// message_text can embed literal values (e.g. a duplicate key value), so
+	// it is only emitted when query redaction is disabled, like sql_text.
+	if c.disableQueryRedaction && row.MessageText.Valid {
+		logMessage += fmt.Sprintf(` message_text=%s`, strconv.Quote(row.MessageText.String))
+	}
+	return logMessage
+}
+
+func (c *QuerySamples) buildWaitEventLine(row mysqlQueryStatement, wait mysqlQueryWaitEvent) string {
+	waitEventType := ""
+	if c.enablePreClassifiedWaitEvents {
+		waitEventType = " wait_event_type=" + strconv.Quote(classifyMySQLWaitEventType(wait.name.String))
+	}
+	return fmt.Sprintf(
+		`schema=%s user=%s client_host=%s thread_id=%s digest=%s event_id=%s wait_event_id=%s wait_end_event_id=%s wait_event_name=%s%s wait_object_name=%s wait_object_type=%s wait_time="%fms"`,
+		strconv.Quote(row.Schema.String),
+		strconv.Quote(row.User.String),
+		strconv.Quote(row.Host.String),
+		strconv.Quote(row.ThreadID.String),
+		strconv.Quote(row.Digest.String),
+		strconv.Quote(row.StatementEventID.String),
+		strconv.Quote(wait.eventID.String),
+		strconv.Quote(wait.endEventID.String),
+		strconv.Quote(wait.name.String),
+		waitEventType,
+		strconv.Quote(wait.objectName.String),
+		strconv.Quote(wait.objectType.String),
+		picosecondsToMilliseconds(wait.waitTime.Float64),
+	)
 }
 
 func (c *QuerySamples) updateSetupConsumersSettings(ctx context.Context) error {
