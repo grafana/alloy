@@ -106,12 +106,16 @@ func (t *baseTransport) streamParseConfig() syslogparser.StreamParseConfig {
 }
 
 func (t *baseTransport) connectionLabels(addr net.Addr, lookupHostname func(string) string) labels.Labels {
-	ip, port := hostPortFromAddr(addr)
 	lb := labels.NewBuilder(labels.EmptyLabels())
 	for k, v := range t.config.Labels {
 		lb.Set(string(k), string(v))
 	}
 
+	if addr == nil {
+		return lb.Labels()
+	}
+
+	ip, port := hostPortFromAddr(addr)
 	lb.Set("__syslog_connection_ip_address", ip)
 	lb.Set("__syslog_connection_hostname", lookupHostname(ip))
 	lb.Set("__syslog_connection_port", port)
@@ -344,7 +348,8 @@ func (t *TCPTransport) handleConnection(cn net.Conn) {
 		_ = c.Close()
 	}()
 
-	lbs := t.connectionLabels(c.RemoteAddr(), lookupAddr)
+	remoteAddr := c.RemoteAddr()
+	lbs := t.connectionLabels(remoteAddr, lookupAddr)
 
 	cb := func(result *syslog.Result) {
 		if err := result.Error; err != nil {
@@ -363,7 +368,7 @@ func (t *TCPTransport) handleConnection(cn net.Conn) {
 			})
 		}
 
-		t.logger.Debug("syslog connection closed", "remote", c.RemoteAddr().String())
+		t.logger.Debug("syslog connection closed", "remote", fmt.Sprint(remoteAddr))
 		return
 	}
 
@@ -371,7 +376,7 @@ func (t *TCPTransport) handleConnection(cn net.Conn) {
 	err := syslogparser.ParseStream(parseCfg, c, cb)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			t.logger.Debug("syslog connection closed", "remote", c.RemoteAddr().String())
+			t.logger.Debug("syslog connection closed", "remote", fmt.Sprint(remoteAddr))
 		} else {
 			t.logger.Warn("error initializing syslog stream", "err", err)
 		}
