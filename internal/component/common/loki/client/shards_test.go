@@ -4,14 +4,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/golang/snappy"
 	"github.com/grafana/dskit/backoff"
 	"github.com/grafana/dskit/flagext"
 	"github.com/grafana/loki/pkg/push"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
@@ -261,4 +264,44 @@ func TestShards(t *testing.T) {
 		// The dropped batch must still advance the marker, or the WAL segment is never cleaned up.
 		require.Equal(t, []sentData{{segment: 1, count: 1}}, tracker.sent())
 	})
+}
+
+func TestShards_sendBatch_releasesOversizedBuffers(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	var url flagext.URLValue
+	require.NoError(t, url.Set(server.URL))
+
+	const batchSize = 1024
+	s, err := newShards(newMetrics(prometheus.NewRegistry()), logging.NewSlogNop(), &recordingTracker{}, Config{
+		URL:         url,
+		BatchSize:   batchSize,
+		Timeout:     time.Minute,
+		Client:      config.DefaultHTTPClientConfig,
+		QueueConfig: QueueConfig{Capacity: batchSize, DrainTimeout: time.Minute},
+	})
+	require.NoError(t, err)
+	s.start(1)
+	defer s.stop()
+
+	protoBuf := make([]byte, batchSize)
+	snappyBuf := make([]byte, snappy.MaxEncodedLen(batchSize))
+	send := func(lineSize int) {
+		b := newBatch(0, batchSize)
+		_ = b.add(loki.Entry{Labels: model.LabelSet{}, Entry: push.Entry{Timestamp: time.Now(), Line: strings.Repeat("a", lineSize)}}, 0)
+		s.sendBatch("", b, &protoBuf, &snappyBuf)
+	}
+
+	// Slightly bigger batches grow the reusable buffers.
+	send(batchSize + 100)
+	require.Greater(t, len(protoBuf), batchSize)
+	grown := len(protoBuf)
+
+	// A huge entry must not.
+	send(100 * batchSize)
+	require.Equal(t, grown, len(protoBuf))
+	require.Equal(t, 2.0, testutil.ToFloat64(s.metrics.sentEntries.WithLabelValues(server.Listener.Addr().String())))
 }
