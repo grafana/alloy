@@ -36,8 +36,12 @@ func newRollingAverageCalculator(windowSize, minEntries int, minDuration, defaul
 
 // AddTimestamp adds a new timestamp to the rollingAverageCalculator. If there
 // is a previous timestamp, the difference between timestamps is calculated and
-// stored in the window.
+// stored in the window. It is a no-op on a nil rollingAverageCalculator.
 func (r *rollingAverageCalculator) AddTimestamp(timestamp time.Time) {
+	if r == nil {
+		return
+	}
+
 	r.mtx.Lock()
 	defer func() {
 		r.prevTimestamp = timestamp

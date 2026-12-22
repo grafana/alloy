@@ -84,3 +84,9 @@ func Test(t *testing.T) {
 		})
 	}
 }
+
+func TestRollingAverageCalculator_nil(t *testing.T) {
+	// The tailer passes a nil calculator for Kubernetes versions which don't need it.
+	var calc *rollingAverageCalculator
+	assert.NotPanics(t, func() { calc.AddTimestamp(time.Now()) })
+}
