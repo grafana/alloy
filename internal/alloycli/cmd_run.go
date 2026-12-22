@@ -123,7 +123,7 @@ depending on the nature of the reload error.
 
 func mountConfigSourceFlags(r *alloyRun, fset *pflag.FlagSet) {
 	fset.BoolVar(&r.configAutoReload, "config.auto-reload", false, "Automatically reload the configuration when files change")
-	fset.DurationVar(&r.configAutoReloadInterval, "config.auto-reload-interval", 30*time.Second, "How often to check for configuration changes when automatic reloading is enabled (minimum 1s)")
+	fset.DurationVar(&r.configAutoReloadInterval, "config.auto-reload-interval", 30*time.Second, "How often to check for configuration changes when automatic reloading is enabled. Positive values below 1s are rounded up to 1s.")
 	fset.BoolVar(&r.configBase64FromEnv, "config.base64.from-env", r.configBase64FromEnv, fmt.Sprintf("Read the base64-encoded Alloy configuration from the %s environment variable instead of a path argument. Mutually exclusive with the path argument", configBase64EnvVar))
 }
 
