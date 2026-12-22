@@ -57,11 +57,10 @@ func (b *ConfigBuilder) injectExtraLabels(config *eventhandler_v2.Config, receiv
 		relabelConfigs = append(relabelConfigs, relabelConfig)
 	})
 
-	relabelArgs := relabel.Arguments{
-		ForwardTo:      []loki.LogsReceiver{receiver},
-		RelabelConfigs: relabelConfigs,
-		MaxCacheSize:   relabel.DefaultArguments.MaxCacheSize,
-	}
+	var relabelArgs relabel.Arguments
+	relabelArgs.SetToDefault()
+	relabelArgs.ForwardTo = []loki.LogsReceiver{receiver}
+	relabelArgs.RelabelConfigs = relabelConfigs
 
 	b.f.Body().AppendBlock(common.NewBlockWithOverride(
 		[]string{"loki", "relabel"},

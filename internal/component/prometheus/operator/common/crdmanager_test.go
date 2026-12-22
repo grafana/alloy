@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -812,6 +813,42 @@ func podRoleTargetSets(monitors, pods int) map[string][]*targetgroup.Group {
 		m[fmt.Sprintf("podMonitor/default/monitor-%d/0", i)] = groups
 	}
 	return m
+}
+
+// TestFilterTargetsRetainedMemory checks that the memory kept alive by the
+// output of filterTargets does not grow with the number of monitors that
+// share the discovered groups. See https://github.com/grafana/alloy/issues/7931.
+func TestFilterTargetsRetainedMemory(t *testing.T) {
+	for _, tc := range []struct{ monitors, peers uint64 }{
+		{monitors: 1, peers: 12},
+		{monitors: 50, peers: 1},
+		{monitors: 50, peers: 12},
+	} {
+		t.Run(fmt.Sprintf("monitors=%d/peers=%d", tc.monitors, tc.peers), func(t *testing.T) {
+			before := liveHeap()
+			in := podRoleTargetSets(int(tc.monitors), 200)
+			inputBytes := liveHeap() - before
+
+			out := filterTargets(in, peerOfCluster(0, tc.peers))
+			outputBytes := liveHeap() - before - inputBytes
+			runtime.KeepAlive(in)
+			runtime.KeepAlive(out)
+
+			t.Logf("discovered groups: %d KiB, kept alive by filterTargets: %d KiB", inputBytes/1024, outputBytes/1024)
+			require.Len(t, out, int(tc.monitors))
+			// The output may hold its own slices of owned targets, but not a
+			// copy of the discovered labels per monitor.
+			require.Less(t, outputBytes, inputBytes/4)
+		})
+	}
+}
+
+// liveHeap returns the bytes of reachable heap objects.
+func liveHeap() int64 {
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return int64(ms.HeapAlloc)
 }
 
 // BenchmarkFilterTargets measures one discovery update for PodMonitors that

@@ -11,6 +11,7 @@ import (
 	"github.com/grafana/alloy/internal/component/otelcol/extension"
 	"github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/converter/internal/common"
+	"github.com/grafana/alloy/syntax/alloytypes"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componentstatus"
 	"go.opentelemetry.io/collector/config/configgrpc"
@@ -207,10 +208,12 @@ func toKeepaliveClientArguments(cfg *configgrpc.KeepaliveClientConfig) *otelcol.
 	}
 }
 
-func toHeadersMap(cfg configopaque.MapList) map[string]string {
-	res := make(map[string]string, len(cfg))
+func toHeadersMap(cfg configopaque.MapList) map[string]alloytypes.OptionalSecret {
+	res := make(map[string]alloytypes.OptionalSecret, len(cfg))
 	cfg.Iter(func(k string, v configopaque.String) bool {
-		res[k] = string(v)
+		// Default to non-secret so that the converted configuration includes
+		// the actual value instead of (secret).
+		res[k] = alloytypes.OptionalSecret{IsSecret: false, Value: string(v)}
 		return true
 	})
 	return res

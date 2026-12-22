@@ -28,6 +28,7 @@ import (
 	"github.com/grafana/alloy/internal/service/lokipipelinev2"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/alloytypes"
 )
 
 func TestComponent(t *testing.T) {
@@ -942,7 +943,10 @@ func TestComponentV2(t *testing.T) {
 
 		t.Run("failed New exports a receiver that returns ErrConsumerStopped", func(t *testing.T) {
 			ctrl := env.RunFailing(t, "loki.process", Arguments{
-				Stages: []stages.StageConfig{{LabelDropConfig: &stages.LabelDropConfig{}}},
+				Stages: []stages.StageConfig{{GeoIPConfig: &stages.GeoIPConfig{
+					DB:     "/does/not/exist.mmdb",
+					DBType: "city",
+				}}},
 			})
 
 			err := env.Send(
@@ -1122,8 +1126,11 @@ func TestComponent_UpdateInvalidConfig(t *testing.T) {
 			ForwardTo: []loki.LogsReceiver{out},
 			Stages: []stages.StageConfig{
 				{
-					// label_drop requires at least one value.
-					LabelDropConfig: &stages.LabelDropConfig{},
+					// The geoip database does not exist.
+					GeoIPConfig: &stages.GeoIPConfig{
+						DB:     "/does/not/exist.mmdb",
+						DBType: "city",
+					},
 				},
 			},
 		})
@@ -1598,4 +1605,452 @@ func TestMetricsStageRefresh(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestUnmarshalArguments(t *testing.T) {
+	type testCase struct {
+		name      string
+		cfg       string
+		expectErr bool
+	}
+
+	tests := []testCase{
+		{
+			name: "distinct names across stages",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						action = "inc"
+					}
+				}
+
+				stage.metrics {
+					metric.counter {
+						name   = "bar"
+						action = "inc"
+					}
+				}
+			`,
+		},
+		{
+			name: "same name with different prefixes across stages",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						prefix = "a_"
+						action = "inc"
+					}
+				}
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						prefix = "b_"
+						action = "inc"
+					}
+				}
+			`,
+		},
+		{
+			name: "distinct names in nested match",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						action = "inc"
+					}
+				}
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.match {
+						selector = "{app=\"foo\"}"
+
+						stage.metrics {
+							metric.counter {
+								name   = "bar"
+								action = "inc"
+							}
+						}
+					}
+				}
+			`,
+		},
+		{
+			name: "duplicate across stages",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						action = "inc"
+					}
+				}
+
+				stage.metrics {
+					metric.gauge {
+						name   = "foo"
+						action = "set"
+					}
+				}
+			`,
+			expectErr: true,
+		},
+		{
+			name: "duplicate between outer stage and match",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						action = "inc"
+					}
+				}
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.metrics {
+						metric.counter {
+							name   = "foo"
+							action = "inc"
+						}
+					}
+				}
+			`,
+			expectErr: true,
+		},
+		{
+			name: "duplicate across match stages",
+			cfg: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.metrics {
+						metric.counter {
+							name   = "foo"
+							action = "inc"
+						}
+					}
+				}
+
+				stage.match {
+					selector = "{app=\"bar\"}"
+
+					stage.metrics {
+						metric.counter {
+							name   = "foo"
+							action = "inc"
+						}
+					}
+				}
+			`,
+			expectErr: true,
+		},
+		{
+			name: "duplicate in nested match",
+			cfg: `
+				forward_to = []
+
+				stage.metrics {
+					metric.counter {
+						name   = "foo"
+						action = "inc"
+					}
+				}
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.match {
+						selector = "{app=\"foo\"}"
+
+						stage.metrics {
+							metric.counter {
+								name   = "foo"
+								action = "inc"
+							}
+						}
+					}
+				}
+			`,
+			expectErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var args Arguments
+			err := syntax.Unmarshal([]byte(tt.cfg), &args)
+			if tt.expectErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestStagesChanged(t *testing.T) {
+	type testCase struct {
+		name     string
+		prev     string
+		next     string
+		expected bool
+	}
+
+	tests := []testCase{
+		{
+			name:     "no stages",
+			prev:     `forward_to = []`,
+			next:     `forward_to = []`,
+			expected: false,
+		},
+		{
+			name: "same match with equality matcher",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+					action   = "drop"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+					action   = "drop"
+				}
+			`,
+			expected: false,
+		},
+		{
+			name: "same match with regex matcher",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"foo.*\"}"
+					action   = "drop"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"foo.*\"}"
+					action   = "drop"
+				}
+			`,
+			expected: false,
+		},
+		{
+			name: "same match with regex line filter",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"} |~ \"error|warn\""
+					action   = "drop"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"} |~ \"error|warn\""
+					action   = "drop"
+				}
+			`,
+			expected: false,
+		},
+		{
+			name: "same nested match with regex matcher",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.match {
+						selector = "{container!~\"bar|baz\"}"
+
+						stage.static_labels {
+							values = { env = "dev" }
+						}
+					}
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+
+					stage.match {
+						selector = "{container!~\"bar|baz\"}"
+
+						stage.static_labels {
+							values = { env = "dev" }
+						}
+					}
+				}
+			`,
+			expected: false,
+		},
+		{
+			name: "same regex stage",
+			prev: `
+				forward_to = []
+
+				stage.regex {
+					expression = "^(?P<level>\\w+)"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.regex {
+					expression = "^(?P<level>\\w+)"
+				}
+			`,
+			expected: false,
+		},
+		{
+			name: "different regex matcher",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"foo.*\"}"
+					action   = "drop"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"bar.*\"}"
+					action   = "drop"
+				}
+			`,
+			expected: true,
+		},
+		{
+			name: "different nested stage",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"foo.*\"}"
+
+					stage.static_labels {
+						values = { env = "dev" }
+					}
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=~\"foo.*\"}"
+
+					stage.static_labels {
+						values = { env = "prod" }
+					}
+				}
+			`,
+			expected: true,
+		},
+		{
+			name: "stage added",
+			prev: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+					action   = "drop"
+				}
+			`,
+			next: `
+				forward_to = []
+
+				stage.match {
+					selector = "{app=\"foo\"}"
+					action   = "drop"
+				}
+
+				stage.static_labels {
+					values = { env = "dev" }
+				}
+			`,
+			expected: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var prev, next Arguments
+			require.NoError(t, syntax.Unmarshal([]byte(tt.prev), &prev))
+			require.NoError(t, syntax.Unmarshal([]byte(tt.next), &next))
+
+			prevEncoded, err := encodeStages(prev.Stages)
+			require.NoError(t, err)
+
+			changed, _ := stagesChanged(prevEncoded, next.Stages)
+			require.Equal(t, tt.expected, changed)
+		})
+	}
+}
+
+// stagesChanged compares encoded stages, and secrets always encode as
+// "(secret)", so a changed secret would not rebuild the pipeline.
+func TestStageConfigHasNoSecrets(t *testing.T) {
+	secretTypes := []reflect.Type{
+		reflect.TypeFor[alloytypes.Secret](),
+		reflect.TypeFor[alloytypes.OptionalSecret](),
+	}
+
+	var (
+		visited = map[reflect.Type]bool{}
+		walk    func(ty reflect.Type, path string)
+	)
+
+	walk = func(ty reflect.Type, path string) {
+		require.NotContains(t, secretTypes, ty, "%s is a secret, stagesChanged can no longer detect changes to it", path)
+
+		if visited[ty] {
+			return
+		}
+		visited[ty] = true
+
+		switch ty.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+			walk(ty.Elem(), path)
+		case reflect.Map:
+			walk(ty.Key(), path)
+			walk(ty.Elem(), path)
+		case reflect.Struct:
+			for f := range ty.Fields() {
+				walk(f.Type, path+"."+f.Name)
+			}
+		}
+	}
+
+	walk(reflect.TypeFor[stages.StageConfig](), "StageConfig")
 }

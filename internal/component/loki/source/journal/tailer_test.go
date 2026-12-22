@@ -27,7 +27,7 @@ import (
 
 func TestTailer(t *testing.T) {
 	t.Run("plain text", func(t *testing.T) {
-		runTailerTest(t, func(t *testing.T, send sendFunc, received func() []loki.Entry) {
+		runTailerTest(t, func(t *testing.T, batcher loki.Batcher, received func() []loki.Entry) {
 			pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
 				Path: filepath.Join(t.TempDir(), "positions.yml"),
 			})
@@ -56,7 +56,7 @@ func TestTailer(t *testing.T) {
 				logger:  slog.New(slog.DiscardHandler),
 				metrics: newMetrics(prometheus.NewRegistry()),
 				id:      "test",
-				send:    send,
+				batcher: batcher,
 				pos:     pos,
 				rcs:     rcs,
 			}, j)
@@ -74,7 +74,7 @@ func TestTailer(t *testing.T) {
 	})
 
 	t.Run("parsing error", func(t *testing.T) {
-		runTailerTest(t, func(t *testing.T, send sendFunc, received func() []loki.Entry) {
+		runTailerTest(t, func(t *testing.T, batcher loki.Batcher, received func() []loki.Entry) {
 			pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
 				Path: filepath.Join(t.TempDir(), "positions.yml"),
 			})
@@ -97,7 +97,7 @@ func TestTailer(t *testing.T) {
 				logger:  slog.New(slog.DiscardHandler),
 				metrics: newMetrics(registry),
 				id:      "test",
-				send:    send,
+				batcher: batcher,
 				pos:     pos,
 				rcs:     rcs,
 			}, j)
@@ -136,7 +136,7 @@ func TestTailer(t *testing.T) {
 	})
 
 	t.Run("json messages", func(t *testing.T) {
-		runTailerTest(t, func(t *testing.T, send sendFunc, received func() []loki.Entry) {
+		runTailerTest(t, func(t *testing.T, batcher loki.Batcher, received func() []loki.Entry) {
 			pos := positions.NewNop()
 
 			registry := prometheus.NewRegistry()
@@ -178,7 +178,7 @@ func TestTailer(t *testing.T) {
 				logger:  slog.New(slog.DiscardHandler),
 				metrics: newMetrics(registry),
 				id:      "test",
-				send:    send,
+				batcher: batcher,
 				pos:     pos,
 				rcs:     rcs,
 				asJSON:  true,
@@ -243,7 +243,8 @@ func TestTailerV2(t *testing.T) {
 				logger:  slog.New(slog.DiscardHandler),
 				metrics: newMetrics(prometheus.NewRegistry()),
 				id:      "test",
-				send:    sendToV2(slog.New(slog.DiscardHandler), consumer),
+				// Batch size 1 so each entry is sent in its own Consume call.
+				batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 1),
 				pos:     pos,
 			}, j)
 			tailer.Start()
@@ -281,7 +282,7 @@ func TestTailerV2(t *testing.T) {
 			logger:  slog.New(slog.DiscardHandler),
 			metrics: newMetrics(prometheus.NewRegistry()),
 			id:      "test",
-			send:    sendToV2(slog.New(slog.DiscardHandler), consumer),
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 100),
 			pos:     pos,
 		}, j)
 		tailer.Start()
@@ -304,21 +305,131 @@ func TestTailerV2(t *testing.T) {
 
 		require.Equal(t, "", pos.GetString(positions.CursorKey("test"), ""))
 	})
+
+	t.Run("flushes when batch is full", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		consumer := lokitest.NewCollectingConsumer()
+		defer consumer.Stop()
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "first"})
+		j.Write(map[string]string{"MESSAGE": "second"})
+		j.Write(map[string]string{"MESSAGE": "third"})
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 2),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+		defer tailer.Stop()
+
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			batches := consumer.Batches()
+			require.Len(c, batches, 2)
+			require.Equal(c, 2, batches[0].EntryLen())
+			require.Equal(c, "first", batches[0].Streams()[0].Entries[0].Line)
+			require.Equal(c, "second", batches[0].Streams()[0].Entries[1].Line)
+			require.Equal(c, 1, batches[1].EntryLen())
+			require.Equal(c, "third", batches[1].Streams()[0].Entries[0].Line)
+			require.Equal(c, "3", pos.GetString(positions.CursorKey("test"), ""))
+		}, 3*time.Second, 10*time.Millisecond)
+	})
+
+	t.Run("flushes on read error", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		consumer := lokitest.NewCollectingConsumer()
+		defer consumer.Stop()
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "first"})
+		j.Write(map[string]string{"MESSAGE": "second"})
+		j.FailAt(1, errors.New("read error"))
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 100),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+		defer tailer.Stop()
+
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			batches := consumer.Batches()
+			require.Len(c, batches, 2)
+			require.Equal(c, 1, batches[0].EntryLen())
+			require.Equal(c, "first", batches[0].Streams()[0].Entries[0].Line)
+			require.Equal(c, 1, batches[1].EntryLen())
+			require.Equal(c, "second", batches[1].Streams()[0].Entries[0].Line)
+			require.Equal(c, "2", pos.GetString(positions.CursorKey("test"), ""))
+		}, 3*time.Second, 10*time.Millisecond)
+	})
+
+	t.Run("stop before flush does not store cursor of skipped entries", func(t *testing.T) {
+		pos, err := positions.New(slog.New(slog.DiscardHandler), positions.Config{
+			Path: filepath.Join(t.TempDir(), "positions.yml"),
+		})
+		require.NoError(t, err)
+		defer pos.Stop()
+
+		var calls atomic.Int64
+		consumer := lokitest.ConsumerFunc(func(ctx context.Context, _ loki.Batch) error {
+			calls.Add(1)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+
+		j := newFakeJournal()
+		j.Write(map[string]string{"MESSAGE": "first"})
+		// Skipped since it has no MESSAGE field.
+		j.Write(map[string]string{"CODE_FILE": "journaltarget_test.go"})
+
+		tailer := newTailerWithJournal(tailerOptions{
+			logger:  slog.New(slog.DiscardHandler),
+			metrics: newMetrics(prometheus.NewRegistry()),
+			id:      "test",
+			batcher: loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 100),
+			pos:     pos,
+		}, j)
+		tailer.Start()
+
+		require.Eventually(t, func() bool {
+			return calls.Load() == 1
+		}, 3*time.Second, 10*time.Millisecond)
+
+		tailer.Stop()
+
+		require.Equal(t, "", pos.GetString(positions.CursorKey("test"), ""))
+	})
 }
 
-func runTailerTest(t *testing.T, run func(t *testing.T, send sendFunc, received func() []loki.Entry)) {
+func runTailerTest(t *testing.T, run func(t *testing.T, batcher loki.Batcher, received func() []loki.Entry)) {
 	t.Helper()
 
 	t.Run("pipeline v1", func(t *testing.T) {
 		recv := lokitest.NewCollectingReceiver()
 		defer recv.Stop()
-		run(t, sendToV1(loki.NewFanout([]loki.LogsReceiver{recv})), recv.Entries)
+		run(t, loki.NewBatcherV1(loki.NewFanout([]loki.LogsReceiver{recv})), recv.Entries)
 	})
 
 	t.Run("pipeline v2", func(t *testing.T) {
 		consumer := lokitest.NewCollectingConsumer()
 		defer consumer.Stop()
-		run(t, sendToV2(slog.New(slog.DiscardHandler), consumer), consumer.Entries)
+		run(t, loki.NewBatcherV2(slog.New(slog.DiscardHandler), consumer, 100), consumer.Entries)
 	})
 }
 
@@ -337,12 +448,29 @@ type fakeJournal struct {
 	readpos int
 	entries [][]sdjournal.Field
 	cursors []string
+
+	failAt  int
+	failErr error
+}
+
+// FailAt makes Next return err once, when readpos entries have been read.
+func (f *fakeJournal) FailAt(readpos int, err error) {
+	f.mut.Lock()
+	defer f.mut.Unlock()
+	f.failAt = readpos
+	f.failErr = err
 }
 
 // Next implements journal.
 func (f *fakeJournal) Next() ([]sdjournal.Field, string, error) {
 	f.mut.Lock()
 	defer f.mut.Unlock()
+	if f.failErr != nil && f.readpos == f.failAt {
+		err := f.failErr
+		f.failErr = nil
+		return nil, "", err
+	}
+
 	if f.readpos > len(f.entries)-1 {
 		return nil, "", sdjournal.ErrNoData
 	}
