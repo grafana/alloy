@@ -37,6 +37,31 @@ func TestQueryDetails(t *testing.T) {
 		tableRegistry       *TableRegistry
 	}{
 		{
+			name: "query too large for one log entry is cut in the association but tables after the cut are still parsed",
+			eventStatementsRows: [][]driver.Value{{
+				"abc123",
+				"SELECT * FROM some_table WHERE id IN (" + strings.Repeat("$1,", 100000) + "$2) AND x IN (SELECT id FROM tail_table)",
+				"some_database",
+			}},
+			logsLabels: []model.LabelSet{
+				{"op": database_observability.OP_QUERY_ASSOCIATION},
+				{"op": database_observability.OP_QUERY_PARSED_TABLE_NAMES_V2},
+			},
+			logsLines: []string{
+				`level="info" queryid="abc123" querytext="` + ("SELECT * FROM some_table WHERE id IN (" + strings.Repeat("$1,", 100000))[:database_observability.MaxQueryTextLogBytes-len("...")] + `..." querytext_truncated="true" querytext_original_bytes="300078" datname="some_database"`,
+				`level="info" queryid="abc123" datname="some_database" tables="[{\"table\":\"some_table\",\"validated\":true},{\"table\":\"tail_table\",\"validated\":false}]"`,
+			},
+			tableRegistry: &TableRegistry{
+				tables: map[database]map[schema]map[table]struct{}{
+					"some_database": {
+						"public": {
+							"some_table": struct{}{},
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "select query",
 			eventStatementsRows: [][]driver.Value{{
 				"abc123",
