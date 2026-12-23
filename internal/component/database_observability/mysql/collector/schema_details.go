@@ -355,13 +355,19 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 			}
 			table.b64TableSpec = b64Spec
 
+			logMessage, err := database_observability.BuildPayloadLogLine(
+				fmt.Sprintf(`schema=%q table=%q`, table.schema, table.tableName),
+				database_observability.Base64Payload{Field: "create_statement", Encoded: table.b64CreateStmt},
+				database_observability.Base64Payload{Field: "table_spec", Encoded: table.b64TableSpec},
+			)
+			if err != nil {
+				c.logger.Error("failed to build create statement log line", "schema", table.schema, "table", table.tableName, "err", err)
+				continue
+			}
 			c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 				logging.LevelInfo,
 				database_observability.OP_CREATE_STATEMENT,
-				fmt.Sprintf(
-					`schema=%q table=%q create_statement=%q table_spec=%q`,
-					table.schema, table.tableName, table.b64CreateStmt, table.b64TableSpec,
-				),
+				logMessage,
 			)
 			c.lastEmittedAt[fullyQualifiedName(table.schema, table.tableName)] = now
 		}
