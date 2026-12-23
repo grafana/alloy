@@ -2,6 +2,8 @@ package file_match
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"sync"
 	"time"
 
@@ -37,12 +39,13 @@ var _ component.Component = (*Component)(nil)
 type Component struct {
 	opts component.Options
 
-	mut            sync.Mutex
-	args           Arguments
-	watches        []watch
-	watchDog       *time.Ticker
-	targetsChanged chan struct{}
-	globber        glob.Globber
+	mut                sync.Mutex
+	args               Arguments
+	watches            []watch
+	watchDog           *time.Ticker
+	targetsChanged     chan struct{}
+	globber            glob.Globber
+	permissionWarnings glob.PermissionWarnings
 }
 
 // New creates a new local.file_match component.
@@ -121,16 +124,12 @@ func (c *Component) Run(ctx context.Context) error {
 			// reset the timer.
 			c.mut.Lock()
 			c.watchDog.Reset(c.args.SyncPeriod)
-			targets := c.getWatchedFiles()
 			c.mut.Unlock()
-			c.opts.OnStateChange(discovery.Exports{Targets: targets})
+			c.opts.OnStateChange(discovery.Exports{Targets: c.getWatchedFiles()})
 		case <-c.watchDog.C:
 			// If we have not received a signal that we have new targets watch job will periodically
 			// get all files that we should watch.
-			c.mut.Lock()
-			targets := c.getWatchedFiles()
-			c.mut.Unlock()
-			c.opts.OnStateChange(discovery.Exports{Targets: targets})
+			c.opts.OnStateChange(discovery.Exports{Targets: c.getWatchedFiles()})
 		case <-ctx.Done():
 			return nil
 		}
@@ -138,11 +137,18 @@ func (c *Component) Run(ctx context.Context) error {
 }
 
 func (c *Component) getWatchedFiles() []discovery.Target {
+	c.mut.Lock()
+	defer c.mut.Unlock()
+
+	previousWarnings := c.permissionWarnings
+	c.permissionWarnings = nil
 	paths := make([]discovery.Target, 0)
 	// See if there is anything new we need to check.
 	for _, w := range c.watches {
 		newPaths, err := w.getPaths()
-		if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			c.permissionWarnings.Report(c.opts.Logger, previousWarnings, w.getPath(), err)
+		} else if err != nil {
 			c.opts.Logger.Error("error getting paths", "path", w.getPath(), "excluded", w.getExcludePath(), "err", err)
 		}
 		paths = append(paths, newPaths...)

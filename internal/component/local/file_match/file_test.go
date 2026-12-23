@@ -1,16 +1,21 @@
 package file_match
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/discovery"
 	"github.com/grafana/alloy/internal/component/local/file_match/testutil"
 )
@@ -384,4 +389,56 @@ func TestMultiLabels(t *testing.T) {
 		assert.True(collect, testutil.ContainsPath([]discovery.Target{f[0]}, "t1.txt"))
 		assert.True(collect, testutil.ContainsPath([]discovery.Target{f[1]}, "t1.txt"))
 	}, 10*time.Second, 300*time.Millisecond)
+}
+
+func TestFileMatchGlobPermission(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory mode bits do not control access on Windows")
+	}
+
+	dir := t.TempDir()
+	readableDir := filepath.Join(dir, "b-readable")
+	readable := filepath.Join(readableDir, "app.log")
+	blocked := filepath.Join(dir, "a-blocked")
+	require.NoError(t, os.Mkdir(readableDir, 0o700))
+	require.NoError(t, os.WriteFile(readable, nil, 0o644))
+	require.NoError(t, os.Mkdir(blocked, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(blocked, "hidden.log"), nil, 0o644))
+	require.NoError(t, os.Chmod(blocked, 0))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o700)) })
+	if _, err := os.ReadDir(blocked); err == nil {
+		t.Skip("test requires directory permissions to be enforced")
+	} else {
+		require.ErrorIs(t, err, os.ErrPermission)
+	}
+
+	var logs bytes.Buffer
+	c, err := New(component.Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))}, Arguments{
+		PathTargets: []discovery.Target{
+			discovery.NewTargetFromMap(map[string]string{"__path__": filepath.Join(dir, "missing", "*.log")}),
+			discovery.NewTargetFromMap(map[string]string{"__path__": filepath.Join(dir, "**", "*.log")}),
+		},
+		SyncPeriod: time.Second,
+	})
+	require.NoError(t, err)
+	t.Cleanup(c.watchDog.Stop)
+
+	for range 2 {
+		targets := c.getWatchedFiles()
+		require.Len(t, targets, 1)
+		path, _ := targets[0].Get("__path__")
+		require.Equal(t, readable, path)
+	}
+
+	require.Contains(t, logs.String(), blocked)
+	require.NotContains(t, logs.String(), "missing")
+	require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"))
+
+	logs.Reset()
+	require.NoError(t, os.Chmod(blocked, 0o700))
+	require.Len(t, c.getWatchedFiles(), 2)
+	require.Empty(t, logs.String())
+	require.NoError(t, os.Chmod(blocked, 0))
+	require.Len(t, c.getWatchedFiles(), 1)
+	require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"))
 }
