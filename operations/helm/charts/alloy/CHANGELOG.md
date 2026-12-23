@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.18.0](https://github.com/grafana/alloy/compare/helm-chart/1.17.0...helm-chart/1.18.0) (2026-12-23)
+
+
+### Features 🌟
+
+* **helm:** Update to Grafana Alloy v1.24.0
+
+
+### Bug Fixes 🐛
+
+* **helm:** Fix ClusterRole failing to render when only one of rbac.rules or rbac.clusterRules is empty ([#7539](https://github.com/grafana/alloy/issues/7539)) ([fe9b55c](https://github.com/grafana/alloy/commit/fe9b55ce1620f1197b0b87fa31a44ccb6fc66881))
+* **helm:** Omit nodePort from Service ports when it is not set ([#7452](https://github.com/grafana/alloy/issues/7452)) ([a71f1f4](https://github.com/grafana/alloy/commit/a71f1f44a0a2fbbc977fb5fb3c2946c1005e00fd))
+
 ## [1.17.0](https://github.com/grafana/alloy/compare/helm-chart/1.16.0...helm-chart/1.17.0) (2026-12-14)
 
 
