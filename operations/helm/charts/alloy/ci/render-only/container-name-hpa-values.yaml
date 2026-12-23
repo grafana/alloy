@@ -1,0 +1,11 @@
+alloy:
+  containerName: telemetry-agent
+  resources:
+    requests:
+      memory: 100Mi
+
+controller:
+  type: deployment
+  autoscaling:
+    horizontal:
+      enabled: true

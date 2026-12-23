@@ -1,6 +1,6 @@
 {{- define "alloy.container" -}}
 {{- $values := (mustMergeOverwrite .Values.alloy (or .Values.agent dict)) -}}
-- name: alloy
+- name: {{ $values.containerName | default "alloy" | toYaml }}
   image: {{ .Values.global.image.registry | default .Values.image.registry }}/{{ .Values.image.repository }}{{ include "alloy.imageId" . }}
   imagePullPolicy: {{ .Values.global.image.pullPolicy | default .Values.image.pullPolicy }}
   {{- with $values.command }}
