@@ -501,9 +501,7 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 			continue
 		}
 
-		if currentSample == nil ||
-			currentSample.ThreadID.String != row.ThreadID.String ||
-			currentSample.StatementEventID.String != row.StatementEventID.String {
+		if currentSample == nil || currentSample.ThreadID.String != row.ThreadID.String || currentSample.StatementEventID.String != row.StatementEventID.String {
 			serverStartTime := now - uptime
 			endMilliseconds := calculateWallTime(serverStartTime, row.timerEndPicoseconds.Float64,
 				window.overflowsBefore(row.timerEndPicoseconds.Float64))
