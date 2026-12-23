@@ -3,7 +3,6 @@ package vault
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
 	vault "github.com/hashicorp/vault/api"
@@ -133,9 +132,6 @@ type Component struct {
 	opts    component.Options
 	metrics *metrics
 
-	mut  sync.RWMutex
-	args Arguments // Arguments to the component.
-
 	secretManager *tokenManager
 	authManager   *tokenManager
 }
@@ -196,10 +192,6 @@ func (c *Component) Update(args component.Arguments) error {
 		return err
 	}
 
-	c.mut.Lock()
-	c.args = newArgs
-	c.mut.Unlock()
-
 	// Configure the token manager for authentication tokens and secrets.
 	// authManager *must* be configured first to ensure that the client is
 	// authenticated to Vault when retrieving the secret.
@@ -210,7 +202,7 @@ func (c *Component) Update(args component.Arguments) error {
 		mgr, err := newTokenManager(tokenManagerOptions{
 			Log:    c.opts.Logger.With("token_type", "auth"),
 			Client: newClient,
-			Getter: c.getAuthToken,
+			Getter: getAuthToken(newArgs),
 
 			ReadCounter:    c.metrics.authTotal,
 			RefreshCounter: c.metrics.authLeaseRenewalTotal,
@@ -220,14 +212,14 @@ func (c *Component) Update(args component.Arguments) error {
 		}
 		c.authManager = mgr
 	} else {
-		c.authManager.SetClient(newClient)
+		c.authManager.SetSource(newClient, getAuthToken(newArgs))
 	}
 
 	if c.secretManager == nil {
 		mgr, err := newTokenManager(tokenManagerOptions{
 			Log:             c.opts.Logger.With("token_type", "secret"),
 			Client:          newClient,
-			Getter:          c.getSecret,
+			Getter:          c.getSecret(newArgs),
 			RefreshInterval: newArgs.RereadFrequency,
 
 			ReadCounter:    c.metrics.secretReadTotal,
@@ -238,35 +230,36 @@ func (c *Component) Update(args component.Arguments) error {
 		}
 		c.secretManager = mgr
 	} else {
-		c.secretManager.SetClient(newClient)
+		c.secretManager.SetSource(newClient, c.getSecret(newArgs))
 		c.secretManager.SetRefreshInterval(newArgs.RereadFrequency)
 	}
 
 	return nil
 }
 
-func (c *Component) getAuthToken(ctx context.Context, cli *vault.Client) (*vault.Secret, error) {
-	c.mut.RLock()
-	defer c.mut.RUnlock()
-
-	authMethod := c.args.authMethod()
-	return authMethod.vaultAuthenticate(ctx, cli)
+// getAuthToken returns a function which authenticates to Vault as configured by
+// args.
+func getAuthToken(args Arguments) getTokenFunc {
+	return func(ctx context.Context, cli *vault.Client) (*vault.Secret, error) {
+		return args.authMethod().vaultAuthenticate(ctx, cli)
+	}
 }
 
-func (c *Component) getSecret(ctx context.Context, cli *vault.Client) (*vault.Secret, error) {
-	c.mut.RLock()
-	defer c.mut.RUnlock()
+// getSecret returns a function which reads and exports the secret configured by
+// args.
+func (c *Component) getSecret(args Arguments) getTokenFunc {
+	return func(ctx context.Context, cli *vault.Client) (*vault.Secret, error) {
+		store := args.secretStore(cli)
+		secret, err := store.Read(ctx, &args)
+		if err != nil {
+			return nil, err
+		}
 
-	store := c.args.secretStore(cli)
-	secret, err := store.Read(ctx, &c.args)
-	if err != nil {
-		return nil, err
+		// Export the secret so other components can use it.
+		c.exportSecret(secret)
+
+		return secret, nil
 	}
-
-	// Export the secret so other components can use it.
-	c.exportSecret(secret)
-
-	return secret, nil
 }
 
 // exportSecret converts the secret into exports and exports it to the

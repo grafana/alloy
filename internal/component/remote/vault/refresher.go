@@ -2,6 +2,7 @@ package vault
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -34,15 +35,16 @@ type tokenManager struct {
 	log           *slog.Logger
 	refreshTicker *ticker
 	retryBackoff  backoff.Config
-	getter        getTokenFunc
 	onStateChange chan struct{} // Written to when cli or token changes.
+	retryUpdate   chan struct{} // Written to when SetSource couldn't get a token.
 
 	readCounter    prometheus.Counter
 	refreshCounter prometheus.Counter
 
-	mut   sync.RWMutex
-	cli   *vault.Client
-	token *vault.Secret
+	mut    sync.RWMutex
+	cli    *vault.Client
+	getter getTokenFunc
+	token  *vault.Secret
 
 	healthMut sync.RWMutex
 	health    component.Health
@@ -71,13 +73,14 @@ func newTokenManager(opts tokenManagerOptions) (*tokenManager, error) {
 		log:           opts.Log,
 		refreshTicker: newTicker(opts.RefreshInterval),
 		retryBackoff:  defaultRetryBackoff,
-		getter:        opts.Getter,
 		onStateChange: make(chan struct{}, 1),
+		retryUpdate:   make(chan struct{}, 1),
 
 		readCounter:    opts.ReadCounter,
 		refreshCounter: opts.RefreshCounter,
 
-		cli: opts.Client,
+		cli:    opts.Client,
+		getter: opts.Getter,
 	}
 	if err := tm.updateToken(ctx); err != nil {
 		return nil, fmt.Errorf("failed to get token: %w", err)
@@ -89,6 +92,12 @@ func newTokenManager(opts tokenManagerOptions) (*tokenManager, error) {
 // token failed.
 func (tm *tokenManager) updateToken(ctx context.Context) (err error) {
 	defer func() {
+		// A canceled update was superseded by another one, which reports its own
+		// health.
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
+
 		if err != nil {
 			tm.updateHealth(component.Health{
 				Health:     component.HealthTypeUnhealthy,
@@ -157,6 +166,17 @@ func (tm *tokenManager) Run(ctx context.Context) {
 			tm.log.Info("refreshing token")
 			// Error is handled via setting health and debug info.
 			_ = tm.updateToken(ctx)
+
+		case <-tm.retryUpdate:
+			if cancelLifecycleWatcher != nil {
+				cancelLifecycleWatcher()
+			}
+
+			ctx, cancel := context.WithCancel(ctx)
+			cancelLifecycleWatcher = cancel
+
+			// A successful update writes to onStateChange.
+			go tm.updateTokenWithRetry(ctx)
 
 		case <-tm.onStateChange:
 			if cancelLifecycleWatcher != nil {
@@ -248,18 +268,26 @@ func needsLifecycleWatcher(secret *vault.Secret) bool {
 	return secret.Renewable || secret.LeaseDuration > 0
 }
 
-// SetClient updates the client associated with the tokenManager. This will
-// force a new retrieval of the token.
-func (tm *tokenManager) SetClient(cli *vault.Client) {
+// SetSource updates the client of the tokenManager together with the function
+// which uses it to retrieve the token, so that a token is never retrieved with
+// the client of one configuration and the arguments of another. This will force
+// a new retrieval of the token, which Run retries if it fails.
+func (tm *tokenManager) SetSource(cli *vault.Client, getter getTokenFunc) {
 	tm.mut.Lock()
 	tm.cli = cli
+	tm.getter = getter
 	tm.mut.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), tokenManagerInitializeTimeout)
 	defer cancel()
 
 	// Error is handled via setting health and debug info.
-	_ = tm.updateToken(ctx)
+	if err := tm.updateToken(ctx); err != nil {
+		select {
+		case tm.retryUpdate <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // SetRefreshInterval sets a forced refresh interval, separate from automatic
