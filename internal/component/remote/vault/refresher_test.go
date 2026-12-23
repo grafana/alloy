@@ -126,6 +126,7 @@ func Test_Update_ServerChange(t *testing.T) {
 	componenttest.RunInBackground(t, c.Run)
 
 	require.NoError(t, c.Update(args(newServer.URL, "new")))
+	require.True(t, loggingIn.Load(), "new server was not logged in to")
 	require.Empty(t, oldServerGot.Load(), "new path was read from the old server")
 	require.Equal(t, Exports{Data: map[string]alloytypes.Secret{"value": "new"}}, latest.Load())
 }
@@ -134,6 +135,7 @@ func Test_Update_ServerChange(t *testing.T) {
 // given value. onRead and onLogin are called before it replies.
 func newKVServer(t *testing.T, value string, onRead func(*http.Request), onLogin func()) *httptest.Server {
 	t.Helper()
+	t.Setenv(vault.EnvVaultAgentAddr, "") // It would replace the server address.
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /v1/auth/fake/login", func(w http.ResponseWriter, _ *http.Request) {
