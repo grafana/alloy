@@ -18,6 +18,16 @@ const (
 
 // TestSchema describes a declarative pipeline test loaded from a text file.
 type TestSchema struct {
+	// Timeout is how long to wait for the assertions to pass, as a Go
+	// duration. It defaults to 30 seconds. It does not cover the time Alloy
+	// needs to load, and it includes StableFor.
+	Timeout string `yaml:"timeout,omitempty"`
+	// StableFor is how long all assertions must keep passing, as a Go
+	// duration. Use it when an assertion about missing data, such as a count
+	// of zero, can pass before the data arrives.
+	StableFor string `yaml:"stable_for,omitempty"`
+	// Setup prepares files before Alloy starts.
+	Setup  SetupSchema     `yaml:"setup,omitempty"`
 	Flags  FlagsSchema     `yaml:"flags,omitempty"`
 	Config ConfigSchema    `yaml:"config"`
 	Inputs InputSchema     `yaml:"inputs"`
@@ -72,6 +82,13 @@ type InputSchema struct {
 type AssertionSchema struct {
 	Loki       []LokiAssertionSchema       `yaml:"loki"`
 	Prometheus []PrometheusAssertionSchema `yaml:"prometheus"`
+	Logs       []LogAssertionSchema        `yaml:"logs"`
+}
+
+// LogAssertionSchema describes one assertion about the log output of Alloy.
+type LogAssertionSchema struct {
+	// Contains is text that some log line must contain.
+	Contains string `yaml:"contains"`
 }
 
 // MapMatchSchema describes map-like fields such as labels or structured
@@ -80,6 +97,10 @@ type AssertionSchema struct {
 type MapMatchSchema struct {
 	Mode   string            `yaml:"mode,omitempty"`
 	Values map[string]string `yaml:"values,omitempty"`
+	// Regex maps a label name to an anchored regular expression that its
+	// value must match. Only Prometheus labels support it, and Loki
+	// assertions reject it.
+	Regex map[string]string `yaml:"regex,omitempty"`
 }
 
 // produceInputs sends all configured test inputs into the running pipeline,
@@ -108,7 +129,14 @@ func buildAssertions(assertions AssertionSchema) ([]harness.Assertion, error) {
 		return nil, err
 	}
 
-	return append(lokiAssertions, promAssertions...), nil
+	out := append(lokiAssertions, promAssertions...)
+	for _, assertion := range assertions.Logs {
+		if assertion.Contains == "" {
+			return nil, errors.New("logs assertion requires contains")
+		}
+		out = append(out, harness.LogsContain(assertion.Contains))
+	}
+	return out, nil
 }
 
 func isPartialMapMatch(name string, match MapMatchSchema) (bool, error) {
