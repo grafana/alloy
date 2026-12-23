@@ -3,14 +3,12 @@ canonical: https://grafana.com/docs/alloy/latest/reference/components/otelcol/ot
 description: Learn about otelcol.storage.file
 title: otelcol.storage.file
 labels:
-  stage: public-preview
+  stage: general-availability
   products:
     - oss
 ---
 
 # `otelcol.storage.file`
-
-{{< docs/shared lookup="stability/public_preview.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 `otelcol.storage.file` exposes a `handler` that other `otelcol` components can use to write state to a local directory.
 The current implementation of this component uses [`bbolt`][] to store and read data on disk.
