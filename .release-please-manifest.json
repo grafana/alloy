@@ -1,5 +1,5 @@
 {
-  ".": "1.23.0",
-  "syntax": "0.1.4",
-  "operations/helm/charts/alloy": "1.17.0"
+  ".": "1.24.0",
+  "syntax": "0.1.5",
+  "operations/helm/charts/alloy": "1.18.0"
 }
