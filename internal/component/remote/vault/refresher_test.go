@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -131,11 +132,23 @@ func Test_Update_ServerChange(t *testing.T) {
 	require.Equal(t, Exports{Data: map[string]alloytypes.Secret{"value": "new"}}, latest.Load())
 }
 
+// clearVaultEnv hides the Vault settings of the machine from the client, because
+// an agent address, a proxy or a rate limit would get between it and a fake server.
+func clearVaultEnv(t *testing.T) {
+	t.Helper()
+
+	for _, env := range os.Environ() {
+		if name, _, _ := strings.Cut(env, "="); strings.HasPrefix(name, "VAULT_") {
+			t.Setenv(name, "")
+		}
+	}
+}
+
 // newKVServer returns a fake Vault server on which every KV v2 secret has the
 // given value. onRead and onLogin are called before it replies.
 func newKVServer(t *testing.T, value string, onRead func(*http.Request), onLogin func()) *httptest.Server {
 	t.Helper()
-	t.Setenv(vault.EnvVaultAgentAddr, "") // It would replace the server address.
+	clearVaultEnv(t)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /v1/auth/fake/login", func(w http.ResponseWriter, _ *http.Request) {
