@@ -82,7 +82,11 @@ func Test_Update_ServerChange(t *testing.T) {
 		default:
 		}
 	}, func() {})
-	newServer := newKVServer(t, "new", func(*http.Request) {}, func() {
+	newServer := newKVServer(t, "new", func(r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/new") {
+			t.Errorf("%s was read from the new server", r.URL.Path)
+		}
+	}, func() {
 		// Hold the login until the old server was read twice. The first read may
 		// have started before the update.
 		loggingIn.Store(true)
