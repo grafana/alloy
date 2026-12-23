@@ -3,6 +3,7 @@ package prometheus
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -32,7 +33,9 @@ var (
 // Fanout supports the default Alloy style of appendables since it can go to multiple outputs. It also allows the intercepting of appends.
 // It also maintains the responsibility of assigning global ref IDs to a series via the label store.
 type Fanout struct {
-	mut sync.RWMutex
+	trackTargets bool
+	hideMetadata bool
+	mut          sync.RWMutex
 	// children is where to fan out.
 	children []storage.AppendableV2
 	// ComponentID is what component this belongs to.
@@ -161,11 +164,25 @@ func (f *Fanout) Clear() {
 	f.deadRefThreshold = f.seriesRefMappingStore.Clear()
 }
 
+// TrackScrapeTargets enables ownership tracking before the scrape manager starts.
+func (f *Fanout) TrackScrapeTargets(honorMetadata bool) {
+	f.trackTargets = true
+	f.hideMetadata = !honorMetadata
+}
+
 // AppenderV2 satisfies the AppendableV2 interface.
 func (f *Fanout) AppenderV2(ctx context.Context) storage.AppenderV2 {
 	f.mut.RLock()
 	defer f.mut.RUnlock()
 
+	var target *scrape.Target
+	if f.trackTargets {
+		target, _ = scrape.TargetFromContext(ctx)
+		if f.hideMetadata {
+			ctx = scrape.ContextWithTarget(ctx, nil)
+			ctx = scrape.ContextWithMetricMetadataStore(ctx, NoopMetadataStore{})
+		}
+	}
 	ctx = withScrapeContext(ctx)
 
 	children := make([]storage.AppenderV2, 0, len(f.children))
@@ -175,6 +192,7 @@ func (f *Fanout) AppenderV2(ctx context.Context) storage.AppenderV2 {
 
 	if f.useLabelStore {
 		return &appenderV2{
+			target:            target,
 			children:          children,
 			fanout:            f,
 			stalenessTrackers: make([]labelstore.StalenessTracker, 0, f.lastSeriesCount.Load()),
@@ -382,6 +400,7 @@ func (a *appender) AppendHistogramSTZeroSample(ref storage.SeriesRef, l labels.L
 // appenderV2 is the storage.AppenderV2 counterpart of appender, used when the
 // label store is enabled.
 type appenderV2 struct {
+	target            *scrape.Target
 	children          []storage.AppenderV2
 	start             time.Time
 	stalenessTrackers []labelstore.StalenessTracker
@@ -399,7 +418,11 @@ func (a *appenderV2) Append(ref storage.SeriesRef, l labels.Labels, st, t int64,
 		a.start = time.Now()
 	}
 	if ref == 0 {
-		ref = storage.SeriesRef(a.fanout.ls.GetOrAddGlobalRefID(l))
+		if store, ok := a.fanout.ls.(*labelstore.Service); a.target != nil && ok {
+			ref = storage.SeriesRef(store.GetOrAddScrapeRef(l, a.target))
+		} else {
+			ref = storage.SeriesRef(a.fanout.ls.GetOrAddGlobalRefID(l))
+		}
 	}
 
 	// Staleness is only tracked, and samples are only counted, for float
@@ -470,6 +493,7 @@ func (a *appenderV2) AppendExemplars(ref storage.SeriesRef, l labels.Labels, exe
 
 // Commit satisfies the AppenderV2 interface.
 func (a *appenderV2) Commit() error {
+	defer runtime.KeepAlive(a.target)
 	defer a.recordLatency()
 	a.fanout.lastSeriesCount.Store(int64(len(a.stalenessTrackers)))
 	a.fanout.ls.TrackStaleness(a.stalenessTrackers)
@@ -484,6 +508,7 @@ func (a *appenderV2) Commit() error {
 
 // Rollback satisfies the AppenderV2 interface.
 func (a *appenderV2) Rollback() error {
+	defer runtime.KeepAlive(a.target)
 	defer a.recordLatency()
 	a.fanout.lastSeriesCount.Store(int64(len(a.stalenessTrackers)))
 	a.fanout.ls.TrackStaleness(a.stalenessTrackers)

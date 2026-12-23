@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -491,4 +493,99 @@ func (f *fakeCluster) Ready() bool {
 
 func (f *fakeCluster) Enabled() bool {
 	return true
+}
+
+// TestLabelStoreOwnershipTransfer exercises the real ten-minute LabelStore GC
+// grace period. Run with ALLOY_TEST_LABELSTORE_GC=1 and -timeout 15m.
+func TestLabelStoreOwnershipTransfer(t *testing.T) {
+	if os.Getenv("ALLOY_TEST_LABELSTORE_GC") != "1" {
+		t.Skip("requires a full LabelStore GC grace period")
+	}
+	reg := client.NewRegistry()
+	cluster := &fakeCluster{peers: []peer.Peer{peer1Self, peer2}}
+	opts := testOptions(t, reg, cluster)
+	store := labelstore.New(nil, reg)
+	getService := opts.GetServiceData
+	opts.GetServiceData = func(name string) (any, error) {
+		if name == labelstore.ServiceName {
+			return store, nil
+		}
+		return getService(name)
+	}
+
+	local := map[peer.Peer][]int{peer1Self: {1, 2, 3}}
+	targets, closeTargets := createTestTargets(testCase{initialTargetsAssignment: local})
+	defer closeTargets()
+	// HonorLabels lets two different addresses produce the same series.
+	for _, id := range []int{1, 2} {
+		targets[id].AddGauge(client.GaugeOpts{
+			Name: "shared_gauge", Help: "Shared gauge",
+			ConstLabels: client.Labels{"instance": "shared"},
+		}).Set(float64(id))
+	}
+	args := testArgs()
+	args.Targets = getActiveTargets(local, targets)
+	app := testappender.NewCollectingAppender()
+	args.ForwardTo = []storage.AppendableV2{testappender.ConstantAppendable{Inner: app}}
+	setUpClusterLookup(cluster, local, targets, nil)
+	s, err := New(opts, args)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	defer func() {
+		cancel()
+		require.NoError(t, <-done)
+	}()
+
+	waitForTargetsToBeScraped(t, app, local[peer1Self])
+	series := func(name, instance string) labels.Labels {
+		return labels.FromStrings("__name__", name, "instance", instance, "job", opts.ID)
+	}
+	moved := series("test_counter", "1")
+	shared := series("shared_gauge", "shared")
+	removed := series("test_counter", "3")
+	require.Eventually(t, func() bool { return store.GetGlobalRefID(shared) != 0 }, testTimeout, 20*time.Millisecond)
+	sharedRef := store.GetGlobalRefID(shared)
+	require.NotZero(t, store.GetGlobalRefID(removed))
+
+	transfer := func(assignment map[peer.Peer][]int) {
+		t.Helper()
+		setUpClusterLookup(cluster, assignment, targets, nil)
+		s.NotifyClusterChange()
+		require.Eventually(t, func() bool {
+			return len(s.scraper.TargetsActive()[opts.ID]) == len(assignment[peer1Self])
+		}, testTimeout, 20*time.Millisecond)
+	}
+	remote := map[peer.Peer][]int{peer1Self: {2, 3}, peer2: {1}}
+	for range 2 {
+		transfer(remote)
+		require.Never(t, func() bool {
+			return value.IsStaleNaN(app.LatestSampleFor(moved.String()).Value)
+		}, 5*args.ScrapeInterval, 20*time.Millisecond)
+		require.Equal(t, sharedRef, store.GetGlobalRefID(shared))
+		last := app.LatestSampleFor(moved.String()).Timestamp
+		transfer(local)
+		require.Eventually(t, func() bool {
+			sample := app.LatestSampleFor(moved.String())
+			return sample.Timestamp > last && !value.IsStaleNaN(sample.Value)
+		}, testTimeout, 20*time.Millisecond)
+	}
+
+	// Move target 1 and remove target 3. Target 2 keeps the shared ref live.
+	require.NotZero(t, store.GetGlobalRefID(moved))
+	final := map[peer.Peer][]int{peer1Self: {2}, peer2: {1}}
+	setUpClusterLookup(cluster, final, targets, nil)
+	args.Targets = getActiveTargets(final, targets)
+	require.NoError(t, s.Update(args))
+	waitForStalenessInjections(t, app, []int{3})
+	// Start the local grace period after the stopped loop becomes collectible.
+	runtime.GC()
+	require.Eventually(t, func() bool {
+		store.CheckAndRemoveStaleMarkers()
+		return store.GetGlobalRefID(removed) == 0 && store.GetGlobalRefID(moved) == 0
+	}, 11*time.Minute, time.Second)
+	verifyTestTargetExposed(t, 1, app)
+	require.Equal(t, sharedRef, store.GetGlobalRefID(shared))
+	require.Zero(t, store.GetGlobalRefID(moved), "moved series retained after GC")
 }

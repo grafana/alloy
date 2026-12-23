@@ -3,12 +3,15 @@ package labelstore
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/value"
+	"github.com/prometheus/prometheus/scrape"
 
 	"github.com/grafana/alloy/internal/featuregate"
 	alloy_service "github.com/grafana/alloy/internal/service"
@@ -17,6 +20,10 @@ import (
 const ServiceName = "labelstore"
 
 type Service struct {
+	// Clustered scrape refs live here instead of labelsHashToGlobal. Only
+	// series with multiple targets need an additional owner list.
+	scraped             [256]map[uint64]scrapeRef
+	shared              map[uint64][]weak.Pointer[scrape.Target]
 	log                 *slog.Logger
 	mut                 sync.Mutex
 	globalRefID         uint64
@@ -28,6 +35,7 @@ type Service struct {
 	lastStaleCheck      prometheus.Gauge
 }
 type staleMarker struct {
+	orphan          bool
 	globalID        uint64
 	lastMarkedStale time.Time
 	labelHash       uint64
@@ -104,7 +112,11 @@ func (s *Service) Collect(m chan<- prometheus.Metric) {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 
-	m <- prometheus.MustNewConstMetric(s.totalIDs, prometheus.GaugeValue, float64(len(s.labelsHashToGlobal)))
+	count := len(s.labelsHashToGlobal)
+	for _, bucket := range s.scraped {
+		count += len(bucket)
+	}
+	m <- prometheus.MustNewConstMetric(s.totalIDs, prometheus.GaugeValue, float64(count))
 	for name, rw := range s.mappings {
 		m <- prometheus.MustNewConstMetric(s.idsInRemoteWrapping, prometheus.GaugeValue, float64(len(rw.globalToLocal)), name)
 	}
@@ -191,22 +203,92 @@ func (s *Service) ReplaceLocalLink(componentID string, globalRefID uint64, cache
 
 // GetOrAddGlobalRefID is used to create a global refid for a labelset
 func (s *Service) GetOrAddGlobalRefID(l labels.Labels) uint64 {
-	// Guard against bad input.
+	return s.GetOrAddScrapeRef(l, nil)
+}
+
+// The scrape loop retains its target for the lifetime of its cached refs.
+// A weak pointer lets us observe retirement without extending that lifetime.
+type scrapeRef struct {
+	id     uint64
+	target weak.Pointer[scrape.Target]
+}
+
+// GetOrAddScrapeRef tracks a ref only if every writer has a known target.
+func (s *Service) GetOrAddScrapeRef(l labels.Labels, target *scrape.Target) uint64 {
 	if l.IsEmpty() {
 		return 0
 	}
-
+	hash := l.Hash()
 	s.mut.Lock()
 	defer s.mut.Unlock()
 
-	labelHash := l.Hash()
-	globalID, found := s.labelsHashToGlobal[labelHash]
-	if found {
-		return globalID
+	if id, ok := s.labelsHashToGlobal[hash]; ok {
+		// A writer without a target may still be using this ref.
+		return id
 	}
-	s.globalRefID++
-	s.labelsHashToGlobal[labelHash] = s.globalRefID
-	return s.globalRefID
+	bucket := s.scraped[uint8(hash)]
+	ref, found := bucket[hash]
+	if !found {
+		s.globalRefID++
+		ref.id = s.globalRefID
+	} else if marker := s.staleGlobals[ref.id]; marker != nil && marker.orphan {
+		delete(s.staleGlobals, ref.id)
+	}
+
+	if target == nil {
+		if found {
+			delete(bucket, hash)
+			delete(s.shared, hash)
+		}
+		s.labelsHashToGlobal[hash] = ref.id
+		return ref.id
+	}
+
+	owner := weak.Make(target)
+	if found && ref.target.Value() != nil {
+		if ref.target != owner && !slices.Contains(s.shared[hash], owner) {
+			if s.shared == nil {
+				s.shared = make(map[uint64][]weak.Pointer[scrape.Target])
+			}
+			s.shared[hash] = append(s.shared[hash], owner)
+		}
+		return ref.id
+	}
+
+	if bucket == nil {
+		bucket = make(map[uint64]scrapeRef)
+		s.scraped[uint8(hash)] = bucket
+	}
+	ref.target = owner
+	bucket[hash] = ref
+	return ref.id
+}
+
+// markOrphans starts the local grace period without sending stale samples
+// downstream. Release the lock between buckets to let active scrapes proceed.
+func (s *Service) markOrphans() {
+	for i := range s.scraped {
+		s.mut.Lock()
+		for hash, ref := range s.scraped[i] {
+			if others := s.shared[hash]; len(others) > 0 {
+				others = slices.DeleteFunc(others, func(t weak.Pointer[scrape.Target]) bool { return t.Value() == nil })
+				if len(others) > 0 && ref.target.Value() == nil {
+					ref.target = others[len(others)-1]
+					s.scraped[i][hash] = ref
+					others = others[:len(others)-1]
+				}
+				if len(others) == 0 {
+					delete(s.shared, hash)
+				} else {
+					s.shared[hash] = others
+				}
+			}
+			if ref.target.Value() == nil && s.staleGlobals[ref.id] == nil {
+				s.staleGlobals[ref.id] = &staleMarker{globalID: ref.id, labelHash: hash, lastMarkedStale: time.Now(), orphan: true}
+			}
+		}
+		s.mut.Unlock()
+	}
 }
 
 // GetGlobalRefID returns the global refid for a labelset, or 0 if there is
@@ -219,7 +301,11 @@ func (s *Service) GetGlobalRefID(l labels.Labels) uint64 {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 
-	return s.labelsHashToGlobal[l.Hash()]
+	hash := l.Hash()
+	if id, ok := s.labelsHashToGlobal[hash]; ok {
+		return id
+	}
+	return s.scraped[uint8(hash)][hash].id
 }
 
 // GetLocalRefID returns the local refid for a component global combo, or 0 if not found
@@ -261,6 +347,12 @@ func (s *Service) TrackStaleness(ids []StalenessTracker) {
 		s.staleGlobals[marker.globalID] = marker
 	}
 	for _, id := range toRemove {
+		// A live write without a fresh acquisition contradicts our ownership history.
+		if m := s.staleGlobals[id]; m != nil && m.orphan {
+			delete(s.scraped[uint8(m.labelHash)], m.labelHash)
+			delete(s.shared, m.labelHash)
+			s.labelsHashToGlobal[m.labelHash] = id
+		}
 		delete(s.staleGlobals, id)
 	}
 }
@@ -270,6 +362,7 @@ var staleDuration = time.Minute * 10
 
 // CheckAndRemoveStaleMarkers is called to garbage collect and items that have grown stale over stale duration (10m)
 func (s *Service) CheckAndRemoveStaleMarkers() {
+	s.markOrphans()
 	s.mut.Lock()
 	defer s.mut.Unlock()
 
@@ -289,6 +382,8 @@ func (s *Service) CheckAndRemoveStaleMarkers() {
 
 	for _, marker := range idsToBeGCed {
 		delete(s.staleGlobals, marker.globalID)
+		delete(s.scraped[uint8(marker.labelHash)], marker.labelHash)
+		delete(s.shared, marker.labelHash)
 		delete(s.labelsHashToGlobal, marker.labelHash)
 		// Delete our mapping keys
 		for _, mapping := range s.mappings {
@@ -301,6 +396,8 @@ func (s *Service) Clear() {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 
+	clear(s.scraped[:])
+	clear(s.shared)
 	s.globalRefID = 0
 	s.mappings = make(map[string]*remoteWriteMapping)
 	s.labelsHashToGlobal = make(map[uint64]uint64)
