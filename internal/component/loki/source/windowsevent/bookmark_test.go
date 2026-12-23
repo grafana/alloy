@@ -6,10 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/alloy/internal/component/loki/source/windowsevent/win_eventlog"
+	"github.com/grafana/alloy/internal/runtime/logging"
 )
 
 func TestNewBookMarkKeepsSavedPosition(t *testing.T) {
@@ -18,15 +19,15 @@ func TestNewBookMarkKeepsSavedPosition(t *testing.T) {
 	saved := "<BookmarkList>\r\n  <Bookmark Channel='Application' RecordId='1' IsCurrent='true'/>\r\n</BookmarkList>\x00"
 	require.NoError(t, os.WriteFile(filePath, []byte(saved), 0600))
 
-	bm, err := newBookMark(filePath)
+	bm, err := newBookMark(filePath, logging.NewSlogNop(), time.Second)
 	require.NoError(t, err)
-	defer win_eventlog.Close([]win_eventlog.EvtHandle{bm.handle})
+	defer bm.Stop()
 
-	require.False(t, bm.isNew)
+	require.False(t, bm.isEmpty())
 	require.Equal(t, saved, bm.bookmarkStr.Load())
 
 	// Saving before a new event has been read keeps the loaded position.
-	require.NoError(t, bm.save())
+	bm.save()
 	content, err := os.ReadFile(filePath)
 	require.NoError(t, err)
 	require.Equal(t, saved, string(content))
@@ -36,10 +37,10 @@ func TestNewBookMarkInvalidContent(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "bookmark.xml")
 	require.NoError(t, os.WriteFile(filePath, []byte("not a bookmark"), 0600))
 
-	bm, err := newBookMark(filePath)
+	bm, err := newBookMark(filePath, logging.NewSlogNop(), time.Second)
 	require.NoError(t, err)
-	defer win_eventlog.Close([]win_eventlog.EvtHandle{bm.handle})
+	defer bm.Stop()
 
-	require.True(t, bm.isNew)
+	require.True(t, bm.isEmpty())
 	require.Equal(t, "", bm.bookmarkStr.Load())
 }
