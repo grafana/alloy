@@ -183,7 +183,8 @@ func (c *Component) Run(ctx context.Context) error {
 }
 
 // Update updates the remote.vault component. It will try to immediately read
-// the secret from Vault and return an error if the secret can't be read.
+// the secret from Vault. Only the first call, from New, returns an error if the
+// secret can't be read. Later calls report it through the component health.
 func (c *Component) Update(args component.Arguments) error {
 	newArgs := args.(Arguments)
 

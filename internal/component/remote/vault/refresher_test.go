@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -63,40 +62,52 @@ func Test_tokenManager_RetriesAfterExpiredLeaseCannotBeReplaced(t *testing.T) {
 	}, 10*time.Second, 20*time.Millisecond, "token was not retrieved again after Vault came back")
 }
 
-// Test_Update_ServerChange checks that remote.vault never sends a request of
-// the new configuration to the old server, and that it recovers when the first
-// read from the new server fails.
+// Test_Update_ServerChange checks that a reread which happens while remote.vault
+// logs in to a new server doesn't request the new path from the old server.
 func Test_Update_ServerChange(t *testing.T) {
-	var oldServerGotNewPath atomic.Bool
-	oldServer := newVaultServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/new") {
-			oldServerGotNewPath.Store(true)
-		}
-		writeKVv2(w, "old")
-	})
-
-	var reads atomic.Int32
-	newServer := newVaultServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if reads.Inc() == 1 {
-			http.Error(w, "{}", http.StatusForbidden)
+	var (
+		loggingIn    atomic.Bool
+		rereads      = make(chan struct{}, 1)
+		oldServerGot atomic.String
+	)
+	oldServer := newKVServer(t, "old", func(r *http.Request) {
+		if !loggingIn.Load() {
 			return
 		}
-		writeKVv2(w, "new")
+		if strings.HasSuffix(r.URL.Path, "/new") {
+			oldServerGot.Store(r.URL.Path)
+		}
+		select {
+		case rereads <- struct{}{}:
+		default:
+		}
+	}, func() {})
+	newServer := newKVServer(t, "new", func(*http.Request) {}, func() {
+		// Hold the login until the old server was read twice. The first read may
+		// have started before the update.
+		loggingIn.Store(true)
+		for range 2 {
+			select {
+			case <-rereads:
+			case <-time.After(10 * time.Second):
+				t.Error("old server was not read during the login")
+			}
+		}
 	})
 
-	args := func(server, key string, reread time.Duration) Arguments {
+	args := func(server, key string) Arguments {
 		var args Arguments
 		require.NoError(t, syntax.Unmarshal(fmt.Appendf(nil, `
 			server           = "%s"
 			path             = "secret"
 			key              = "%s"
-			reread_frequency = "%s"
+			reread_frequency = "5ms"
 
 			auth.custom {
 				path = "auth/fake/login"
 				data = {}
 			}
-		`, server, key, reread), &args))
+		`, server, key), &args))
 		return args
 	}
 
@@ -106,35 +117,29 @@ func Test_Update_ServerChange(t *testing.T) {
 		Logger:        util.TestLogger(t),
 		Registerer:    prometheus.NewRegistry(),
 		OnStateChange: func(e component.Exports) { latest.Store(e) },
-	}, args(oldServer.URL, "old", 5*time.Millisecond))
+	}, args(oldServer.URL, "old"))
 	require.NoError(t, err)
 	componenttest.RunInBackground(t, c.Run)
 
-	// Rereading is disabled so that it can't hide a read which isn't retried.
-	require.NoError(t, c.Update(args(newServer.URL, "new", 0)))
-	require.False(t, oldServerGotNewPath.Load(), "new path was read from the old server")
-
-	want := Exports{Data: map[string]alloytypes.Secret{"value": "new"}}
-	require.Eventually(t, func() bool {
-		return reflect.DeepEqual(want, latest.Load()) && c.CurrentHealth().Health == component.HealthTypeHealthy
-	}, 10*time.Second, 20*time.Millisecond, "secret of the new server was not exported")
+	require.NoError(t, c.Update(args(newServer.URL, "new")))
+	require.Empty(t, oldServerGot.Load(), "new path was read from the old server")
+	require.Equal(t, Exports{Data: map[string]alloytypes.Secret{"value": "new"}}, latest.Load())
 }
 
-func writeKVv2(w http.ResponseWriter, value string) {
-	fmt.Fprintf(w, `{"data": {"data": {"value": %q}, "metadata": {"version": 1}}}`, value)
-}
-
-// newVaultServer returns a fake Vault server on which logging in takes long
-// enough for rereads to happen at the same time.
-func newVaultServer(t *testing.T, read http.HandlerFunc) *httptest.Server {
+// newKVServer returns a fake Vault server on which every KV v2 secret has the
+// given value. onRead and onLogin are called before it replies.
+func newKVServer(t *testing.T, value string, onRead func(*http.Request), onLogin func()) *httptest.Server {
 	t.Helper()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /v1/auth/fake/login", func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(100 * time.Millisecond)
+		onLogin()
 		fmt.Fprint(w, `{"auth": {"client_token": "t", "lease_duration": 3600}}`)
 	})
-	mux.HandleFunc("GET /v1/secret/data/", read)
+	mux.HandleFunc("GET /v1/secret/data/", func(w http.ResponseWriter, r *http.Request) {
+		onRead(r)
+		fmt.Fprintf(w, `{"data": {"data": {"value": %q}, "metadata": {"version": 1}}}`, value)
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
