@@ -39,6 +39,12 @@ func TestAlloyUnmarshal(t *testing.T) {
 		incl_system_metrics          = true
 		skip_tls_verification        = false
 		is_cluster                   = true
+		tls_server_name              = "redis.example.com"
+		exclude_slowlog_metrics      = true
+		exclude_commandlog_metrics   = true
+		incl_keysizes_metrics        = true
+		incl_cluster_slot_stats      = true
+		export_client_idle_threshold = 30
 	`
 	var args Arguments
 	err := syntax.Unmarshal([]byte(alloyConfig), &args)
@@ -78,6 +84,13 @@ func TestAlloyUnmarshal(t *testing.T) {
 		InclSystemMetrics:   true,
 		SkipTLSVerification: false,
 		IsCluster:           true,
+
+		TLSServerName:             "redis.example.com",
+		ExcludeSlowlogMetrics:     true,
+		ExcludeCommandlogMetrics:  true,
+		InclKeysizesMetrics:       true,
+		InclClusterSlotStats:      true,
+		ExportClientIdleThreshold: 30,
 	}
 	require.Equal(t, expected, args)
 }
@@ -135,6 +148,13 @@ func TestAlloyConvert(t *testing.T) {
 		PingOnConnect:       true,
 		InclSystemMetrics:   true,
 		SkipTLSVerification: false,
+
+		TLSServerName:             "redis.example.com",
+		ExcludeSlowlogMetrics:     true,
+		ExcludeCommandlogMetrics:  true,
+		InclKeysizesMetrics:       true,
+		InclClusterSlotStats:      true,
+		ExportClientIdleThreshold: 30,
 	}
 	converted := orig.Convert()
 	expected := redis_exporter.Config{
@@ -170,6 +190,13 @@ func TestAlloyConvert(t *testing.T) {
 		PingOnConnect:       true,
 		InclSystemMetrics:   true,
 		SkipTLSVerification: false,
+
+		TLSServerName:             "redis.example.com",
+		ExcludeSlowlogMetrics:     true,
+		ExcludeCommandlogMetrics:  true,
+		InclKeysizesMetrics:       true,
+		InclClusterSlotStats:      true,
+		ExportClientIdleThreshold: 30,
 	}
 
 	require.Equal(t, expected, *converted)

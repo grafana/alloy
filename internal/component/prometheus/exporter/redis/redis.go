@@ -82,6 +82,13 @@ type Arguments struct {
 	PingOnConnect           bool              `alloy:"ping_on_connect,attr,optional"`
 	InclSystemMetrics       bool              `alloy:"incl_system_metrics,attr,optional"`
 	SkipTLSVerification     bool              `alloy:"skip_tls_verification,attr,optional"`
+
+	TLSServerName             string `alloy:"tls_server_name,attr,optional"`
+	ExcludeSlowlogMetrics     bool   `alloy:"exclude_slowlog_metrics,attr,optional"`
+	ExcludeCommandlogMetrics  bool   `alloy:"exclude_commandlog_metrics,attr,optional"`
+	InclKeysizesMetrics       bool   `alloy:"incl_keysizes_metrics,attr,optional"`
+	InclClusterSlotStats      bool   `alloy:"incl_cluster_slot_stats,attr,optional"`
+	ExportClientIdleThreshold int64  `alloy:"export_client_idle_threshold,attr,optional"`
 }
 
 // SetToDefault implements syntax.Defaulter.
@@ -137,5 +144,12 @@ func (a *Arguments) Convert() *redis_exporter.Config {
 		PingOnConnect:           a.PingOnConnect,
 		InclSystemMetrics:       a.InclSystemMetrics,
 		SkipTLSVerification:     a.SkipTLSVerification,
+
+		TLSServerName:             a.TLSServerName,
+		ExcludeSlowlogMetrics:     a.ExcludeSlowlogMetrics,
+		ExcludeCommandlogMetrics:  a.ExcludeCommandlogMetrics,
+		InclKeysizesMetrics:       a.InclKeysizesMetrics,
+		InclClusterSlotStats:      a.InclClusterSlotStats,
+		ExportClientIdleThreshold: a.ExportClientIdleThreshold,
 	}
 }
