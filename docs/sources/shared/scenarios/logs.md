@@ -22,7 +22,7 @@ in grafana/alloy copies the change into the Alloy documentation.
 | [Log secret filtering][] | Redact sensitive credentials and secrets from logs with pattern rules before storage. |
 | [Log-to-metrics][] | Extract a request counter and latency histogram from application logs while forwarding the raw logs to Loki. |
 | [Logs from file][] | Tail log files with Alloy. |
-| [Logs over TCP][] | Receive and process TCP logs in JSON format. |
+| [Logs over HTTP][] | Receive logs as JSON payloads over HTTP with `loki.source.api` and forward them to Loki. |
 | [Popular logging frameworks][] | Parse logs from popular logging frameworks across 7 programming languages. |
 | [Promtail to Alloy migration][] | Run Promtail and its `alloy convert` equivalent side by side against one log file and verify identical results in Loki. |
 | [Structured log parsing][] | Parse structured logs into labels and structured metadata. |
@@ -42,7 +42,7 @@ Refer to the [alloy-scenarios][] repository for the full list of scenarios.
 [Log secret filtering]: https://github.com/grafana/alloy-scenarios/tree/main/log-secret-filtering
 [Log-to-metrics]: https://github.com/grafana/alloy-scenarios/tree/main/log-to-metrics
 [Logs from file]: https://github.com/grafana/alloy-scenarios/tree/main/logs-file
-[Logs over TCP]: https://github.com/grafana/alloy-scenarios/tree/main/logs-tcp
+[Logs over HTTP]: https://github.com/grafana/alloy-scenarios/tree/main/logs-tcp
 [Popular logging frameworks]: https://github.com/grafana/alloy-scenarios/tree/main/app-instrumentation/logging/popular-logging-frameworks
 [Promtail to Alloy migration]: https://github.com/grafana/alloy-scenarios/tree/main/promtail-to-alloy-migration
 [Structured log parsing]: https://github.com/grafana/alloy-scenarios/tree/main/mail-house
