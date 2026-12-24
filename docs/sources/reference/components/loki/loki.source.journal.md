@@ -66,6 +66,16 @@ When the `format_as_json` argument is true, log messages pass through as JSON wi
 Otherwise, {{< param "PRODUCT_NAME" >}} takes the log message from the content of the `MESSAGE` field from the journal entry.
 
 When the `path` argument is empty, {{< param "PRODUCT_NAME" >}} uses `/var/log/journal` and `/run/log/journal` for discovering journal entries.
+From `/var/log/journal`, it only reads entries that belong to the local machine, based on `/etc/machine-id`.
+
+If you run {{< param "PRODUCT_NAME" >}} in a container and mount the host's `/var/log/journal` directory at the same path, also do one of the following:
+
+- Mount the host's `/etc/machine-id` file at the same path as read-only.
+- Set `path` to `/var/log/journal`.
+
+If you do neither, the component collects no entries from that directory and logs no error.
+
+When you set `path`, {{< param "PRODUCT_NAME" >}} only reads that directory.
 
 The `relabel_rules` argument can make use of the `rules` export value from a [`loki.relabel`][loki.relabel] component to apply one or more relabeling rules to log entries before they're forwarded to the list of receivers in `forward_to`.
 
