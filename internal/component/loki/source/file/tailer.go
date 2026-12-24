@@ -79,6 +79,14 @@ func (t *tailer) Run(ctx, stop context.Context) {
 }
 
 func (t *tailer) initRun() error {
+	fi, err := os.Stat(t.key.Path)
+	if err != nil {
+		return fmt.Errorf("failed to tail file: %w", err)
+	}
+	if fi.IsDir() {
+		return errors.New("failed to tail file, is directory")
+	}
+
 	pos, startFromEnd, err := t.startPosition()
 	if err != nil {
 		return err
