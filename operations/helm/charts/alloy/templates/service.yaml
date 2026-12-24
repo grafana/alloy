@@ -38,7 +38,7 @@ spec:
       port: {{ $values.listenPort }}
       targetPort: {{ $values.listenPort }}
       protocol: "TCP"
-{{- range $portMap := $values.extraPorts }}
+{{- range $portMap := concat (default (list) .Values.service.extraPorts) (default (list) $values.extraPorts) }}
     - name: {{ $portMap.name }}
       {{- if and (eq $.Values.service.type "NodePort") $portMap.nodePort }}
       nodePort: {{ $portMap.nodePort }}
