@@ -3,6 +3,7 @@ package stages
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -377,6 +378,202 @@ loki_process_dropped_lines_total{reason="multiline_stage_flush"} 3
 			require.Empty(t, ms.streams.FlushAll(), "streams should be empty after stop")
 		})
 	}
+}
+
+func TestMultilineStageRollback(t *testing.T) {
+	now := time.Now()
+
+	type testCase struct {
+		name   string
+		config string
+		// before is processed before the failing call and is not retried.
+		before []Entry
+		// entries fails once and is then retried.
+		entries  func() []Entry
+		expected []Entry
+	}
+
+	tests := []testCase{
+		{
+			name: "restores a block the failed call appended to",
+			config: `
+			stage.multiline {
+				firstline     = "^START"
+				max_wait_time = "1m"
+			}
+			`,
+			before: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"value": "held"}, "START held", now),
+			},
+			entries: func() []Entry {
+				return []Entry{
+					newEntry(map[string]any{}, model.LabelSet{"value": "held"}, "line held", now),
+					newEntry(map[string]any{}, model.LabelSet{"value": "forwarded"}, "forwarded", now),
+				}
+			},
+			expected: []Entry{
+				newEntry(map[string]any{"value": "held"}, model.LabelSet{"value": "held"}, "START held\nline held", now),
+				newEntry(map[string]any{"value": "forwarded"}, model.LabelSet{"value": "forwarded"}, "forwarded", now),
+			},
+		},
+		{
+			name: "restores a block the failed call flushed on a new start line",
+			config: `
+			stage.multiline {
+				firstline     = "^START"
+				max_wait_time = "1m"
+			}
+			`,
+			before: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"value": "held"}, "START held", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "held"}, "line held", now),
+			},
+			entries: func() []Entry {
+				return []Entry{
+					newEntry(map[string]any{}, model.LabelSet{"value": "held"}, "START next", now),
+				}
+			},
+			expected: []Entry{
+				newEntry(map[string]any{"value": "held"}, model.LabelSet{"value": "held"}, "START held\nline held", now),
+				newEntry(map[string]any{"value": "held"}, model.LabelSet{"value": "held"}, "START next", now),
+			},
+		},
+		{
+			name: "restores a block the failed call flushed at max_lines",
+			config: `
+			stage.multiline {
+				firstline     = "^START"
+				max_lines     = 2
+				max_wait_time = "1m"
+			}
+			`,
+			before: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"value": "held"}, "START held", now),
+			},
+			entries: func() []Entry {
+				return []Entry{
+					newEntry(map[string]any{}, model.LabelSet{"value": "held"}, "line held", now),
+				}
+			},
+			expected: []Entry{
+				newEntry(map[string]any{"value": "held"}, model.LabelSet{"value": "held"}, "START held\nline held", now),
+			},
+		},
+		{
+			name: "removes a block the failed call started",
+			config: `
+			stage.multiline {
+				firstline     = "^START"
+				max_wait_time = "1m"
+			}
+			`,
+			entries: func() []Entry {
+				return []Entry{
+					newEntry(map[string]any{}, model.LabelSet{"value": "new"}, "START new", now),
+					newEntry(map[string]any{}, model.LabelSet{"value": "forwarded"}, "forwarded", now),
+				}
+			},
+			expected: []Entry{
+				newEntry(map[string]any{"value": "new"}, model.LabelSet{"value": "new"}, "START new", now),
+				newEntry(map[string]any{"value": "forwarded"}, model.LabelSet{"value": "forwarded"}, "forwarded", now),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				fail      bool
+				collected []Entry
+			)
+			next := func(_ context.Context, entries []Entry) error {
+				if fail {
+					return context.Canceled
+				}
+				collected = append(collected, entries...)
+				return nil
+			}
+
+			p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, loadConfig(tt.config), next)
+			require.NoError(t, err)
+
+			if len(tt.before) > 0 {
+				require.NoError(t, p.process(context.Background(), tt.before))
+			}
+
+			fail = true
+			require.Error(t, p.process(context.Background(), tt.entries()))
+
+			fail = false
+			require.NoError(t, p.process(context.Background(), tt.entries()))
+
+			p.stop(t.Context())
+
+			assertEntriesUnordered(t, tt.expected, collected, entryCheckFNs{})
+		})
+	}
+
+	t.Run("the ticker skips blocks of a call in progress", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			mu        sync.Mutex
+			collected []Entry
+
+			failingCallBlocked = make(chan struct{})
+			releaseFailingCall = make(chan struct{})
+		)
+		next := func(_ context.Context, entries []Entry) error {
+			// Only the failing call forwards this line. It blocks until the
+			// ticker had time to run, then fails.
+			if slices.ContainsFunc(entries, func(e Entry) bool { return e.Line == "forwarded" }) {
+				close(failingCallBlocked)
+				<-releaseFailingCall
+				return context.Canceled
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			collected = append(collected, entries...)
+			return nil
+		}
+
+		cfgs := loadConfig(`
+		stage.multiline {
+			firstline     = "^START"
+			max_wait_time = "20ms"
+		}
+		`)
+		p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, cfgs, next)
+		require.NoError(t, err)
+
+		// The failing call starts a block and blocks in next with a line from
+		// another stream.
+		failingErr := make(chan error, 1)
+		go func() {
+			failingErr <- p.process(context.Background(), []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"value": "held"}, "START held", now),
+				newEntry(map[string]any{}, model.LabelSet{"value": "forwarded"}, "forwarded", now),
+			})
+		}()
+		<-failingCallBlocked
+
+		// The block expires while the call is in progress, but the ticker must
+		// not flush it.
+		time.Sleep(100 * time.Millisecond)
+
+		// The failing call fails and removes the block it started.
+		close(releaseFailingCall)
+		require.Error(t, <-failingErr)
+
+		p.stop(t.Context())
+
+		mu.Lock()
+		defer mu.Unlock()
+		assertEntriesUnordered(t, nil, collected, entryCheckFNs{})
+	})
 }
 
 // TestMultilineStagePassThroughNoLabelRace is a race-detector regression test.

@@ -3,7 +3,9 @@ package stages
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -256,7 +258,7 @@ func TestCRIStageMaxPartialLinesExceeded(t *testing.T) {
 loki_process_cri_lines_truncated_total 0
 # HELP loki_process_cri_partial_lines_flushed_total A count of partial lines that were flushed prematurely due to the max_partial_lines limit being exceeded or shutdown
 # TYPE loki_process_cri_partial_lines_flushed_total counter
-loki_process_cri_partial_lines_flushed_total 3
+loki_process_cri_partial_lines_flushed_total 2
 # HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
 # TYPE loki_process_dropped_lines_total counter
 loki_process_dropped_lines_total{reason="cri_stage_flush"} 0
@@ -276,12 +278,6 @@ loki_process_dropped_lines_total{reason="cri_stage_flush"} 0
 			tagFTime1,
 		),
 		newEntry(
-			map[string]any{"label1": "val3", "flags": "P", "stream": "stdout", "content": "partial line 4 ", "time": tagFTime1Str},
-			model.LabelSet{"label1": "val3", "stream": "stdout"},
-			"partial line 4 ",
-			tagFTime1,
-		),
-		newEntry(
 			map[string]any{"label1": "val1", "label2": "val2", "flags": "F", "stream": "stdout", "content": "log finished", "time": tagFTime2Str},
 			model.LabelSet{"label1": "val1", "label2": "val2", "stream": "stdout"},
 			"log finished",
@@ -290,7 +286,7 @@ loki_process_dropped_lines_total{reason="cri_stage_flush"} 0
 		newEntry(
 			map[string]any{"label1": "val3", "flags": "F", "stream": "stdout", "content": "another full log", "time": tagFTime2Str},
 			model.LabelSet{"label1": "val3", "stream": "stdout"},
-			"another full log",
+			"partial line 4 another full log",
 			tagFTime2,
 		),
 		newEntry(
@@ -463,6 +459,231 @@ loki_process_dropped_lines_total{reason="cri_stage_flush"} 1
 			require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(tt.expectedMetrics), "loki_process_dropped_lines_total"))
 		})
 	}
+}
+
+func TestCRIStageRollback(t *testing.T) {
+	type testCase struct {
+		name string
+		cfg  CRIConfig
+		// before is processed before the failing call and is not retried.
+		before []Entry
+		// entries fails once and is then retried.
+		entries         func() []Entry
+		expected        []Entry
+		expectedDropped int
+	}
+
+	tests := []testCase{
+		{
+			name: "restores a partial line the failed call appended to",
+			cfg:  defaultCRIConfig,
+			before: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"name": "held"}, tagFTime1Str+" stdout P before ", time.Now()),
+			},
+			entries: func() []Entry {
+				return []Entry{
+					newEntry(map[string]any{}, model.LabelSet{"name": "held"}, tagFTime1Str+" stdout P appended ", time.Now()),
+					newEntry(map[string]any{}, model.LabelSet{"name": "forwarded"}, tagFTime1Str+" stdout F forwarded", time.Now()),
+				}
+			},
+			expected: []Entry{
+				newEntry(
+					map[string]any{"name": "held", "flags": "P", "stream": "stdout", "content": "appended ", "time": tagFTime1Str},
+					model.LabelSet{"name": "held", "stream": "stdout"},
+					"before appended ",
+					tagFTime1,
+				),
+				newEntry(
+					map[string]any{"name": "forwarded", "flags": "F", "stream": "stdout", "content": "forwarded", "time": tagFTime1Str},
+					model.LabelSet{"name": "forwarded", "stream": "stdout"},
+					"forwarded",
+					tagFTime1,
+				),
+			},
+		},
+		{
+			name: "restores a partial line the failed call completed",
+			cfg:  defaultCRIConfig,
+			before: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"name": "held"}, tagFTime1Str+" stdout P before ", time.Now()),
+			},
+			entries: func() []Entry {
+				return []Entry{
+					newEntry(map[string]any{}, model.LabelSet{"name": "held"}, tagFTime1Str+" stdout F full", time.Now()),
+				}
+			},
+			expected: []Entry{
+				newEntry(
+					map[string]any{"name": "held", "flags": "F", "stream": "stdout", "content": "full", "time": tagFTime1Str},
+					model.LabelSet{"name": "held", "stream": "stdout"},
+					"before full",
+					tagFTime1,
+				),
+			},
+		},
+		{
+			name: "removes a partial line the failed call started",
+			cfg:  defaultCRIConfig,
+			entries: func() []Entry {
+				return []Entry{
+					newEntry(map[string]any{}, model.LabelSet{"name": "new"}, tagFTime1Str+" stdout P started ", time.Now()),
+					newEntry(map[string]any{}, model.LabelSet{"name": "forwarded"}, tagFTime1Str+" stdout F forwarded", time.Now()),
+				}
+			},
+			expected: []Entry{
+				newEntry(
+					map[string]any{"name": "new", "flags": "P", "stream": "stdout", "content": "started ", "time": tagFTime1Str},
+					model.LabelSet{"name": "new", "stream": "stdout"},
+					"started ",
+					tagFTime1,
+				),
+				newEntry(
+					map[string]any{"name": "forwarded", "flags": "F", "stream": "stdout", "content": "forwarded", "time": tagFTime1Str},
+					model.LabelSet{"name": "forwarded", "stream": "stdout"},
+					"forwarded",
+					tagFTime1,
+				),
+			},
+		},
+		{
+			name: "drops partial lines the failed call flushed",
+			cfg:  CRIConfig{MaxPartialLines: 2},
+			before: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"name": "flushed"}, tagFTime1Str+" stdout P flushed ", time.Now()),
+			},
+			entries: func() []Entry {
+				return []Entry{
+					newEntry(map[string]any{}, model.LabelSet{"name": "trigger"}, tagFTime1Str+" stdout P trigger ", time.Now()),
+				}
+			},
+			expected: []Entry{
+				newEntry(
+					map[string]any{"name": "trigger", "flags": "P", "stream": "stdout", "content": "trigger ", "time": tagFTime1Str},
+					model.LabelSet{"name": "trigger", "stream": "stdout"},
+					"trigger ",
+					tagFTime1,
+				),
+			},
+			expectedDropped: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				fail      bool
+				collected []Entry
+			)
+			next := func(_ context.Context, entries []Entry) error {
+				if fail {
+					return context.Canceled
+				}
+				collected = append(collected, entries...)
+				return nil
+			}
+
+			registry := prometheus.NewRegistry()
+			p, err := newPipeline(logging.NewSlogNop(), registry, featuregate.StabilityGenerallyAvailable, []StageConfig{{CRIConfig: &tt.cfg}}, next)
+			require.NoError(t, err)
+
+			if len(tt.before) > 0 {
+				require.NoError(t, p.process(context.Background(), tt.before))
+			}
+
+			fail = true
+			require.Error(t, p.process(context.Background(), tt.entries()))
+
+			fail = false
+			require.NoError(t, p.process(context.Background(), tt.entries()))
+
+			p.stop(t.Context())
+
+			assertEntriesUnordered(t, tt.expected, collected, entryCheckFNs{})
+			expectedMetrics := fmt.Sprintf(`
+# HELP loki_process_dropped_lines_total A count of all log lines dropped as a result of a pipeline stage
+# TYPE loki_process_dropped_lines_total counter
+loki_process_dropped_lines_total{reason="cri_stage_flush"} %d
+`, tt.expectedDropped)
+			require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(expectedMetrics), "loki_process_dropped_lines_total"))
+		})
+	}
+
+	t.Run("a concurrent flush skips partial lines of a call in progress", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			mu        sync.Mutex
+			collected []Entry
+
+			failingCallBlocked = make(chan struct{})
+			releaseFailingCall = make(chan struct{})
+		)
+		next := func(_ context.Context, entries []Entry) error {
+			// Only the failing call forwards this line. It blocks until the
+			// flushing call is done, then fails.
+			if slices.ContainsFunc(entries, func(e Entry) bool { return e.Line == "full line" }) {
+				close(failingCallBlocked)
+				<-releaseFailingCall
+				return context.Canceled
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			collected = append(collected, entries...)
+			return nil
+		}
+
+		p, err := newPipeline(logging.NewSlogNop(), prometheus.NewRegistry(), featuregate.StabilityGenerallyAvailable, []StageConfig{{CRIConfig: &CRIConfig{MaxPartialLines: 2}}}, next)
+		require.NoError(t, err)
+
+		// An earlier call leaves a partial line held for the held stream.
+		require.NoError(t, p.process(context.Background(), []Entry{
+			newEntry(map[string]any{}, model.LabelSet{"name": "held"}, tagFTime1Str+" stdout P before ", time.Now()),
+		}))
+
+		// The failing call appends to the held stream, so it holds "before appended ",
+		// and blocks in next with a full line from another stream.
+		failingErr := make(chan error, 1)
+		go func() {
+			failingErr <- p.process(context.Background(), []Entry{
+				newEntry(map[string]any{}, model.LabelSet{"name": "held"}, tagFTime1Str+" stdout P appended ", time.Now()),
+				newEntry(map[string]any{}, model.LabelSet{"name": "full"}, tagFTime1Str+" stdout F full line", time.Now()),
+			})
+		}()
+		<-failingCallBlocked
+
+		// The flushing call reaches max_partial_lines. The held stream is changed
+		// by the failing call, so only "trigger " is flushed.
+		require.NoError(t, p.process(context.Background(), []Entry{
+			newEntry(map[string]any{}, model.LabelSet{"name": "trigger"}, tagFTime1Str+" stdout P trigger ", time.Now()),
+		}))
+
+		// The failing call fails and rolls back the held stream to "before ".
+		close(releaseFailingCall)
+		require.Error(t, <-failingErr)
+
+		p.stop(t.Context())
+
+		mu.Lock()
+		defer mu.Unlock()
+		expected := []Entry{
+			newEntry(
+				map[string]any{"name": "held", "flags": "P", "stream": "stdout", "content": "before ", "time": tagFTime1Str},
+				model.LabelSet{"name": "held", "stream": "stdout"},
+				"before ",
+				tagFTime1,
+			),
+			newEntry(
+				map[string]any{"name": "trigger", "flags": "P", "stream": "stdout", "content": "trigger ", "time": tagFTime1Str},
+				model.LabelSet{"name": "trigger", "stream": "stdout"},
+				"trigger ",
+				tagFTime1,
+			),
+		}
+		assertEntriesUnordered(t, expected, collected, entryCheckFNs{})
+	})
 }
 
 func BenchmarkCRIStage(b *testing.B) {
