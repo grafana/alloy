@@ -636,3 +636,115 @@ func streamBatcherV2(c loki.Consumer, size int) func(model.LabelSet) loki.Stream
 		return loki.NewStreamBatcherV2(logging.NewSlogNop(), c, labels, size)
 	}
 }
+
+func TestTailerKeepsPositionOnReadError(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	t.Run("shouldKeepPosition matrix", func(t *testing.T) {
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		normal := &tailer{}
+		readOnce := &tailer{opts: sourceOptions{decompressionConfig: DecompressionConfig{Enabled: true}}}
+
+		require.True(t, normal.shouldKeepPosition(t.Context(), t.Context()), "active ctx and stop (read error) must keep position")
+		require.False(t, normal.shouldKeepPosition(canceledCtx, t.Context()), "canceled ctx with active stop (target removed) must remove position")
+		require.True(t, normal.shouldKeepPosition(canceledCtx, canceledCtx), "canceled stop (shutdown) must keep position")
+		require.True(t, readOnce.shouldKeepPosition(canceledCtx, t.Context()), "read-once decompression must keep position")
+	})
+
+	runTailerTest(t, func(t *testing.T, newBatcher func(model.LabelSet) loki.StreamBatcher, received func() []loki.Entry) {
+		l := logging.NewSlogNop()
+		tempDir := t.TempDir()
+		logFile, err := os.CreateTemp(tempDir, "example")
+		require.NoError(t, err)
+		defer logFile.Close()
+
+		positionsFile, err := positions.New(l, positions.Config{
+			Path: filepath.Join(tempDir, "positions.yaml"),
+		})
+		require.NoError(t, err)
+		defer positionsFile.Stop()
+
+		labels := model.LabelSet{
+			"filename": model.LabelValue(logFile.Name()),
+			"foo":      "bar",
+		}
+		newFileTailer := func() *tailer {
+			return newTailer(
+				newMetrics(nil),
+				l,
+				newBatcher,
+				positionsFile,
+				sourceOptions{
+					path:   logFile.Name(),
+					labels: labels,
+					fileWatch: FileWatch{
+						MinPollFrequency: 25 * time.Millisecond,
+						MaxPollFrequency: 25 * time.Millisecond,
+					},
+					onPositionsFileError: OnPositionsFileErrorRestartBeginning,
+				},
+			)
+		}
+
+		first := newFileTailer()
+		require.NoError(t, first.initRun())
+
+		done := make(chan struct{})
+		go func() {
+			first.tail(t.Context(), t.Context())
+			close(done)
+		}()
+
+		_, err = logFile.Write([]byte("writing some text\n"))
+		require.NoError(t, err)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			entries := received()
+			require.Len(c, entries, 1)
+			require.Equal(c, "writing some text", entries[0].Line)
+		}, time.Second, 10*time.Millisecond)
+
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			pos, err := positionsFile.Get(logFile.Name(), labels.String())
+			require.NoError(c, err)
+			require.Equal(c, int64(18), pos)
+		}, time.Second, 25*time.Millisecond)
+
+		// Force a non-EOF read error while both ctx and stop remain active.
+		require.NoError(t, first.file.Close())
+		_, err = logFile.Write([]byte("trigger read error\n"))
+		require.NoError(t, err)
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("tailer did not exit after read error")
+		}
+
+		// Position must be preserved rather than removed.
+		require.True(t, positionsFile.Has(logFile.Name(), labels.String()))
+		pos, err := positionsFile.Get(logFile.Name(), labels.String())
+		require.NoError(t, err)
+		require.Equal(t, int64(18), pos)
+
+		// Restarting the tailer resumes from offset 18 without re-reading the first line.
+		second := newFileTailer()
+		ctx, cancel := context.WithCancel(t.Context())
+		done2 := make(chan struct{})
+		go func() {
+			second.Run(ctx, ctx)
+			close(done2)
+		}()
+
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			entries := received()
+			require.Len(c, entries, 2)
+			require.Equal(c, "writing some text", entries[0].Line)
+			require.Equal(c, "trigger read error", entries[1].Line)
+		}, time.Second, 10*time.Millisecond)
+
+		cancel()
+		<-done2
+	})
+}
