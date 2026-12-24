@@ -127,6 +127,7 @@ require (
 	github.com/open-telemetry/opentelemetry-collector-contrib/connector/spanmetricsconnector v0.166.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/awss3exporter v0.166.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/azureblobexporter v0.166.0
+	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/clickhouseexporter v0.166.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/datadogexporter v0.166.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/faroexporter v0.166.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/exporter/fileexporter v0.166.0
