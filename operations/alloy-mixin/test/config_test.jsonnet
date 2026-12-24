@@ -47,6 +47,9 @@ local rectanglesIntersect(a, b) =
 local nonRowPanels(dashboard) =
   [p for p in dashboard.panels if p.type != 'row' && std.objectHas(p, 'gridPos')];
 
+local firstPanelQuery(dashboard, title) =
+  [p for p in dashboard.panels if p.title == title][0].targets[0].expr;
+
 local noClusterMixin = mixin { _config+:: { enableAlloyCluster: false } };
 local clusterMixin = mixin { _config+:: { enableAlloyCluster: true } };
 local noK8sMixin = mixin { _config+:: { enableK8sCluster: false } };
@@ -126,6 +129,21 @@ local tests =
       'filterSelector should be included in OTel Engine %s variable query' % name
     )
     for name in ['cluster', 'namespace', 'job']
+  ] +
+  // Test: compare convergence among members of the same Alloy cluster
+  [
+    check(
+      std.length(std.findSubstr(
+        'on (%s) group_left' % config.labels,
+        firstPanelQuery(config.mixin.grafanaDashboards['alloy-cluster-overview.json'], title)
+      )) > 0,
+      '%s should compare membership by %s' % [title, config.labels]
+    )
+    for config in [
+      { mixin: k8sMixin, labels: 'cluster, namespace, job, cluster_name' },
+      { mixin: noK8sMixin, labels: 'job, cluster_name' },
+    ]
+    for title in ['Convergence state', 'Convergence state timeline']
   ] +
   // Test: rendered non-row panels do not overlap
   local lokiPanels = nonRowPanels(mixin.grafanaDashboards['alloy-loki.json']);

@@ -18,6 +18,25 @@ local cluster_node_filename = 'alloy-cluster-node.json';
       ),
     ],
 
+  local clusterLabels =
+    if $._config.enableK8sCluster then 'cluster, namespace, job, cluster_name'
+    else 'job, cluster_name',
+
+  // Return 1 if any selected cluster disagrees on peer states or if a node
+  // reports a peer count different from the number of observed cluster members.
+  local divergence = |||
+    clamp(
+      sum(stddev by (%(clusterLabels)s, state) (cluster_node_peers{%(groupSelector)s}) != 0)
+      or
+      sum(
+        sum without (state) (cluster_node_peers{%(groupSelector)s})
+        != on (%(clusterLabels)s) group_left
+        count by (%(clusterLabels)s) (cluster_node_info{%(groupSelector)s})
+      ),
+      1, 1
+    )
+  ||| % ($._config + { clusterLabels: clusterLabels }),
+
   local minClusterSizeLineStyle = [
     {
       id: 'color',
@@ -158,14 +177,7 @@ local cluster_node_filename = 'alloy-cluster-node.json';
         panel.withPosition({ h: 9, w: 8, x: 0, y: 9 }) +
         panel.withQueries([
           panel.newInstantQuery(
-            expr= |||
-              clamp((
-                sum(stddev by (state) (cluster_node_peers{%(groupSelector)s}) != 0) or
-                (sum(abs(sum without (state) (cluster_node_peers{%(groupSelector)s})) - scalar(count(cluster_node_info{%(groupSelector)s})) != 0))
-                ),
-                1, 1
-              )
-            ||| % $._config,
+            expr=divergence,
             format='time_series'
           ),
         ]) +
@@ -227,14 +239,7 @@ local cluster_node_filename = 'alloy-cluster-node.json';
         panel.withPosition({ h: 9, w: 16, x: 8, y: 9 }) +
         panel.withQueries([
           panel.newQuery(
-            expr= |||
-              ceil(clamp((
-                sum(stddev by (state) (cluster_node_peers{%(groupSelector)s})) or
-                (sum(abs(sum without (state) (cluster_node_peers{%(groupSelector)s})) - scalar(count(cluster_node_info{%(groupSelector)s}))))
-                ),
-                0, 1
-              ))
-            ||| % $._config,
+            expr=divergence + 'or 0 * count(cluster_node_info{%(groupSelector)s})' % $._config,
             legendFormat='Converged'
           ),
         ]) +
