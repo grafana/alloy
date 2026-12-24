@@ -78,7 +78,7 @@ func (c Config) MarshalYAML() (any, error) {
 	// We want users to be able to marshal instance.Configs directly without
 	// *needing* to call instance.MarshalConfig, so we call it internally
 	// here and return a map.
-	bb, err := MarshalConfig(&c, true)
+	bb, err := MarshalConfig(&c)
 	if err != nil {
 		return nil, err
 	}

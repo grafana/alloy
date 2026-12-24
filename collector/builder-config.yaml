@@ -121,8 +121,6 @@ replaces:
   # This would cause `go mod tidy` to resolve it to @latest
   # Pin it to current contrib train version to prevent this.
   - github.com/open-telemetry/opentelemetry-collector-contrib/cmd/opampsupervisor => github.com/open-telemetry/opentelemetry-collector-contrib/cmd/opampsupervisor v0.166.0
-  # Replace yaml.v2 with fork
-  - gopkg.in/yaml.v2 => github.com/rfratto/go-yaml v0.0.0-20211119180816-77389c3526dc
   # Replace directives from Loki — Azure SDK
   - github.com/Azure/azure-sdk-for-go => github.com/Azure/azure-sdk-for-go v68.0.0+incompatible
   # Replace directives from Loki — Azure storage blob fork
