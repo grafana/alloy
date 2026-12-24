@@ -510,3 +510,17 @@ func TestResourceDisplayNameUsesNamespacedObjectName(t *testing.T) {
 	require.Equal(t, d.Namespace+"/"+d.Name, got.attrs["grafana.sdlc.resource_display_name"])
 	require.Equal(t, d.Namespace+"/"+d.Name, got.resource["grafana.sdlc.provider.resource.id"])
 }
+
+func TestWorkloadResourceURL(t *testing.T) {
+	c := testController(t)
+	e := changeEvent{resourceID: "prod/api", start: time.Unix(1000, 0), end: time.Unix(1100, 0), resourceType: "deployment"}
+	c.opts.clusterName = ""
+	require.NotContains(t, decode(t, c.changeLogs(e)).attrs, "grafana.sdlc.resource_url")
+	c.opts.clusterName = "eu/west"
+	for _, kind := range []string{"deployment", "statefulset", "daemonset"} {
+		e.resourceType = kind
+		require.Equal(t, "/a/grafana-k8s-app/navigation/namespace/eu%2Fwest/prod/"+kind+"/api?from=100000&to=2000000", decode(t, c.changeLogs(e)).attrs["grafana.sdlc.resource_url"])
+	}
+	e.resourceType = "configmap"
+	require.NotContains(t, decode(t, c.changeLogs(e)).attrs, "grafana.sdlc.resource_url")
+}

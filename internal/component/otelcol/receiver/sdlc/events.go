@@ -3,6 +3,8 @@ package sdlc
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -238,6 +240,22 @@ func omitSnapshots(logs plog.Logs) bool {
 	return true
 }
 
+func workloadURL(cluster string, e changeEvent) string {
+	switch e.resourceType {
+	case deploymentKind.resourceType, daemonSetKind.resourceType, statefulSetKind.resourceType:
+	default:
+		return ""
+	}
+	namespace, name, _ := strings.Cut(e.resourceID, "/")
+	if cluster == "" || cluster == "." || cluster == ".." || namespace == "" || name == "" {
+		return ""
+	}
+	const padding = 15 * time.Minute
+	return fmt.Sprintf("/a/grafana-k8s-app/navigation/namespace/%s/%s/%s/%s?from=%d&to=%d",
+		url.PathEscape(cluster), url.PathEscape(namespace), e.resourceType, url.PathEscape(name),
+		e.start.Add(-padding).UnixMilli(), e.end.Add(padding).UnixMilli())
+}
+
 func (c *controller) changeLogs(e changeEvent) plog.Logs {
 	logs := plog.NewLogs()
 	rl := logs.ResourceLogs().AppendEmpty()
@@ -265,6 +283,9 @@ func (c *controller) changeLogs(e changeEvent) plog.Logs {
 
 	attrs := record.Attributes()
 	attrs.PutStr(attrPrefix+"resource_display_name", e.resourceID)
+	if link := workloadURL(c.opts.clusterName, e); link != "" {
+		attrs.PutStr(attrPrefix+"resource_url", link)
+	}
 	attrs.PutStr(attrPrefix+"schema.version", schemaVersion)
 	attrs.PutStr(attrPrefix+"provider.version", build.Version)
 	attrs.PutStr(attrPrefix+"event.id", e.id)
