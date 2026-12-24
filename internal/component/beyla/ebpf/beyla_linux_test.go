@@ -29,13 +29,9 @@ func TestDeprecatedFields(t *testing.T) {
 			Logger: logger,
 		},
 		//nolint:staticcheck // sets the deprecated fields to assert the warnings
-		args: Arguments{
-			Port:           "8080",
-			ExecutableName: "test-app",
-			Metrics: config.Metrics{
-				Features: []string{"network"},
-			},
-		},
+		args: Arguments{Config: config.Config{Metrics: config.Metrics{
+			Features: []string{"network"},
+		}}, Port: "8080", ExecutableName: "test-app"},
 	}
 
 	comp.logDeprecationWarnings()
@@ -51,7 +47,7 @@ func TestDeprecatedECSRefreshInterval(t *testing.T) {
 	comp := &Component{
 		opts: component.Options{Logger: slog.New(slog.NewTextHandler(&buf, nil))},
 		//nolint:staticcheck // sets the deprecated field to assert the warning
-		args: Arguments{NameResolver: config.NameResolver{ECS: config.ECSNameResolver{RefreshInterval: time.Minute}}},
+		args: Arguments{Config: config.Config{NameResolver: config.NameResolver{ECS: config.ECSNameResolver{RefreshInterval: time.Minute}}}},
 	}
 
 	comp.logDeprecationWarnings()
@@ -68,7 +64,7 @@ func TestBuildConfigRedactsDebugLog(t *testing.T) {
 	comp.subprocess.SetListen(12345, "")
 	tls := config.PeerMetadataTLS{Enabled: true, CertFile: "tls.crt", KeyFile: "tls.key"}
 
-	configData, err := comp.buildConfig(Arguments{PeerMetadata: config.PeerMetadata{Enabled: true, Token: "test-token", TLS: tls}})
+	configData, err := comp.buildConfig(Arguments{Config: config.Config{PeerMetadata: config.PeerMetadata{Enabled: true, Token: "test-token", TLS: tls}}})
 	require.NoError(t, err)
 
 	require.Contains(t, string(configData), "test-token", "Beyla needs the token")
