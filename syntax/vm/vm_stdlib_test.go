@@ -46,6 +46,18 @@ func TestVM_Stdlib(t *testing.T) {
 		{"encoding.to_URLbase64", `encoding.to_URLbase64("string123!?$*&()'-=@~")`, string(`c3RyaW5nMTIzIT8kKiYoKSctPUB-`)},
 		{"encoding.url_encode", `encoding.url_encode("string123!?$*&()'-=@~")`, string(`string123%21%3F%24%2A%26%28%29%27-%3D%40~`)},
 		{"encoding.url_decode", `encoding.url_decode("string123%21%3F%24%2A%26%28%29%27-%3D%40~")`, string(`string123!?$*&()'-=@~`)},
+		{"encoding.to_hex", `encoding.to_hex("hello")`, string(`68656c6c6f`)},
+		{"encoding.to_hex non-ASCII", `encoding.to_hex("héllo")`, string(`68c3a96c6c6f`)},
+		{"encoding.to_hex empty", `encoding.to_hex("")`, string(``)},
+		{"encoding.from_hex", `encoding.from_hex("68656c6c6f")`, string(`hello`)},
+		{"encoding.from_hex uppercase", `encoding.from_hex("68656C6C6F")`, string(`hello`)},
+		{"encoding.from_hex empty", `encoding.from_hex("")`, string(``)},
+		{"encoding.to_hexnum", `encoding.to_hexnum(169878747)`, string(`a2024db`)},
+		{"encoding.to_hexnum negative", `encoding.to_hexnum(-1)`, string(`-1`)},
+		{"encoding.from_hexnum", `encoding.from_hexnum("0a2024db")`, int64(169878747)},
+		{"encoding.from_hexnum 0x prefix", `encoding.from_hexnum("0x0a2024db")`, int64(169878747)},
+		{"encoding.from_hexnum negative", `encoding.from_hexnum("-0x10")`, int64(-16)},
+		{"encoding.from_hexnum negative without prefix", `encoding.from_hexnum("-10")`, int64(-16)},
 		{
 			"encoding.to_json object",
 			`encoding.to_json({"modules"={"http_2xx"={"prober"="http","timeout"="5s","http"={"headers"={"Authorization"=sys.env("TEST_VAR")}}}}})`,
@@ -223,6 +235,36 @@ func TestVM_Stdlib_Errors(t *testing.T) {
 			"encoding.to_json",
 			`encoding.to_json(12)`,
 			`encoding.to_json jsonEncode only supports map`,
+		},
+		{
+			"encoding.from_hex odd length",
+			`encoding.from_hex("abc")`,
+			`from_hex: encoding/hex: odd length hex string`,
+		},
+		{
+			"encoding.from_hex invalid byte",
+			`encoding.from_hex("0xzz")`,
+			`from_hex: encoding/hex: invalid byte`,
+		},
+		{
+			"encoding.from_hexnum bare prefix",
+			`encoding.from_hexnum("0x")`,
+			`from_hexnum: strconv.ParseInt: parsing "": invalid syntax`,
+		},
+		{
+			"encoding.from_hexnum invalid digit",
+			`encoding.from_hexnum("0xzz")`,
+			`from_hexnum: strconv.ParseInt`,
+		},
+		{
+			"encoding.from_hexnum out of range",
+			`encoding.from_hexnum("9223372036854775808")`,
+			`from_hexnum: strconv.ParseInt: parsing "9223372036854775808": value out of range`,
+		},
+		{
+			"encoding.from_hexnum sign after prefix",
+			`encoding.from_hexnum("0x-10")`,
+			`from_hexnum: "0x-10" is not a hexadecimal integer`,
 		},
 	}
 
