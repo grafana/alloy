@@ -1961,8 +1961,8 @@ func TestQuerySamples_applies_MaxSamplesPerQuery_to_rows_result(t *testing.T) {
 }
 
 func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
-	makeSample := func(schema, digest, id string, elapsedMilliseconds, cpuMilliseconds, waitMilliseconds float64) mysqlQuerySampleCandidate {
-		return mysqlQuerySampleCandidate{
+	makeSample := func(schema, digest, id string, elapsedMilliseconds, cpuMilliseconds, waitMilliseconds float64) mysqlQuerySample {
+		return mysqlQuerySample{
 			Schema:                 sql.NullString{String: schema, Valid: true},
 			Digest:                 sql.NullString{String: digest, Valid: true},
 			StatementEventID:       sql.NullString{String: id, Valid: true},
@@ -1988,7 +1988,7 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		})
 		require.NoError(t, err)
 
-		samples := []mysqlQuerySampleCandidate{
+		samples := []mysqlQuerySample{
 			makeSample("app", "digest_a", "short", 100, 10, 0), // with MaxSamplesPerQuery: 2, this sample will be dropped
 			makeSample("app", "digest_a", "long_low_cpu", 300, 20, 0),
 			makeSample("app", "digest_a", "long_high_cpu", 300, 80, 0),
@@ -2025,7 +2025,7 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		})
 		require.NoError(t, err)
 
-		samples := []mysqlQuerySampleCandidate{
+		samples := []mysqlQuerySample{
 			makeSample("app", "digest_a", "shortest", 100, 10, 0), // with MaxSamplesPerCollect: 2, this sample will be dropped
 			makeSample("app", "digest_b", "middle", 200, 20, 0),
 			makeSample("app", "digest_c", "longest", 300, 30, 0),
@@ -2062,7 +2062,7 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 		retainedWaitMilliseconds := 1.0
 		droppedWaitMilliseconds := 90.0
-		samples := []mysqlQuerySampleCandidate{
+		samples := []mysqlQuerySample{
 			makeSample("app", "digest_a", "long_execution", 500, 0, retainedWaitMilliseconds),
 			makeSample("app", "digest_a", "short_execution", 100, 0, droppedWaitMilliseconds),
 		}
@@ -2099,7 +2099,7 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		})
 		require.NoError(t, err)
 
-		collector.emitSamplesWithLimits([]mysqlQuerySampleCandidate{
+		collector.emitSamplesWithLimits([]mysqlQuerySample{
 			makeSample("app", "digest_a", "a_first", 500, 0, 0),
 			makeSample("app", "digest_a", "a_second", 400, 0, 0),
 			makeSample("app", "digest_a", "a_over_query_cap", 350, 0, 0), // expected to be dropped by query cap
