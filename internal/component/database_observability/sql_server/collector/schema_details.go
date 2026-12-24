@@ -73,7 +73,7 @@ type tableInfo struct {
 }
 
 // TableRegistry is a source-of-truth cache of databases, schemas, and tables
-// reported by information_schema.tables.
+// reported by INFORMATION_SCHEMA.TABLES.
 type TableRegistry struct {
 	mu     sync.RWMutex
 	tables map[string]map[string]map[string]struct{}
@@ -534,7 +534,7 @@ func listDatabases(ctx context.Context, db *sql.DB, queryTimeout time.Duration, 
 // databaseSchema is what one cycle read from a database, held in memory until
 // the database's connection is released and it can be sent to Loki.
 type databaseSchema struct {
-	// tables lists the tables read from information_schema.tables, in query
+	// tables lists the tables read from INFORMATION_SCHEMA.TABLES, in query
 	// order. Tables whose metadata was fetched this cycle carry b64TableSpec.
 	tables []*tableInfo
 	// tablesListed is false when the tables scan stopped early. A partial
@@ -566,7 +566,7 @@ func (c *SchemaDetails) collectDatabaseSchema(ctx context.Context, conn *sql.Con
 	}
 
 	if len(tables) == 0 {
-		c.logger.Info("no tables detected from information_schema.tables", "database", dbName)
+		c.logger.Info("no tables detected from INFORMATION_SCHEMA.TABLES", "database", dbName)
 		return result, nil
 	}
 
@@ -627,7 +627,7 @@ func (c *SchemaDetails) collectDatabaseSchema(ctx context.Context, conn *sql.Con
 // listTables reads the tables of the current database of conn. The returned
 // bool is false when a row could not be scanned, so the list is partial.
 func (c *SchemaDetails) listTables(ctx context.Context, conn *sql.Conn, dbName string) ([]*tableInfo, bool, error) {
-	query := fmt.Sprintf(selectTablesTemplate, buildSchemaFilterClause(c.excludeSchemas, c.includeSchemas, "table_schema"))
+	query := fmt.Sprintf(selectTablesTemplate, buildSchemaFilterClause(c.excludeSchemas, c.includeSchemas, "TABLE_SCHEMA"))
 	tables := []*tableInfo{}
 	complete := true
 

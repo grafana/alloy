@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/grafana/alloy/integration-tests/k8s/harness"
 	"github.com/grafana/alloy/integration-tests/k8s/util"
@@ -199,34 +200,39 @@ type Sample struct {
 // retried, so use the supplied CollectT rather than t.
 func (m *Mimir) AssertSamples(t *testing.T, testName string, metrics []string, assertSamples func(c *assert.CollectT, metric string, samples []Sample)) {
 	t.Helper()
-	base := m.endpoint("/prometheus/api/v1/query")
-
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		for _, metric := range metrics {
-			queryURL, err := url.Parse(base)
-			require.NoError(c, err)
-			values := queryURL.Query()
-			values.Set("query", metric+"{"+labelMatchers(testName, nil)+"}")
-			queryURL.RawQuery = values.Encode()
-			resp := curl(c, queryURL.String(), nil)
-
-			var parsed instantQueryResponse
-			require.NoError(c, json.Unmarshal([]byte(resp), &parsed), "failed to parse query response: %s", resp)
-			require.Equal(c, "success", parsed.Status, "mimir query failed: %s", resp)
-			require.NotEmptyf(c, parsed.Data.Result, "%s: no samples for %s=%s", metric, testNameLabel, testName)
-
-			samples := make([]Sample, 0, len(parsed.Data.Result))
-			for _, result := range parsed.Data.Result {
-				require.Lenf(c, result.Value, 2, "%s: expected a float sample, got %v", metric, result.Value)
-				text, ok := result.Value[1].(string)
-				require.Truef(c, ok, "%s: unexpected sample value %v", metric, result.Value[1])
-				value, convErr := strconv.ParseFloat(text, 64)
-				require.NoErrorf(c, convErr, "%s: %v", metric, convErr)
-				samples = append(samples, Sample{Labels: result.Metric, Value: value})
-			}
+			samples := m.QuerySamples(c, metric+"{"+labelMatchers(testName, nil)+"}")
+			require.NotEmptyf(c, samples, "%s: no samples for %s=%s", metric, testNameLabel, testName)
 			assertSamples(c, metric, samples)
 		}
 	}, timeout, retryInterval)
+}
+
+// QuerySamples runs a PromQL instant query once and returns its float
+// samples. It does not retry: call it inside require.EventuallyWithT.
+func (m *Mimir) QuerySamples(c *assert.CollectT, query string) []Sample {
+	queryURL, err := url.Parse(m.endpoint("/prometheus/api/v1/query"))
+	require.NoError(c, err)
+	values := queryURL.Query()
+	values.Set("query", query)
+	queryURL.RawQuery = values.Encode()
+	resp := curl(c, queryURL.String(), nil)
+
+	var parsed instantQueryResponse
+	require.NoError(c, json.Unmarshal([]byte(resp), &parsed), "failed to parse query response: %s", resp)
+	require.Equal(c, "success", parsed.Status, "mimir query failed: %s", resp)
+
+	samples := make([]Sample, 0, len(parsed.Data.Result))
+	for _, result := range parsed.Data.Result {
+		require.Lenf(c, result.Value, 2, "%s: expected a float sample, got %v", query, result.Value)
+		text, ok := result.Value[1].(string)
+		require.Truef(c, ok, "%s: unexpected sample value %v", query, result.Value[1])
+		value, convErr := strconv.ParseFloat(text, 64)
+		require.NoErrorf(c, convErr, "%s: %v", query, convErr)
+		samples = append(samples, Sample{Labels: result.Metric, Value: value})
+	}
+	return samples
 }
 
 // AssertSamplesPositive asserts each metric (scoped to testName) has at least
@@ -474,6 +480,35 @@ func (m *Mimir) CheckAlertsConfig(t *testing.T, expectedFile string) {
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		actualMimirConfig := curl(c, m.endpoint("/api/v1/alerts"), nil)
 		require.Equal(c, expectedMimirConfig, actualMimirConfig)
+	}, timeout, retryInterval)
+}
+
+// RuleGroup is the part of a rule group in Mimir's ruler API that tests assert on.
+type RuleGroup struct {
+	Name  string `yaml:"name"`
+	Rules []Rule `yaml:"rules"`
+}
+
+// Rule is a recording or alerting rule in a RuleGroup.
+type Rule struct {
+	Record string `yaml:"record"`
+	Alert  string `yaml:"alert"`
+	Expr   string `yaml:"expr"`
+}
+
+// QueryRules polls Mimir's ruler API for all rule groups and calls assertRules
+// with them, indexed by Mimir namespace. The listing must be valid YAML, as
+// Alloy reads the same listing to sync rules. Assertions are retried, so use
+// the supplied CollectT rather than t.
+func (m *Mimir) QueryRules(t *testing.T, assertRules func(c *assert.CollectT, rules map[string][]RuleGroup)) {
+	t.Helper()
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		resp := curl(c, m.endpoint("/prometheus/config/v1/rules"), nil)
+
+		var parsed map[string][]RuleGroup
+		require.NoError(c, yaml.Unmarshal([]byte(resp), &parsed), "failed to parse mimir rules response: %s", resp)
+		assertRules(c, parsed)
 	}, timeout, retryInterval)
 }
 

@@ -169,6 +169,33 @@ func (a *Arguments) Convert() *node_integration.Config {
 	}
 }
 
+// Validate implements syntax.Validator. node_exporter compiles most of these
+// patterns with regexp.MustCompile, so an invalid one would panic the process.
+func (a *Arguments) Validate() error {
+	return node_integration.ValidateRegexps([]node_integration.RegexpField{
+		{Name: "arp.device_exclude", Pattern: a.Arp.DeviceExclude},
+		{Name: "arp.device_include", Pattern: a.Arp.DeviceInclude},
+		{Name: "disk.device_exclude", Pattern: a.Disk.DeviceExclude},
+		{Name: "disk.device_include", Pattern: a.Disk.DeviceInclude},
+		{Name: "ethtool.device_exclude", Pattern: a.EthTool.DeviceExclude},
+		{Name: "ethtool.device_include", Pattern: a.EthTool.DeviceInclude},
+		{Name: "ethtool.metrics_include", Pattern: a.EthTool.MetricsInclude},
+		{Name: "filesystem.fs_types_exclude", Pattern: a.Filesystem.FSTypesExclude},
+		{Name: "filesystem.mount_points_exclude", Pattern: a.Filesystem.MountPointsExclude},
+		{Name: "hwmon.chip_exclude", Pattern: a.HwMon.ChipExclude},
+		{Name: "hwmon.chip_include", Pattern: a.HwMon.ChipInclude},
+		{Name: "netclass.ignored_devices", Pattern: a.Netclass.IgnoredDevices},
+		{Name: "netdev.device_exclude", Pattern: a.Netdev.DeviceExclude},
+		{Name: "netdev.device_include", Pattern: a.Netdev.DeviceInclude},
+		{Name: "netstat.fields", Pattern: a.Netstat.Fields},
+		{Name: "powersupply.ignored_supplies", Pattern: a.Powersupply.IgnoredSupplies},
+		{Name: "systemd.unit_exclude", Pattern: a.Systemd.UnitExclude, Anchored: true},
+		{Name: "systemd.unit_include", Pattern: a.Systemd.UnitInclude, Anchored: true},
+		{Name: "tapestats.ignored_devices", Pattern: a.Tapestats.IgnoredDevices},
+		{Name: "vmstat.fields", Pattern: a.VMStat.Fields},
+	})
+}
+
 // SetToDefault implements syntax.Defaulter.
 func (a *Arguments) SetToDefault() {
 	*a = DefaultArguments

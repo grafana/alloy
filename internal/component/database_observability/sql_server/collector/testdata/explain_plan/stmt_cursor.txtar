@@ -1,24 +1,70 @@
-Synthetic cursor Showplan with separate populate and fetch operations.
+SQL Server showplan XML generated from a cursor declaration shaped like:
+
+```
+DECLARE open_orders CURSOR FAST_FORWARD FOR
+SELECT DISTINCT CustomerID
+FROM Orders
+WHERE Status = 'open'
+```
+
+Cursor declarations (StatementType="DECLARE CURSOR") store one plan per cursor
+operation under <StmtCursor><CursorPlan><Operation>. PopulateQuery runs the
+query and inserts its rows into a tempdb worktable (index CWT_PrimaryKey, no
+Table attribute); FetchQuery reads them back from that worktable.
 
 -- stmt_cursor.xml --
 <ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan">
   <BatchSequence>
     <Batch>
       <Statements>
-        <StmtCursor StatementType="DECLARE CURSOR">
-          <CursorPlan CursorName="demo_cursor" CursorActualType="FastForward"
-              CursorRequestedType="FastForward" CursorConcurrency="Read Only" ForwardOnly="true">
+        <StmtCursor StatementText="DECLARE open_orders CURSOR FAST_FORWARD FOR SELECT DISTINCT CustomerID FROM Orders WHERE Status = &apos;open&apos;" StatementId="1" StatementCompId="1" StatementType="DECLARE CURSOR">
+          <CursorPlan CursorName="open_orders" CursorActualType="FastForward" CursorRequestedType="FastForward" CursorConcurrency="Read Only" ForwardOnly="true">
             <Operation OperationType="PopulateQuery">
               <QueryPlan>
-                <RelOp PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="5">
-                  <TableScan><Object Table="[SourceRows]" /></TableScan>
+                <RelOp PhysicalOp="Clustered Index Insert" LogicalOp="Insert" EstimateRows="40" EstimatedTotalSubtreeCost="0.05">
+                  <OutputList />
+                  <Update>
+                    <Object Database="[tempdb]" Index="[CWT_PrimaryKey]" Storage="RowStore" />
+                    <RelOp PhysicalOp="Sort" LogicalOp="Distinct Sort" EstimateRows="40" EstimatedTotalSubtreeCost="0.04">
+                      <OutputList />
+                      <Sort Distinct="1">
+                        <OrderBy>
+                          <OrderByColumn Ascending="1">
+                            <ColumnReference Database="[Shop]" Schema="[dbo]" Table="[Orders]" Column="CustomerID" />
+                          </OrderByColumn>
+                        </OrderBy>
+                        <RelOp PhysicalOp="Clustered Index Scan" LogicalOp="Clustered Index Scan" EstimateRows="120" EstimatedTotalSubtreeCost="0.025">
+                          <OutputList />
+                          <IndexScan Ordered="0">
+                            <Object Database="[Shop]" Schema="[dbo]" Table="[Orders]" Index="[PK_Orders]" IndexKind="Clustered" Storage="RowStore" />
+                            <Predicate>
+                              <ScalarOperator ScalarString="[Shop].[dbo].[Orders].[Status]=N&apos;open&apos;" />
+                            </Predicate>
+                          </IndexScan>
+                        </RelOp>
+                      </Sort>
+                    </RelOp>
+                  </Update>
                 </RelOp>
               </QueryPlan>
             </Operation>
             <Operation OperationType="FetchQuery">
               <QueryPlan>
-                <RelOp PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="1">
-                  <TableScan><Object Table="[CursorWorktable]" /></TableScan>
+                <RelOp PhysicalOp="Clustered Index Seek" LogicalOp="Clustered Index Seek" EstimateRows="1" EstimatedTotalSubtreeCost="0.003">
+                  <OutputList />
+                  <IndexScan Ordered="1" ScanDirection="FORWARD">
+                    <Object Database="[tempdb]" Index="[CWT_PrimaryKey]" Storage="RowStore" />
+                    <SeekPredicates>
+                      <SeekPredicateNew>
+                        <SeekKeys>
+                          <Prefix ScanType="EQ">
+                            <RangeColumns><ColumnReference Table="[CWT]" Column="ROWID" /></RangeColumns>
+                            <RangeExpressions><ScalarOperator ScalarString="FETCH_RANGE((0))" /></RangeExpressions>
+                          </Prefix>
+                        </SeekKeys>
+                      </SeekPredicateNew>
+                    </SeekPredicates>
+                  </IndexScan>
                 </RelOp>
               </QueryPlan>
             </Operation>

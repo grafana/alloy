@@ -548,9 +548,10 @@ func TestMatchStageNestedPipelineError(t *testing.T) {
 		selector = "{app=\"loki\"}"
 		action   = "keep"
 
-		stage.timestamp {
-			source = "timestamp"
-			format = ""
+		stage.geoip {
+			db      = "testdata/does-not-exist.mmdb"
+			source  = "ip"
+			db_type = "city"
 		}
 	}
 	`)

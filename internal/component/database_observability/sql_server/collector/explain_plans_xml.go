@@ -38,6 +38,13 @@ type xmlStatements struct {
 	StmtSimple []xmlStmtSimple `xml:"StmtSimple"`
 	StmtCond   []xmlStmtCond   `xml:"StmtCond"`
 	StmtCursor []xmlStmtCursor `xml:"StmtCursor"`
+	// Other collects statement types not modeled above (e.g. StmtReceive), so
+	// the parse error can name the unsupported type.
+	Other []xmlUnknownElement `xml:",any"`
+}
+
+type xmlUnknownElement struct {
+	XMLName xml.Name
 }
 
 type xmlStmtSimple struct {
@@ -52,14 +59,32 @@ type xmlCondition struct {
 	QueryPlan xmlQueryPlan `xml:"QueryPlan"`
 }
 
+// xmlStmtCursor models a DECLARE CURSOR statement, whose plan is split across
+// cursor operations: PopulateQuery runs the cursor's query and inserts the
+// result into a tempdb worktable, and FetchQuery reads rows back from that
+// worktable (or, for dynamic cursors, straight from the base tables).
 type xmlStmtCursor struct {
-	Operations []xmlCursorOperation `xml:"CursorPlan>Operation"`
+	CursorPlan xmlCursorPlan `xml:"CursorPlan"`
+}
+
+type xmlCursorPlan struct {
+	CursorName string               `xml:"CursorName,attr"`
+	Operations []xmlCursorOperation `xml:"Operation"`
 }
 
 type xmlCursorOperation struct {
-	Type      *string      `xml:"OperationType,attr"`
-	QueryPlan xmlQueryPlan `xml:"QueryPlan"`
+	OperationType string       `xml:"OperationType,attr"`
+	QueryPlan     xmlQueryPlan `xml:"QueryPlan"`
 }
+
+const (
+	cursorOperationPopulate = "PopulateQuery"
+	cursorOperationFetch    = "FetchQuery"
+	// cursorWorktableIndex is the index of the tempdb worktable backing a
+	// cursor. Showplan identifies the worktable only by this index: its
+	// <Object> carries no Table attribute.
+	cursorWorktableIndex = "CWT_PrimaryKey"
+)
 
 type xmlQueryPlan struct {
 	RelOp *xmlRelOp `xml:"RelOp"`
@@ -209,6 +234,8 @@ func newExplainPlanOutputFromShowPlanXML(showPlanXML []byte) (*database_observab
 		rootRelOp = stmts.StmtCond[0].Condition.QueryPlan.RelOp
 	case len(stmts.StmtCursor) > 0:
 		return cursorToExplainPlanNode(stmts.StmtCursor[0])
+	case len(stmts.Other) > 0:
+		return nil, fmt.Errorf("unsupported showplan statement type %q", stmts.Other[0].XMLName.Local)
 	default:
 		return nil, fmt.Errorf("showplan xml has no statements")
 	}
@@ -220,32 +247,68 @@ func newExplainPlanOutputFromShowPlanXML(showPlanXML []byte) (*database_observab
 	return &node, nil
 }
 
+// cursorToExplainPlanNode joins a cursor's populate and fetch plans into one
+// tree that follows the data: the populate plan, which does the base-table
+// work, becomes a child of the fetch-plan operator reading the worktable it
+// fills. RefreshQuery operations are ignored.
 func cursorToExplainPlanNode(stmt xmlStmtCursor) (*database_observability.ExplainPlanNode, error) {
-	// Each cursor operation has its own RelOp tree. Keep the operation name
-	// around that tree so populate and fetch plans remain distinguishable.
-	cursor := "Cursor"
-	node := database_observability.ExplainPlanNode{
-		Operation: database_observability.ExplainPlanOutputOperationUnknown,
-		Details: database_observability.ExplainPlanNodeDetails{
-			UnrecognizedOperator: &cursor,
-		},
-	}
-	for _, operation := range stmt.Operations {
+	var populate, fetch *database_observability.ExplainPlanNode
+	for _, operation := range stmt.CursorPlan.Operations {
 		if operation.QueryPlan.RelOp == nil {
 			continue
 		}
-		node.Children = append(node.Children, database_observability.ExplainPlanNode{
-			Operation: database_observability.ExplainPlanOutputOperationUnknown,
-			Details: database_observability.ExplainPlanNodeDetails{
-				UnrecognizedOperator: operation.Type,
-			},
-			Children: []database_observability.ExplainPlanNode{relOpToExplainPlanNode(*operation.QueryPlan.RelOp)},
-		})
+		switch {
+		case operation.OperationType == cursorOperationPopulate && populate == nil:
+			node := relOpToExplainPlanNode(*operation.QueryPlan.RelOp)
+			populate = &node
+		case operation.OperationType == cursorOperationFetch && fetch == nil:
+			node := relOpToExplainPlanNode(*operation.QueryPlan.RelOp)
+			fetch = &node
+		}
 	}
-	if len(node.Children) == 0 {
+
+	worktable := "cursor worktable"
+	if stmt.CursorPlan.CursorName != "" {
+		worktable = fmt.Sprintf("%s (cursor worktable)", stmt.CursorPlan.CursorName)
+	}
+
+	switch {
+	case populate == nil && fetch == nil:
 		return nil, fmt.Errorf("showplan xml cursor has no operation plans")
+	case populate == nil:
+		labelCursorWorktable(fetch, worktable)
+		return fetch, nil
+	case fetch == nil:
+		labelCursorWorktable(populate, worktable)
+		return populate, nil
 	}
-	return &node, nil
+
+	labelCursorWorktable(populate, worktable)
+	reader := labelCursorWorktable(fetch, worktable)
+	if reader == nil {
+		// Without a worktable read there is nothing to attach the populate
+		// plan to; it alone carries the cursor's base-table work.
+		return populate, nil
+	}
+	reader.Children = append(reader.Children, *populate)
+	return fetch, nil
+}
+
+// labelCursorWorktable sets TableName to name on every node in the tree that
+// writes or reads the cursor worktable, and returns the first one found (in
+// pre-order), or nil if there is none.
+func labelCursorWorktable(node *database_observability.ExplainPlanNode, name string) *database_observability.ExplainPlanNode {
+	var first *database_observability.ExplainPlanNode
+	if node.Details.TableName == nil && node.Details.KeyUsed != nil && *node.Details.KeyUsed == cursorWorktableIndex {
+		node.Details.TableName = &name
+		first = node
+	}
+	for i := range node.Children {
+		if found := labelCursorWorktable(&node.Children[i], name); first == nil {
+			first = found
+		}
+	}
+	return first
 }
 
 func relOpToExplainPlanNode(op xmlRelOp) database_observability.ExplainPlanNode {

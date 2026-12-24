@@ -435,8 +435,10 @@ func TestNewPipelineStopsOnFailure(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
 	cfgs := loadConfig(`
-	stage.drop {
-		expression = "[unclosed"
+	stage.geoip {
+		db      = "testdata/does-not-exist.mmdb"
+		source  = "ip"
+		db_type = "city"
 	}
 	stage.match {
 		selector = "{app=\"x\"}"

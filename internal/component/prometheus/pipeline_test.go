@@ -22,7 +22,7 @@ import (
 	"github.com/grafana/alloy/internal/component/prometheus"
 	"github.com/grafana/alloy/internal/component/prometheus/appenders"
 	"github.com/grafana/alloy/internal/component/prometheus/relabel"
-	"github.com/grafana/alloy/internal/component/prometheus/remotewrite"
+	"github.com/grafana/alloy/internal/component/prometheus/remote_write"
 	"github.com/grafana/alloy/internal/component/prometheus/scrape"
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/internal/service/labelstore"
@@ -391,7 +391,7 @@ func newRemoteWritePipeline(t testing.TB, logger *slog.Logger, numberOfRemoteWri
 		rwAppendables = append(rwAppendables, rwAppendable)
 	}
 	pipelineAppendable := prometheus.NewFanout(rwAppendables, "", promclient.DefaultRegisterer, ls)
-	scrapeInterceptor := scrape.NewInterceptor("prometheus.scrape.test", noopDebugDataPublisher{}, pipelineAppendable)
+	scrapeInterceptor := scrape.NewInterceptor("prometheus.scrape.test", noopDebugDataPublisher{}, true, pipelineAppendable)
 
 	return scrapeInterceptor, ls, func() {
 		pipelineAppendable.Clear()
@@ -406,7 +406,7 @@ func newRelabelPipeline(t testing.TB, logger *slog.Logger, destination storage.A
 	rwAppendable := newRemoteWriteComponent(t, logger, ls, destAppendable)
 	relabelAppendable := newRelabelComponent(t, logger, []storage.AppendableV2{rwAppendable}, ls)
 	pipelineAppendable := prometheus.NewFanout([]storage.AppendableV2{relabelAppendable}, "", promclient.DefaultRegisterer, ls)
-	scrapeInterceptor := scrape.NewInterceptor("prometheus.scrape.test", noopDebugDataPublisher{}, pipelineAppendable)
+	scrapeInterceptor := scrape.NewInterceptor("prometheus.scrape.test", noopDebugDataPublisher{}, true, pipelineAppendable)
 
 	return scrapeInterceptor, ls, func() {
 		pipelineAppendable.Clear()
@@ -427,7 +427,7 @@ func newRemoteWriteComponent(t testing.TB, logger *slog.Logger, ls labelstore.La
 		walStorage.Close()
 	})
 
-	return remotewrite.NewInterceptor("prometheus.remote_write.test", &atomic.Bool{}, noopDebugDataPublisher{}, ls, store)
+	return remote_write.NewInterceptor("prometheus.remote_write.test", &atomic.Bool{}, noopDebugDataPublisher{}, ls, store)
 }
 
 type testStorage struct {
@@ -450,8 +450,8 @@ func (t testStorage) Close() error {
 	return nil
 }
 
-func (t testStorage) AppenderV2(_ context.Context) storage.AppenderV2 {
-	panic("AppenderV2 not implemented")
+func (t testStorage) AppenderV2(ctx context.Context) storage.AppenderV2 {
+	return t.destination.AppenderV2(ctx)
 }
 
 func newRelabelComponent(t testing.TB, logger *slog.Logger, forwardTo []storage.AppendableV2, ls labelstore.LabelStore) storage.AppendableV2 {

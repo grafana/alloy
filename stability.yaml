@@ -205,12 +205,12 @@ components:
       details.
     expires: 2027-01-28
   - name: otelcol.receiver.fluentforward
-    stability: experimental
+    stability: public-preview
     reason: |-
-      Upstream OpenTelemetry Collector component fluentforwardreceiver is beta.
-      This does not match the current experimental level; review whether it
-      should be public-preview. Added to Alloy in v1.11.0 (2025-09-30). Reason
-      awaiting human review for further details.
+      Upstream OpenTelemetry Collector component fluentforwardreceiver is beta
+      for logs. Added to Alloy as experimental in v1.11.0 (2025-09-30, PR
+      #3925). About 4.4k instances used it over 7 days (2026-11-25 to
+      2026-12-02).
     expires: 2027-03-11
   - name: otelcol.receiver.nginx
     stability: public-preview

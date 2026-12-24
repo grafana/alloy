@@ -4,9 +4,10 @@ metadata:
   name: sql-server-dbo-init
 data:
   init.sql: |
+    -- Binary collation: collector queries must use exact identifier casing.
     IF DB_ID(N'testdb') IS NULL
     BEGIN
-        CREATE DATABASE testdb;
+        CREATE DATABASE testdb COLLATE SQL_Latin1_General_CP850_BIN;
     END
     GO
 

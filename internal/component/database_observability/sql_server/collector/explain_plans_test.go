@@ -147,56 +147,31 @@ func TestExplainPlans_SkipsWhenQueryStoreUnavailable(t *testing.T) {
 }
 
 func TestExplainPlans_EmitsOnFirstSighting(t *testing.T) {
-	for _, test := range []struct {
-		name                string
-		planXML             string
-		wantOperation       database_observability.ExplainPlanOutputOperation
-		wantChildOperations []string
-	}{
-		{
-			name:          "simple",
-			planXML:       simplePlanXML,
-			wantOperation: database_observability.ExplainPlanOutputOperationTableScan,
-		},
-		{
-			name:                "cursor",
-			planXML:             string(loadShowPlanFixture(t, "stmt_cursor")),
-			wantOperation:       database_observability.ExplainPlanOutputOperationUnknown,
-			wantChildOperations: []string{"PopulateQuery", "FetchQuery"},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			defer goleak.VerifyNone(t)
+	defer goleak.VerifyNone(t)
 
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-			require.NoError(t, err)
-			defer db.Close()
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
 
-			lokiClient := loki.NewCollectingHandler()
-			defer lokiClient.Stop()
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
 
-			c := newExplainPlansForTest(t, db, lokiClient, trackerFor(testHash))
-			expectExplainPlans(t, mock, []string{testHash}, []driver.Value{queryHashBytes, test.planXML})
+	c := newExplainPlansForTest(t, db, lokiClient, trackerFor(testHash))
 
-			require.NoError(t, c.collect(t.Context()))
-			require.NoError(t, mock.ExpectationsWereMet())
+	expectExplainPlans(t, mock, []string{testHash}, []driver.Value{queryHashBytes, simplePlanXML})
 
-			require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 20*time.Millisecond)
-			entry := lokiClient.Received()[0]
-			require.Equal(t, model.LabelSet{"op": database_observability.OP_EXPLAIN_PLAN_OUTPUT}, entry.Labels)
-			require.Contains(t, entry.Line, `database="books_store"`)
-			require.Contains(t, entry.Line, `query_hash="0011223344556677"`)
+	require.NoError(t, c.collect(context.Background()))
+	require.NoError(t, mock.ExpectationsWereMet())
 
-			output, err := database_observability.ExtractExplainPlanOutputFromLogMsg(entry)
-			require.NoError(t, err)
-			require.Equal(t, database_observability.ExplainProcessingResultSuccess, output.Metadata.ProcessingResult)
-			require.Equal(t, test.wantOperation, output.Plan.Operation)
-			require.Len(t, output.Plan.Children, len(test.wantChildOperations))
-			for i, operation := range test.wantChildOperations {
-				require.Equal(t, &operation, output.Plan.Children[i].Details.UnrecognizedOperator)
-			}
-		})
-	}
+	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 20*time.Millisecond)
+	entries := lokiClient.Received()
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_EXPLAIN_PLAN_OUTPUT}, entries[0].Labels)
+	require.Contains(t, entries[0].Line, `database="books_store"`)
+	require.Contains(t, entries[0].Line, `query_hash="0011223344556677"`)
+
+	payload := decodedExplainPlanPayload(t, entries[0].Line)
+	require.Contains(t, payload, `"processingResult":"success"`)
+	require.Contains(t, payload, `"operation":"Table Scan"`)
 }
 
 func TestExplainPlans_ReadsPlanCacheOnReadOnlyReplica(t *testing.T) {

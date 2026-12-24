@@ -28,7 +28,7 @@ func TestQueryMarkers(t *testing.T) {
 		"server permissions":                      selectMyServerPermissionsQuery,
 		"query store rows":                        selectQueryStoreHasRowsQuery,
 		"databases":                               fmt.Sprintf(selectDatabasesTemplate, "('master', 'model')"),
-		"tables":                                  fmt.Sprintf(selectTablesTemplate, "('sys', 'information_schema')"),
+		"tables":                                  fmt.Sprintf(selectTablesTemplate, "('sys', 'INFORMATION_SCHEMA')"),
 		"columns":                                 fmt.Sprintf(selectColumnsTemplate, "('table', 'quote''s table')"),
 		"indexes":                                 fmt.Sprintf(selectIndexesTemplate, "('table', 'quote''s table')"),
 		"foreign keys":                            fmt.Sprintf(selectForeignKeysTemplate, "('table', 'quote''s table')"),
@@ -50,6 +50,23 @@ func TestQueryMarkers(t *testing.T) {
 		"tempdb space usage":                      selectTempdbSpaceUsage,
 	} {
 		t.Run(name, func(t *testing.T) { requireQueryMarker(t, query) })
+	}
+}
+
+// OBJECT_NAME(...) in the filter or the ordering is evaluated against every row
+// of the schema for each listed table name, which exceeded the query timeout on
+// schemas with thousands of tables. The statements must filter on o.name.
+func TestSchemaQueriesFilterOnObjectName(t *testing.T) {
+	for name, template := range map[string]string{
+		"columns":      selectColumnsTemplate,
+		"indexes":      selectIndexesTemplate,
+		"foreign keys": selectForeignKeysTemplate,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, afterWhere, found := strings.Cut(template, "WHERE s.name = @p1 AND o.name IN %s")
+			require.True(t, found)
+			require.NotContains(t, afterWhere, "OBJECT_NAME(")
+		})
 	}
 }
 

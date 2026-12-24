@@ -11,6 +11,7 @@ import (
 	"github.com/grafana/alloy/internal/component/otelcol/extension"
 	"github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/converter/internal/common"
+	"github.com/grafana/alloy/syntax/alloytypes"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componentstatus"
 	"go.opentelemetry.io/collector/config/configgrpc"
@@ -45,7 +46,7 @@ func (otlpExporterConverter) ConvertAndAppend(state *State, id componentstatus.I
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		case extension.ExtensionHandler:
 			queue := cfg.(*otlpexporter.Config).QueueConfig.GetOrInsertDefault()
-			ext := state.LookupExtension(*queue.StorageID)
+			ext := state.LookupExtension(queue.StorageID.Get().ComponentID())
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		}
 		return val
@@ -100,9 +101,9 @@ func toQueueArguments(cfg configoptional.Optional[exporterhelper.QueueBatchConfi
 		Sizer:           string(sizer),
 	}
 
-	if queueCfg.StorageID != nil {
+	if queueCfg.StorageID.HasValue() {
 		q.Storage = &extension.ExtensionHandler{
-			ID: *queueCfg.StorageID,
+			ID: queueCfg.StorageID.Get().ComponentID(),
 		}
 	}
 
@@ -207,10 +208,12 @@ func toKeepaliveClientArguments(cfg *configgrpc.KeepaliveClientConfig) *otelcol.
 	}
 }
 
-func toHeadersMap(cfg configopaque.MapList) map[string]string {
-	res := make(map[string]string, len(cfg))
+func toHeadersMap(cfg configopaque.MapList) map[string]alloytypes.OptionalSecret {
+	res := make(map[string]alloytypes.OptionalSecret, len(cfg))
 	cfg.Iter(func(k string, v configopaque.String) bool {
-		res[k] = string(v)
+		// Default to non-secret so that the converted configuration includes
+		// the actual value instead of (secret).
+		res[k] = alloytypes.OptionalSecret{IsSecret: false, Value: string(v)}
 		return true
 	})
 	return res

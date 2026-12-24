@@ -1,24 +1,26 @@
 package metric
 
-// NOTE: This code is copied from Promtail (07cbef92268aecc0f20d1791a6df390c2df5c072) with changes kept to the minimum.
-
 import (
 	"testing"
 	"time"
 
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/alloy/syntax"
 )
 
 func TestHistogramExpiration(t *testing.T) {
 	t.Parallel()
 	cfg := &HistogramConfig{
-		Description: "HELP ME!!!!!",
-		MaxIdle:     1 * time.Second,
+		Common: CommonConfig{
+			Description: "HELP ME!!!!!",
+			MaxIdle:     1 * time.Second,
+		},
 	}
 
-	hist, err := NewHistograms("test1", cfg)
-	assert.Nil(t, err)
+	hist := NewHistograms("test1", cfg)
 
 	// Create a label and increment the histogram
 	lbl1 := model.LabelSet{}
@@ -40,4 +42,95 @@ func TestHistogramExpiration(t *testing.T) {
 	collect(hist)
 	assert.NotContains(t, hist.metrics, lbl1.Fingerprint())
 	assert.Contains(t, hist.metrics, lbl2.Fingerprint())
+}
+
+func TestUnmarshalHistogramConfig(t *testing.T) {
+	type testCase struct {
+		name      string
+		cfg       string
+		expectErr bool
+	}
+
+	tests := []testCase{
+		{
+			name: "valid buckets",
+			cfg: `
+				name    = "hist"
+				buckets = [0.1, 0.5, 1]
+			`,
+		},
+		{
+			name: "single bucket",
+			cfg: `
+				name    = "hist"
+				buckets = [1]
+			`,
+		},
+		{
+			name: "empty buckets",
+			cfg: `
+				name    = "hist"
+				buckets = []
+			`,
+		},
+		{
+			name: "empty name",
+			cfg: `
+				name    = ""
+				buckets = [0.1, 0.5, 1]
+			`,
+			expectErr: true,
+		},
+		{
+			name: "missing name",
+			cfg: `
+				buckets = [0.1, 0.5, 1]
+			`,
+			expectErr: true,
+		},
+		{
+			name: "missing buckets",
+			cfg: `
+				name = "hist"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "max idle duration below 1s",
+			cfg: `
+				name              = "hist"
+				buckets           = [0.1, 0.5, 1]
+				max_idle_duration = "500ms"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "unsorted buckets",
+			cfg: `
+				name    = "hist"
+				buckets = [1, 0.5]
+			`,
+			expectErr: true,
+		},
+		{
+			name: "duplicate buckets",
+			cfg: `
+				name    = "hist"
+				buckets = [0.5, 0.5]
+			`,
+			expectErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cfg HistogramConfig
+			err := syntax.Unmarshal([]byte(tt.cfg), &cfg)
+			if tt.expectErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }

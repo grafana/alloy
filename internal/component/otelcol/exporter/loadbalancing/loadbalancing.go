@@ -26,6 +26,7 @@ import (
 	"github.com/grafana/alloy/internal/component/otelcol/exporter"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/alloytypes"
 )
 
 func init() {
@@ -420,12 +421,12 @@ type GRPCClientArguments struct {
 	TLS       otelcol.TLSClientArguments        `alloy:"tls,block,optional"`
 	Keepalive *otelcol.KeepaliveClientArguments `alloy:"keepalive,block,optional"`
 
-	ReadBufferSize  units.Base2Bytes  `alloy:"read_buffer_size,attr,optional"`
-	WriteBufferSize units.Base2Bytes  `alloy:"write_buffer_size,attr,optional"`
-	WaitForReady    bool              `alloy:"wait_for_ready,attr,optional"`
-	Headers         map[string]string `alloy:"headers,attr,optional"`
-	BalancerName    string            `alloy:"balancer_name,attr,optional"`
-	Authority       string            `alloy:"authority,attr,optional"`
+	ReadBufferSize  units.Base2Bytes                     `alloy:"read_buffer_size,attr,optional"`
+	WriteBufferSize units.Base2Bytes                     `alloy:"write_buffer_size,attr,optional"`
+	WaitForReady    bool                                 `alloy:"wait_for_ready,attr,optional"`
+	Headers         map[string]alloytypes.OptionalSecret `alloy:"headers,attr,optional"`
+	BalancerName    string                               `alloy:"balancer_name,attr,optional"`
+	Authority       string                               `alloy:"authority,attr,optional"`
 
 	// Auth is a binding to an otelcol.auth.* component extension which handles
 	// authentication.
@@ -443,7 +444,7 @@ func (args *GRPCClientArguments) Convert() (*otelconfiggrpc.ClientConfig, error)
 
 	opaqueHeaders := configopaque.MapList{}
 	for headerName, headerVal := range args.Headers {
-		opaqueHeaders.Set(headerName, configopaque.String(headerVal))
+		opaqueHeaders.Set(headerName, configopaque.String(headerVal.Value))
 	}
 
 	// Configure the authentication if args.Auth is set.
@@ -495,7 +496,7 @@ func (args *GRPCClientArguments) Extensions() map[otelcomponent.ID]otelcomponent
 // SetToDefault implements syntax.Defaulter.
 func (args *GRPCClientArguments) SetToDefault() {
 	*args = GRPCClientArguments{
-		Headers:         map[string]string{},
+		Headers:         map[string]alloytypes.OptionalSecret{},
 		Compression:     otelcol.CompressionTypeGzip,
 		WriteBufferSize: 512 * 1024,
 		BalancerName:    otelcol.DefaultBalancerName,

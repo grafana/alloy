@@ -1,10 +1,10 @@
 package process
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"sync"
 	"time"
 
@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/livedebugging"
 	"github.com/grafana/alloy/internal/service/lokipipelinev2"
+	"github.com/grafana/alloy/syntax"
 )
 
 func init() {
@@ -38,6 +39,13 @@ type Arguments struct {
 	Stages    []stages.StageConfig `alloy:"stage,enum,optional"`
 }
 
+var _ syntax.Validator = (*Arguments)(nil)
+
+// Validate implements syntax.Validator.
+func (a *Arguments) Validate() error {
+	return stages.ValidateStages(a.Stages)
+}
+
 // Exports exposes the receiver that can be used to send log entries to
 // loki.process.
 type Exports struct {
@@ -57,8 +65,8 @@ type Component struct {
 	debugDataPublisher livedebugging.DebugDataPublisher
 	pipelineV2Enabled  bool
 
-	mut    sync.RWMutex
-	stages []stages.StageConfig
+	mut           sync.RWMutex
+	encodedStages []byte
 
 	// Pipeline v1.
 	processOut loki.LogsReceiver
@@ -186,9 +194,11 @@ func (c *Component) updateV1(newArgs Arguments) error {
 	// https://github.com/grafana/alloy/issues/4953.
 	defer c.fanout.UpdateChildren(newArgs.ForwardTo)
 
+	changed, encoded := stagesChanged(c.encodedStages, newArgs.Stages)
+
 	// We want to create a new pipeline if the config changed or if this is the
 	// first load. This will allow a component with no stages to function properly.
-	if stagesChanged(c.stages, newArgs.Stages) || c.stages == nil {
+	if changed || c.pipeline == nil {
 		pipeline, err := stages.NewPipeline(c.opts.Logger, newArgs.Stages, c.opts.Registerer, c.opts.MinStability)
 		if err != nil {
 			return err
@@ -200,7 +210,7 @@ func (c *Component) updateV1(newArgs Arguments) error {
 		}
 
 		c.pipeline = pipeline
-		c.stages = newArgs.Stages
+		c.encodedStages = encoded
 		c.pipeline.Start(c.processIn.Chan(), c.processOut.Chan())
 	}
 
@@ -210,7 +220,9 @@ func (c *Component) updateV1(newArgs Arguments) error {
 func (c *Component) updateV2(newArgs Arguments) error {
 	c.fanoutV2.UpdateChildren(newArgs.ForwardTo)
 
-	if stagesChanged(c.stages, newArgs.Stages) || c.pipelineV2 == nil {
+	changed, encoded := stagesChanged(c.encodedStages, newArgs.Stages)
+
+	if changed || c.pipelineV2 == nil {
 		pipeline, err := stages.NewPipelineV2(c.opts.Logger, c.opts.Registerer, c.opts.MinStability, newArgs.Stages, outConsumer{c: c})
 		if err != nil {
 			return err
@@ -224,7 +236,7 @@ func (c *Component) updateV2(newArgs Arguments) error {
 		}
 
 		c.pipelineV2 = pipeline
-		c.stages = newArgs.Stages
+		c.encodedStages = encoded
 	}
 
 	return nil
@@ -286,18 +298,6 @@ func (c *Component) handleIn(ctx context.Context) {
 	}
 }
 
-func stagesChanged(prev, next []stages.StageConfig) bool {
-	if len(prev) != len(next) {
-		return true
-	}
-	for i := range prev {
-		if !reflect.DeepEqual(prev[i], next[i]) {
-			return true
-		}
-	}
-	return false
-}
-
 func (c *Component) LiveDebugging() {}
 
 // outConsumer publishes entries leaving the v2 pipeline to live debugging and
@@ -346,4 +346,21 @@ func formatDebugEntry(prefix string, labels model.LabelSet, e push.Entry) string
 		labels.String(),
 		string(structuredMetadata),
 	)
+}
+
+// stagesChanged reports whether next differs from the stages encoded as prev,
+// and returns the encoding of next to store.
+func stagesChanged(prev []byte, next []stages.StageConfig) (bool, []byte) {
+	encoded, err := encodeStages(next)
+	if err != nil {
+		return true, nil
+	}
+	return !bytes.Equal(prev, encoded), encoded
+}
+
+func encodeStages(s []stages.StageConfig) ([]byte, error) {
+	type config struct {
+		Stages []stages.StageConfig `alloy:"stage,enum,optional"`
+	}
+	return syntax.Marshal(config{Stages: s})
 }
