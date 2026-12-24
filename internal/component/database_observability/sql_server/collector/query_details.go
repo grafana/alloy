@@ -56,10 +56,9 @@ type QueryDetails struct {
 	// was last emitted for a (database, query_hash), used to throttle logging
 	// to at most one emission per EmitInterval per query.
 	lastEmittedAt map[queryMetricsKey]time.Time
-	// unvalidated tracks queries whose parsed tables were emitted before schema
-	// collection populated the database in tableRegistry, so they can be
-	// re-emitted once when the database schema becomes available.
-	unvalidated map[queryMetricsKey]struct{}
+	// unvalidated tracks the schemas that were unavailable when a query's
+	// parsed tables were emitted, so the query can retry when any of them appears.
+	unvalidated map[queryMetricsKey]map[string]struct{}
 
 	// now allows overriding time.Now() in tests.
 	now func() time.Time
@@ -86,7 +85,7 @@ func NewQueryDetails(args QueryDetailsArguments) (*QueryDetails, error) {
 			sqllexer.WithKeepIdentifierQuotation(true),
 		),
 		lastEmittedAt: map[queryMetricsKey]time.Time{},
-		unvalidated:   map[queryMetricsKey]struct{}{},
+		unvalidated:   map[queryMetricsKey]map[string]struct{}{},
 		now:           time.Now,
 		logger:        args.Logger.With("collector", QueryDetailsCollector),
 		running:       &atomic.Bool{},
@@ -152,9 +151,10 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 	database := target.database
 
 	hashes := c.tracker.GetQueryHashes(database)
+	now := c.now()
 	if len(hashes) == 0 {
 		// query_metrics is enabled but nothing is tracked yet: emit nothing.
-		c.pruneThrottle(nil)
+		c.pruneThrottle(now)
 		return nil
 	}
 
@@ -167,11 +167,7 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 		return err
 	}
 
-	now := c.now()
-
-	// seen collects every (database, query_hash) returned this cycle, including
-	// throttled ones, so pruneThrottle only drops queries that truly left Query
-	// Store rather than those merely skipped by the throttle.
+	// seen collects every (database, query_hash) returned this cycle, including throttled ones. One hash can map to multiple query_text_id rows.
 	seen := map[queryMetricsKey]struct{}{}
 
 	err = withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
@@ -203,15 +199,16 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 			seen[key] = struct{}{}
 
 			if last, ok := c.lastEmittedAt[key]; ok && now.Sub(last) < database_observability.EmitInterval {
-				if _, pending := c.unvalidated[key]; !pending || !c.tableRegistry.HasDatabase(database) {
+				missingSchemas, pending := c.unvalidated[key]
+				if !pending || !c.anySchemaAvailable(database, missingSchemas) {
 					continue
 				}
 			}
 
-			pendingValidation := c.emit(database, queryHash, queryText)
+			missingSchemas := c.emit(database, queryHash, queryText)
 			c.lastEmittedAt[key] = now
-			if pendingValidation {
-				c.unvalidated[key] = struct{}{}
+			if len(missingSchemas) > 0 {
+				c.unvalidated[key] = missingSchemas
 			} else {
 				delete(c.unvalidated, key)
 			}
@@ -226,20 +223,19 @@ func (c *QueryDetails) collect(ctx context.Context) error {
 		return err
 	}
 
-	c.pruneThrottle(seen)
+	c.pruneThrottle(now)
 	return nil
 }
 
 // emit strips comments and obfuscates literals while preserving the query's
 // structure, then emits the query_association and query_parsed_table_names_v2 logs.
-// It returns true when parsed tables were emitted without schema data for the
-// database, indicating the query should be re-emitted once schema collection
-// populates tableRegistry.
-func (c *QueryDetails) emit(database, queryHash, queryText string) bool {
+// It returns schemas that were unavailable during validation, so the query can
+// be re-emitted once schema collection populates tableRegistry.
+func (c *QueryDetails) emit(database, queryHash, queryText string) map[string]struct{} {
 	commentFree, err := stripSQLServerComments(queryText)
 	if err != nil {
 		c.logger.Warn("failed to sanitize query text", "database", database, "query_hash", queryHash, "err", err)
-		return false
+		return nil
 	}
 	statementText := strings.TrimSpace(stripSQLServerParameterDeclarations(commentFree))
 
@@ -253,18 +249,24 @@ func (c *QueryDetails) emit(database, queryHash, queryText string) bool {
 	_, metadata, err := c.normalizer.Normalize(statementText, sqllexer.WithDBMS(sqllexer.DBMSSQLServer))
 	if err != nil {
 		c.logger.Warn("failed to extract tables from query text", "database", database, "query_hash", queryHash, "err", err)
-		return false
+		return nil
 	}
 	if len(metadata.Tables) == 0 {
-		return false
+		return nil
 	}
 
-	hasDatabase := c.tableRegistry != nil && c.tableRegistry.HasDatabase(database)
+	var missingSchemas map[string]struct{}
 	parsedTables := make([]database_observability.ParsedTable, 0, len(metadata.Tables))
 	for _, table := range metadata.Tables {
 		validated := false
 		resolvedTable := table
-		if hasDatabase {
+		if c.tableRegistry != nil {
+			if schemaName, _, _, ok := parseSQLServerTableIdentifier(table); ok && !c.tableRegistry.HasSchema(database, schemaName) {
+				if missingSchemas == nil {
+					missingSchemas = make(map[string]struct{})
+				}
+				missingSchemas[schemaName] = struct{}{}
+			}
 			resolvedTable, validated = c.tableRegistry.IsValid(database, table)
 		}
 		parsedTables = append(parsedTables, database_observability.ParsedTable{
@@ -275,7 +277,7 @@ func (c *QueryDetails) emit(database, queryHash, queryText string) bool {
 	tablesJSON, err := json.Marshal(parsedTables)
 	if err != nil {
 		c.logger.Error("failed to encode parsed tables", "err", err)
-		return false
+		return nil
 	}
 	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
 		logging.LevelInfo,
@@ -283,7 +285,20 @@ func (c *QueryDetails) emit(database, queryHash, queryText string) bool {
 		fmt.Sprintf(`database=%q query_hash=%q tables=%q`, database, queryHash, tablesJSON),
 	)
 
-	return c.tableRegistry != nil && !hasDatabase
+	return missingSchemas
+}
+
+// anySchemaAvailable reports whether at least one previously missing schema is now in the registry.
+func (c *QueryDetails) anySchemaAvailable(database string, missingSchemas map[string]struct{}) bool {
+	if c.tableRegistry == nil {
+		return false
+	}
+	for schema := range missingSchemas {
+		if c.tableRegistry.HasSchema(database, schema) {
+			return true
+		}
+	}
+	return false
 }
 
 func stripSQLServerComments(queryText string) (string, error) {
@@ -494,11 +509,10 @@ func isSQLServerTypeStart(char byte) bool {
 		char == '_'
 }
 
-// pruneThrottle drops throttle entries whose (database, query_hash) was not
-// observed this cycle so the map stays bounded as queries leave Query Store.
-func (c *QueryDetails) pruneThrottle(seen map[queryMetricsKey]struct{}) {
-	for key := range c.lastEmittedAt {
-		if _, ok := seen[key]; !ok {
+// pruneThrottle drops entries whose last emission was at least EmitInterval ago.
+func (c *QueryDetails) pruneThrottle(now time.Time) {
+	for key, last := range c.lastEmittedAt {
+		if now.Sub(last) >= database_observability.EmitInterval {
 			delete(c.lastEmittedAt, key)
 			delete(c.unvalidated, key)
 		}
