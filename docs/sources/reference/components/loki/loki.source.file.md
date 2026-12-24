@@ -195,9 +195,10 @@ If a line grows beyond this limit before a newline is encountered, {{< param "PR
 If the decompression feature is deactivated, the component continuously monitors and tails the files.
 The component remains active after reaching the end of a file, and reads new entries in real-time as they're appended to the file.
 
-Each element in the list of `targets` as a set of key-value pairs called _labels_.
+Each element in the list of `targets` is defined as a set of key-value pairs called _labels_.
 The set of targets can either be _static_, or dynamically provided periodically by a service discovery component.
 The special label `__path__` _must always_ be present and must contain the absolute path of the file to read from.
+The component preserves any other key in a target that doesn't start with `__` (for example, `service_name`, `env`, or `instance`) as a static Loki stream label on each log entry read from that file, and drops internal labels starting with `__`.
 
 <!-- TODO(@tpaschalis) refer to local.file_match -->
 
@@ -220,24 +221,51 @@ The following examples demonstrate how you can collect log entries with `loki.so
 
 ### Static targets
 
-This example collects log entries from the files specified in the targets argument and forwards them to a `loki.write` component.
+This example collects log entries from static file targets, attaches low-cardinality stream labels (`service_name`, `env`, and `instance`), and forwards them to a `loki.write` component.
+`loki.source.file` preserves every key in a target map that doesn't start with `__` as a static stream label on the resulting log entries.
 
 ```alloy
-loki.source.file "tmpfiles" {
+loki.source.file "app_logs" {
   targets    = [
-    {__path__ = "/tmp/foo.txt", "color" = "pink"},
-    {__path__ = "/tmp/bar.txt", "color" = "blue"},
-    {__path__ = "/tmp/baz.txt", "color" = "grey"},
+    {
+      __path__       = "/var/log/postgresql/postgresql.log",
+      "service_name" = "postgresql",
+      "env"          = "production",
+      "instance"     = constants.hostname,
+    },
+    {
+      __path__       = "/var/log/nginx/access.log",
+      "service_name" = "nginx",
+      "env"          = "production",
+      "instance"     = constants.hostname,
+    },
   ]
   forward_to = [loki.write.local.receiver]
 }
 
 loki.write "local" {
   endpoint {
-    url = "loki:3100/api/v1/push"
+    url = "http://loki:3100/loki/api/v1/push"
   }
 }
 ```
+
+### Labels, relabeling, and enrichment
+
+Keep static target labels focused on low-cardinality metadata shared across all lines in a file, such as `service_name`, `job`, `env`, or `instance` (using [`constants`][constants] like `constants.hostname`).
+Avoid adding high-cardinality or unbounded values (such as request IDs or fine-grained error codes) as indexed Loki labels.
+
+To modify labels or extract fields downstream of `loki.source.file`, choose the component that matches what you're changing:
+
+- **[`loki.relabel`][loki.relabel]:** Filter log entries or drop, keep, and rewrite existing stream labels before sending them to Loki.
+- **[`loki.process`][loki.process]:** Parse log line content to extract fields such as `level` or request attributes. Keep indexed stream labels small and bounded (for example, low-cardinality severity levels if needed), and attach higher-cardinality extracted fields as structured metadata with `stage.structured_metadata`.
+- **[`loki.enrich`][loki.enrich]:** Enrich logs with infrastructure or cloud metadata (such as AWS availability zones or instance tags from [`discovery.ec2`][discovery.ec2]) by matching a label on incoming logs against targets from a `discovery.*` component.
+
+[constants]: ../../../stdlib/constants/
+[loki.relabel]: ../loki.relabel/
+[loki.process]: ../loki.process/
+[loki.enrich]: ../loki.enrich/
+[discovery.ec2]: ../../discovery/discovery.ec2/
 
 ### File globbing with `file_match` (recommended)
 
