@@ -212,8 +212,8 @@ type mysqlQueryStatement struct {
 	Host sql.NullString
 }
 
-// mysqlQuerySampleCandidate is a completed statement together with the wait events that were observed while it ran.
-type mysqlQuerySampleCandidate struct {
+// mysqlQuerySample is a completed statement together with the wait events that were observed while it ran.
+type mysqlQuerySample struct {
 	mysqlQueryStatement
 	timestampMilliseconds float64
 	waitEvents            []mysqlQueryWaitEvent
@@ -449,8 +449,8 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 	c.timerBookmarkOverflows = window.overflows
 	c.lastUptime = uptime
 
-	samples := make([]mysqlQuerySampleCandidate, 0)
-	var currentSample mysqlQuerySampleCandidate
+	samples := make([]mysqlQuerySample, 0)
+	var lastThreadID, lastStatementEventID string
 
 	// selectQuerySamples orders by statement thread and event ID, keeping all wait rows for a statement adjacent.
 	for rs.Next() {
@@ -514,16 +514,17 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 			continue
 		}
 
-		if currentSample.ThreadID.String != row.ThreadID.String || currentSample.StatementEventID.String != row.StatementEventID.String {
+		if len(samples) == 0 || lastThreadID != row.ThreadID.String || lastStatementEventID != row.StatementEventID.String {
+			lastThreadID = row.ThreadID.String
+			lastStatementEventID = row.StatementEventID.String
 			serverStartTime := now - uptime
 			endMilliseconds := calculateWallTime(serverStartTime, row.timerEndPicoseconds.Float64,
 				window.overflowsBefore(row.timerEndPicoseconds.Float64))
 			elapsedTime := picosecondsToMilliseconds(row.ElapsedTimePicoseconds.Float64)
-			currentSample = mysqlQuerySampleCandidate{
+			samples = append(samples, mysqlQuerySample{
 				mysqlQueryStatement:   row.mysqlQueryStatement,
 				timestampMilliseconds: endMilliseconds - elapsedTime,
-			}
-			samples = append(samples, currentSample)
+			})
 		}
 
 		if row.wait.eventID.Valid && row.wait.waitTime.Valid {
@@ -548,7 +549,7 @@ func (c *QuerySamples) fetchQuerySamples(ctx context.Context) error {
 	return nil
 }
 
-func (c *QuerySamples) emitSamplesWithLimits(samples []mysqlQuerySampleCandidate) {
+func (c *QuerySamples) emitSamplesWithLimits(samples []mysqlQuerySample) {
 	if c.enablePreClassifiedWaitEvents && c.waitEventCounter != nil {
 		for _, sample := range samples {
 			for _, wait := range sample.waitEvents {
@@ -564,7 +565,7 @@ func (c *QuerySamples) emitSamplesWithLimits(samples []mysqlQuerySampleCandidate
 		return
 	}
 
-	slices.SortFunc(samples, func(a, b mysqlQuerySampleCandidate) int {
+	slices.SortFunc(samples, func(a, b mysqlQuerySample) int {
 		if diff := cmp.Compare(b.ElapsedTimePicoseconds.Float64, a.ElapsedTimePicoseconds.Float64); diff != 0 {
 			return diff
 		}
@@ -608,7 +609,7 @@ func (c *QuerySamples) emitSamplesWithLimits(samples []mysqlQuerySampleCandidate
 	}
 }
 
-func (c *QuerySamples) emitSample(sample mysqlQuerySampleCandidate) {
+func (c *QuerySamples) emitSample(sample mysqlQuerySample) {
 	timestamp := int64(millisecondsToNanoseconds(sample.timestampMilliseconds))
 	c.entryHandler.Chan() <- database_observability.BuildLokiEntryWithTimestamp(
 		logging.LevelInfo,
