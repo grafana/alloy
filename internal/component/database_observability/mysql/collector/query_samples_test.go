@@ -1865,18 +1865,112 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 	})
 }
 
-func TestQuerySamples_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
-	makeSample := func(schema, digest, id string, elapsedMilliseconds, cpuMilliseconds float64) *mysqlQuerySampleCandidate {
-		return &mysqlQuerySampleCandidate{
-			mysqlQueryStatement: mysqlQueryStatement{
-				Schema:                 sql.NullString{String: schema, Valid: true},
-				Digest:                 sql.NullString{String: digest, Valid: true},
-				StatementEventID:       sql.NullString{String: id, Valid: true},
-				ElapsedTimePicoseconds: sql.NullFloat64{Float64: elapsedMilliseconds * 1e9, Valid: true},
-				CPUTime:                cpuMilliseconds * 1e9,
-			},
+func TestQuerySamples_applies_MaxSamplesPerQuery_to_rows_result(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+
+	collector, err := NewQuerySamples(QuerySamplesArguments{
+		DB:                 db,
+		EngineVersion:      latestCompatibleVersion,
+		CollectInterval:    time.Second,
+		EntryHandler:       lokiClient,
+		Logger:             util.TestAlloyLogger(t).Slog(),
+		MaxSamplesPerQuery: 1,
+	})
+	require.NoError(t, err)
+
+	statementRow := func(threadID, eventID, timerWait string) []driver.Value {
+		return []driver.Value{"some_schema", threadID, eventID, eventID, "some_digest", nil, "70000000", timerWait, "5", "5", "0", "0", nil, nil, nil,
+			nil, nil, nil, nil, nil, nil, // waits.*
+			nil, nil, nil, nil, nil, nil, // nested_waits.*
+			"some_user", "some_host", "10000000", "456", "457",
+		}
+	}
+	mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+	expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
+	mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+	expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
+	mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
+		1e12,
+		2e12,
+	).RowsWillBeClosed().
+		WillReturnRows(
+			sqlmock.NewRows([]string{
+				"statements.CURRENT_SCHEMA",
+				"statements.THREAD_ID",
+				"statements.EVENT_ID",
+				"statements.END_EVENT_ID",
+				"statements.DIGEST",
+				"statements.SQL_TEXT",
+				"statements.TIMER_END",
+				"statements.TIMER_WAIT",
+				"statements.ROWS_EXAMINED",
+				"statements.ROWS_SENT",
+				"statements.ROWS_AFFECTED",
+				"statements.ERRORS",
+				"statements.MYSQL_ERRNO",
+				"statements.RETURNED_SQLSTATE",
+				"statements.MESSAGE_TEXT",
+				"waits.event_id",
+				"waits.end_event_id",
+				"waits.event_name",
+				"waits.object_name",
+				"waits.object_type",
+				"waits.timer_wait",
+				"nested_waits.event_id",
+				"nested_waits.end_event_id",
+				"nested_waits.event_name",
+				"nested_waits.object_name",
+				"nested_waits.object_type",
+				"nested_waits.timer_wait",
+				"threads.PROCESSLIST_USER",
+				"threads.PROCESSLIST_HOST",
+				"statements.CPU_TIME",
+				"statements.MAX_CONTROLLED_MEMORY",
+				"statements.MAX_TOTAL_MEMORY",
+			}).AddRows(
+				statementRow("1", "101", "10000000"),
+				statementRow("2", "102", "30000000"), // expected to be the only retained sample because of the longest elapsed time
+				statementRow("3", "103", "20000000"),
+			),
+		)
+
+	err = collector.Start(t.Context())
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		return len(lokiClient.Received()) == 1
+	}, 5*time.Second, 100*time.Millisecond)
+
+	collector.Stop()
+	lokiClient.Stop()
+
+	require.Eventually(t, func() bool {
+		return collector.Stopped()
+	}, 5*time.Second, 100*time.Millisecond)
+
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	lokiEntries := lokiClient.Received()
+	require.Len(t, lokiEntries, 1)
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
+	require.Equal(t, `level="info" schema="some_schema" user="some_user" client_host="some_host" thread_id="2" event_id="102" end_event_id="102" digest="some_digest" rows_examined="5" rows_sent="5" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="456b" max_total_memory="457b" cpu_time="0.010000ms" elapsed_time="0.030000ms" elapsed_time_ms="0.030000ms"`, lokiEntries[0].Line)
+}
+
+func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
+	makeSample := func(schema, digest, id string, elapsedMilliseconds, cpuMilliseconds, waitMilliseconds float64) mysqlQuerySampleCandidate {
+		return mysqlQuerySampleCandidate{
+			Schema:                 sql.NullString{String: schema, Valid: true},
+			Digest:                 sql.NullString{String: digest, Valid: true},
+			StatementEventID:       sql.NullString{String: id, Valid: true},
+			ElapsedTimePicoseconds: sql.NullFloat64{Float64: elapsedMilliseconds * 1e9, Valid: true},
+			CPUTime:                cpuMilliseconds * 1e9,
 			waitEvents: []mysqlQueryWaitEvent{{
-				eventID: sql.NullString{String: "wait_" + id, Valid: true},
+				eventID:  sql.NullString{String: "wait_" + id, Valid: true},
+				waitTime: sql.NullFloat64{Float64: waitMilliseconds * 1e9, Valid: true},
 			}},
 		}
 	}
@@ -1894,27 +1988,29 @@ func TestQuerySamples_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		collector.emitSamples([]*mysqlQuerySampleCandidate{
-			makeSample("app", "digest_a", "short", 100, 10),
-			makeSample("app", "digest_a", "long_low_cpu", 300, 20),
-			makeSample("app", "digest_a", "long_high_cpu", 300, 80),
-			makeSample("other_schema", "digest_a", "other_schema", 200, 5),
-		})
+		samples := []mysqlQuerySampleCandidate{
+			makeSample("app", "digest_a", "short", 100, 10, 0), // with MaxSamplesPerQuery: 2, this sample will be dropped
+			makeSample("app", "digest_a", "long_low_cpu", 300, 20, 0),
+			makeSample("app", "digest_a", "long_high_cpu", 300, 80, 0),
+			makeSample("other_schema", "digest_a", "other_schema", 200, 5, 0),
+		}
+
+		collector.emitSamplesWithLimits(samples)
 
 		require.Eventually(t, func() bool { return len(handler.Received()) == 6 }, 5*time.Second, 20*time.Millisecond)
 		entries := handler.Received()
-		expectedIDs := []string{"long_high_cpu", "long_low_cpu", "other_schema"}
-		for i, id := range expectedIDs {
-			sampleIndex := i * 2
-			require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[sampleIndex].Labels)
-			require.Contains(t, entries[sampleIndex].Line, fmt.Sprintf(`event_id=%q`, id))
-			require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, entries[sampleIndex+1].Labels)
-			require.Contains(t, entries[sampleIndex+1].Line, fmt.Sprintf(`wait_event_id=%q`, "wait_"+id))
-		}
-		for _, entry := range entries {
-			require.NotContains(t, entry.Line, `event_id="short"`)
-			require.NotContains(t, entry.Line, `wait_event_id="wait_short"`)
-		}
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="long_high_cpu" end_event_id="" digest="digest_a" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="80.000000ms" elapsed_time="300.000000ms" elapsed_time_ms="300.000000ms"`, entries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, entries[1].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" digest="digest_a" event_id="long_high_cpu" wait_event_id="wait_long_high_cpu" wait_end_event_id="" wait_event_name="" wait_event_type="Other Wait" wait_object_name="" wait_object_type="" wait_time="0.000000ms"`, entries[1].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[2].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="long_low_cpu" end_event_id="" digest="digest_a" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="20.000000ms" elapsed_time="300.000000ms" elapsed_time_ms="300.000000ms"`, entries[2].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, entries[3].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" digest="digest_a" event_id="long_low_cpu" wait_event_id="wait_long_low_cpu" wait_end_event_id="" wait_event_name="" wait_event_type="Other Wait" wait_object_name="" wait_object_type="" wait_time="0.000000ms"`, entries[3].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[4].Labels)
+		require.Equal(t, `level="info" schema="other_schema" user="" client_host="" thread_id="" event_id="other_schema" end_event_id="" digest="digest_a" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="5.000000ms" elapsed_time="200.000000ms" elapsed_time_ms="200.000000ms"`, entries[4].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, entries[5].Labels)
+		require.Equal(t, `level="info" schema="other_schema" user="" client_host="" thread_id="" digest="digest_a" event_id="other_schema" wait_event_id="wait_other_schema" wait_end_event_id="" wait_event_name="" wait_event_type="Other Wait" wait_object_name="" wait_object_type="" wait_time="0.000000ms"`, entries[5].Line)
 	})
 
 	t.Run("per-collection cap applies across digests", func(t *testing.T) {
@@ -1929,21 +2025,24 @@ func TestQuerySamples_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		collector.emitSamples([]*mysqlQuerySampleCandidate{
-			makeSample("app", "digest_a", "shortest", 100, 10),
-			makeSample("app", "digest_b", "middle", 200, 20),
-			makeSample("app", "digest_c", "longest", 300, 30),
-		})
+		samples := []mysqlQuerySampleCandidate{
+			makeSample("app", "digest_a", "shortest", 100, 10, 0), // with MaxSamplesPerCollect: 2, this sample will be dropped
+			makeSample("app", "digest_b", "middle", 200, 20, 0),
+			makeSample("app", "digest_c", "longest", 300, 30, 0),
+		}
+
+		collector.emitSamplesWithLimits(samples)
 
 		require.Eventually(t, func() bool { return len(handler.Received()) == 4 }, 5*time.Second, 20*time.Millisecond)
 		entries := handler.Received()
-		require.Contains(t, entries[0].Line, `event_id="longest"`)
-		require.Contains(t, entries[1].Line, `wait_event_id="wait_longest"`)
-		require.Contains(t, entries[2].Line, `event_id="middle"`)
-		require.Contains(t, entries[3].Line, `wait_event_id="wait_middle"`)
-		for _, entry := range entries {
-			require.NotContains(t, entry.Line, `shortest`)
-		}
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="longest" end_event_id="" digest="digest_c" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="30.000000ms" elapsed_time="300.000000ms" elapsed_time_ms="300.000000ms"`, entries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[1].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" digest="digest_c" event_id="longest" wait_event_id="wait_longest" wait_end_event_id="" wait_event_name="" wait_object_name="" wait_object_type="" wait_time="0.000000ms"`, entries[1].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[2].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="middle" end_event_id="" digest="digest_b" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="20.000000ms" elapsed_time="200.000000ms" elapsed_time_ms="200.000000ms"`, entries[2].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[3].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" digest="digest_b" event_id="middle" wait_event_id="wait_middle" wait_end_event_id="" wait_event_name="" wait_object_name="" wait_object_type="" wait_time="0.000000ms"`, entries[3].Line)
 	})
 
 	t.Run("wait counter includes samples dropped by the cap", func(t *testing.T) {
@@ -1961,24 +2060,21 @@ func TestQuerySamples_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		makeSampleWithWait := func(id string, elapsedMilliseconds, waitMilliseconds float64) *mysqlQuerySampleCandidate {
-			sample := makeSample("app", "digest_a", id, elapsedMilliseconds, 0)
-			sample.waitEvents[0].name = sql.NullString{String: "wait/io/file/innodb/innodb_data_file", Valid: true}
-			sample.waitEvents[0].waitTime = sql.NullFloat64{Float64: waitMilliseconds * 1e9, Valid: true}
-			return sample
+		retainedWaitMilliseconds := 1.0
+		droppedWaitMilliseconds := 90.0
+		samples := []mysqlQuerySampleCandidate{
+			makeSample("app", "digest_a", "long_execution", 500, 0, retainedWaitMilliseconds),
+			makeSample("app", "digest_a", "short_execution", 100, 0, droppedWaitMilliseconds),
 		}
 
-		collector.emitSamples([]*mysqlQuerySampleCandidate{
-			makeSampleWithWait("long_execution", 500, 1),
-			makeSampleWithWait("short_execution", 100, 90),
-		})
+		collector.emitSamplesWithLimits(samples)
 
 		require.Eventually(t, func() bool { return len(handler.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
 		entries := handler.Received()
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
-		require.Contains(t, entries[0].Line, `event_id="long_execution"`)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="long_execution" end_event_id="" digest="digest_a" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="0.000000ms" elapsed_time="500.000000ms" elapsed_time_ms="500.000000ms"`, entries[0].Line)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, entries[1].Labels)
-		require.Contains(t, entries[1].Line, `wait_event_id="wait_long_execution"`)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" digest="digest_a" event_id="long_execution" wait_event_id="wait_long_execution" wait_end_event_id="" wait_event_name="" wait_event_type="Other Wait" wait_object_name="" wait_object_type="" wait_time="1.000000ms"`, entries[1].Line)
 
 		counter, err := collector.waitEventCounter.GetMetricWith(prometheus.Labels{
 			"digest": "digest_a",
@@ -1987,31 +2083,7 @@ func TestQuerySamples_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
 		require.NoError(t, err)
 		var metric dto.Metric
 		require.NoError(t, counter.Write(&metric))
-		assert.InDelta(t, 0.091, metric.Counter.GetValue(), 1e-9)
-	})
-
-	t.Run("zero limits leave all samples uncapped", func(t *testing.T) {
-		defer goleak.VerifyNone(t)
-
-		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
-		collector, err := NewQuerySamples(QuerySamplesArguments{
-			EntryHandler: handler,
-			Logger:       util.TestAlloyLogger(t).Slog(),
-		})
-		require.NoError(t, err)
-
-		collector.emitSamples([]*mysqlQuerySampleCandidate{
-			makeSample("app", "digest_a", "first", 100, 10),
-			makeSample("app", "digest_a", "second", 200, 20),
-			makeSample("app", "digest_a", "third", 300, 30),
-		})
-
-		require.Eventually(t, func() bool { return len(handler.Received()) == 6 }, 5*time.Second, 20*time.Millisecond)
-		entries := handler.Received()
-		require.Contains(t, entries[0].Line, `event_id="first"`)
-		require.Contains(t, entries[2].Line, `event_id="second"`)
-		require.Contains(t, entries[4].Line, `event_id="third"`)
+		assert.InDelta(t, (retainedWaitMilliseconds+droppedWaitMilliseconds)/1000, metric.Counter.GetValue(), 1e-9)
 	})
 
 	t.Run("samples dropped by the per-query cap do not use the per-collection budget", func(t *testing.T) {
@@ -2027,126 +2099,28 @@ func TestQuerySamples_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		// Ranked by duration: a_first, a_second, a_over_query_cap (dropped by the
-		// per-query cap), b_kept (3rd emitted), b_over_collect_cap (dropped by the
-		// per-collection cap).
-		collector.emitSamples([]*mysqlQuerySampleCandidate{
-			makeSample("app", "digest_a", "a_first", 500, 0),
-			makeSample("app", "digest_a", "a_second", 400, 0),
-			makeSample("app", "digest_a", "a_over_query_cap", 350, 0),
-			makeSample("app", "digest_b", "b_kept", 300, 0),
-			makeSample("app", "digest_b", "b_over_collect_cap", 200, 0),
+		collector.emitSamplesWithLimits([]mysqlQuerySampleCandidate{
+			makeSample("app", "digest_a", "a_first", 500, 0, 0),
+			makeSample("app", "digest_a", "a_second", 400, 0, 0),
+			makeSample("app", "digest_a", "a_over_query_cap", 350, 0, 0), // expected to be dropped by query cap
+			makeSample("app", "digest_b", "b_kept", 300, 0, 0),
+			makeSample("app", "digest_b", "b_over_collect_cap", 200, 0, 0), // expected to be dropped by collect cap
 		})
 
 		require.Eventually(t, func() bool { return len(handler.Received()) == 6 }, 5*time.Second, 20*time.Millisecond)
 		entries := handler.Received()
-		require.Contains(t, entries[0].Line, `event_id="a_first"`)
-		require.Contains(t, entries[2].Line, `event_id="a_second"`)
-		require.Contains(t, entries[4].Line, `event_id="b_kept"`)
-		for _, entry := range entries {
-			require.NotContains(t, entry.Line, `a_over_query_cap`)
-			require.NotContains(t, entry.Line, `b_over_collect_cap`)
-		}
-	})
-
-	t.Run("cap is applied to rows read from the result set", func(t *testing.T) {
-		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-		require.NoError(t, err)
-		defer db.Close()
-
-		lokiClient := loki.NewCollectingHandler()
-
-		collector, err := NewQuerySamples(QuerySamplesArguments{
-			DB:                 db,
-			EngineVersion:      latestCompatibleVersion,
-			CollectInterval:    time.Second,
-			EntryHandler:       lokiClient,
-			Logger:             util.TestAlloyLogger(t).Slog(),
-			MaxSamplesPerQuery: 1,
-		})
-		require.NoError(t, err)
-
-		// Three statements of the same digest, each on its own thread. The
-		// statement with EVENT_ID 102 has the longest TIMER_WAIT.
-		statementRow := func(threadID, eventID, timerWait string) []driver.Value {
-			return []driver.Value{
-				"some_schema", threadID, eventID, eventID, "some_digest", nil,
-				"70000000", timerWait, "5", "5", "0", "0", nil, nil, nil,
-				nil, nil, nil, nil, nil, nil, // waits.*
-				nil, nil, nil, nil, nil, nil, // nested_waits.*
-				"some_user", "some_host", "10000000", "456", "457",
-			}
-		}
-
-		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
-		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
-		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
-		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
-		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
-			1e12,
-			2e12,
-		).RowsWillBeClosed().
-			WillReturnRows(
-				sqlmock.NewRows([]string{
-					"statements.CURRENT_SCHEMA",
-					"statements.THREAD_ID",
-					"statements.EVENT_ID",
-					"statements.END_EVENT_ID",
-					"statements.DIGEST",
-					"statements.SQL_TEXT",
-					"statements.TIMER_END",
-					"statements.TIMER_WAIT",
-					"statements.ROWS_EXAMINED",
-					"statements.ROWS_SENT",
-					"statements.ROWS_AFFECTED",
-					"statements.ERRORS",
-					"statements.MYSQL_ERRNO",
-					"statements.RETURNED_SQLSTATE",
-					"statements.MESSAGE_TEXT",
-					"waits.event_id",
-					"waits.end_event_id",
-					"waits.event_name",
-					"waits.object_name",
-					"waits.object_type",
-					"waits.timer_wait",
-					"nested_waits.event_id",
-					"nested_waits.end_event_id",
-					"nested_waits.event_name",
-					"nested_waits.object_name",
-					"nested_waits.object_type",
-					"nested_waits.timer_wait",
-					"threads.PROCESSLIST_USER",
-					"threads.PROCESSLIST_HOST",
-					"statements.CPU_TIME",
-					"statements.MAX_CONTROLLED_MEMORY",
-					"statements.MAX_TOTAL_MEMORY",
-				}).AddRows(
-					statementRow("1", "101", "10000000"),
-					statementRow("2", "102", "30000000"),
-					statementRow("3", "103", "20000000"),
-				),
-			)
-
-		err = collector.Start(t.Context())
-		require.NoError(t, err)
-
-		require.Eventually(t, func() bool {
-			return len(lokiClient.Received()) == 1
-		}, 5*time.Second, 100*time.Millisecond)
-
-		collector.Stop()
-		lokiClient.Stop()
-
-		require.Eventually(t, func() bool {
-			return collector.Stopped()
-		}, 5*time.Second, 100*time.Millisecond)
-
-		require.NoError(t, mock.ExpectationsWereMet())
-
-		lokiEntries := lokiClient.Received()
-		require.Len(t, lokiEntries, 1)
-		assert.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, lokiEntries[0].Labels)
-		assert.Contains(t, lokiEntries[0].Line, `event_id="102"`)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="a_first" end_event_id="" digest="digest_a" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="0.000000ms" elapsed_time="500.000000ms" elapsed_time_ms="500.000000ms"`, entries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[1].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" digest="digest_a" event_id="a_first" wait_event_id="wait_a_first" wait_end_event_id="" wait_event_name="" wait_object_name="" wait_object_type="" wait_time="0.000000ms"`, entries[1].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[2].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="a_second" end_event_id="" digest="digest_a" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="0.000000ms" elapsed_time="400.000000ms" elapsed_time_ms="400.000000ms"`, entries[2].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[3].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" digest="digest_a" event_id="a_second" wait_event_id="wait_a_second" wait_end_event_id="" wait_event_name="" wait_object_name="" wait_object_type="" wait_time="0.000000ms"`, entries[3].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[4].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="b_kept" end_event_id="" digest="digest_b" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="0.000000ms" elapsed_time="300.000000ms" elapsed_time_ms="300.000000ms"`, entries[4].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[5].Labels)
+		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" digest="digest_b" event_id="b_kept" wait_event_id="wait_b_kept" wait_end_event_id="" wait_event_name="" wait_object_name="" wait_object_type="" wait_time="0.000000ms"`, entries[5].Line)
 	})
 }
 

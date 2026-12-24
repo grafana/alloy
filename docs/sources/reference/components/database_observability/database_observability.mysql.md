@@ -278,14 +278,8 @@ When `log_explain_warnings` is `true` and the log level is `debug`, the collecto
 | `max_samples_per_collect`         | `int`      | Maximum completed samples emitted across all statements in one collection cycle. Set to `0` for no per-collection limit. | `50` | no       |
 | `enable_pre_classified_wait_events` | `boolean` | When `true`, emits telemetry data with pre-classified wait event information.                              | `true` | no       |
 
-The `query_samples` collector reads completed statements from Performance Schema each collect interval.
-
-The collector ranks completed statements by elapsed duration and then CPU time, and caps them by `max_samples_per_query`
-and `max_samples_per_collect`. When it drops a statement because of `sample_min_duration` or either sample cap, it emits
-neither a query-sample log entry nor that statement's wait-event log entries. When `enable_pre_classified_wait_events` is
-`true`, the `database_observability_wait_event_seconds_total` metric is updated before the sample caps are applied, so it
-can include qualifying wait time from statements whose log entries the caps drop. Statements shorter than
-`sample_min_duration` are filtered before collection, so the metric never includes their wait time.
+The `query_samples` collector reads completed statements from Performance Schema each collect interval and ranks 
+completed statements by elapsed duration and then CPU time, and caps them by `max_samples_per_query` and `max_samples_per_collect`. When it drops a statement because of `sample_min_duration` or either sample cap, it emits neither a query-sample log entry nor that statement's wait-event log entries. When `enable_pre_classified_wait_events` is `true`, the `database_observability_wait_event_seconds_total` metric is updated before the sample caps are applied, so it can include qualifying wait time from statements whose log entries the caps drop.
 For emitted samples, only wait event occurrences with a final duration of at least `wait_event_min_duration` are logged.
 
 ### `setup_actors`
