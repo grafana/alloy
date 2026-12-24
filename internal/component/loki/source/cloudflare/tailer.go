@@ -29,6 +29,10 @@ import (
 // The minimum window size is 1 minute.
 const minDelay = time.Minute
 
+// retryWindowDelay is how long the tailer waits before retrying a pull window
+// that failed all of its retries.
+const retryWindowDelay = 30 * time.Second
+
 var cloudflareTooEarlyError = regexp.MustCompile(`too early: logs older than \S+ are not available`)
 
 var defaultBackoff = backoff.Config{
@@ -64,7 +68,7 @@ type tailer struct {
 	wg      sync.WaitGroup
 	to      time.Time // the end of the next pull interval
 	running *atomic.Bool
-	err     error
+	err     atomic.String
 }
 
 // newTailer creates and runs a Cloudflare target.
@@ -120,15 +124,23 @@ func (t *tailer) start() {
 			start := end.Add(-time.Duration(t.config.PullRange))
 			requests := splitRequests(start, end, t.config.Workers)
 			// Use background context for workers as we don't want to cancel halfway through.
-			// In case of errors we stop the target, each worker has its own retry logic.
+			// Each worker has its own retry logic.
 			if err := concurrency.ForEachJob(context.Background(), len(requests), t.config.Workers, func(ctx context.Context, idx int) error {
 				request := requests[idx]
 				return t.pull(ctx, request.start, request.end)
 			}); err != nil {
-				t.logger.Error("failed to pull logs", "err", err, "start", start, "end", end)
-				t.err = err
-				return
+				// Do not stop the target for good when a window fails all of its retries.
+				// Keep it running and retry the same window after a delay so that a
+				// transient error does not silently halt ingestion.
+				t.logger.Error("failed to pull logs, retrying window", "err", err, "start", start, "end", end)
+				t.err.Store(err.Error())
+				select {
+				case <-time.After(retryWindowDelay):
+				case <-t.ctx.Done():
+				}
+				continue
 			}
+			t.err.Store("")
 
 			// Sets current timestamp metrics, move to the next interval and saves the position.
 			t.metrics.LastEnd.Set(float64(end.UnixNano()) / 1e9)
@@ -220,9 +232,7 @@ func (t *tailer) ready() bool {
 func (t *tailer) details() map[string]string {
 	fields, _ := fieldsForType(t.config.FieldsType, t.config.AdditionalFields)
 	var errMsg string
-	if t.err != nil {
-		errMsg = t.err.Error()
-	}
+	errMsg = t.err.Load()
 	return map[string]string{
 		"zone_id":        t.config.ZoneID,
 		"error":          errMsg,

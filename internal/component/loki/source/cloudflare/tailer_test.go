@@ -10,6 +10,7 @@ import (
 	"errors"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,20 +227,28 @@ func TestTailer_CloudflareTargetError(t *testing.T) {
 	ta, err := newTailer(newMetrics(prometheus.NewRegistry()), logger, handler.Receiver(), ps, cfg)
 	require.NoError(t, err)
 
-	// wait for the target to be stopped.
+	// wait for the window to exhaust its retries.
 	require.Eventually(t, func() bool {
-		return !ta.ready()
+		return cfClient.CallCount() >= 5
 	}, 5*time.Second, 100*time.Millisecond)
 
 	require.Len(t, handler.Received(), 0)
-	require.GreaterOrEqual(t, cfClient.CallCount(), 5)
 	require.NotEmpty(t, ta.details()["error"])
+	// The target must keep running instead of stopping for good.
+	require.True(t, ta.ready())
+
+	// Once the API recovers, the same window is retried and ingestion resumes.
+	cfClient.recover()
+	require.Eventually(t, func() bool {
+		return len(handler.Received()) > 0
+	}, 40*time.Second, 100*time.Millisecond)
+	require.True(t, ta.ready())
 	ta.stop()
 	ps.Stop()
 
-	// Make sure we save the last position.
+	// The position advances once the retried window succeeds.
 	newEnd, _ := ps.Get(positions.CursorKey(cfg.ZoneID), cfg.Labels.String())
-	require.Equal(t, newEnd, end.UnixNano())
+	require.Greater(t, newEnd, end.UnixNano())
 }
 
 func TestTailer_CloudflareTargetError168h(t *testing.T) {
@@ -341,7 +350,12 @@ var ErrorLogpullReceived = errors.New("error logpull received")
 type fakeCloudflareClient struct {
 	mut sync.RWMutex
 	mock.Mock
+
+	recovered atomic.Bool
 }
+
+// recover makes subsequent LogpullReceived calls succeed with one log line.
+func (f *fakeCloudflareClient) recover() { f.recovered.Store(true) }
 
 func (f *fakeCloudflareClient) CallCount() int {
 	var actualCalls int
@@ -392,6 +406,9 @@ func (f *fakeCloudflareClient) LogpullReceived(ctx context.Context, start, end t
 	f.mut.Lock()
 	defer f.mut.Unlock()
 
+	if f.recovered.Load() {
+		return &fakeLogIterator{logs: []string{`{"EdgeStartTimestamp":4, "EdgeRequestHost":"ok.com"}`}}, nil
+	}
 	r := f.Called(ctx, start, end)
 	if r.Get(0) != nil {
 		it := r.Get(0).(cloudflare.LogpullReceivedIterator)
