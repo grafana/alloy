@@ -204,7 +204,7 @@ func (c *Resolver) ObserveExecutable(fid libpf.FileID, md *reporter.ExecutableMe
 		return fmt.Errorf("invalid mapping file")
 	}
 	if md.MappingFile.Value().FileName == vdsoPathName {
-		c.cache.Add(fid, cached)
+		c.cache.Add(fid, noTable)
 		return nil
 	}
 	pid := md.Process.PID()
