@@ -424,13 +424,19 @@ func (s *shards) sendBatch(tenantID string, batch *batch, protoBuf, snappyBuf *[
 	r, entriesCount := batch.request()
 
 	size := r.Size()
-	// We adjust the reusable buffers size after the biggest batch we've seen.
-	if size > len(*protoBuf) {
-		*protoBuf = make([]byte, size)
-		*snappyBuf = make([]byte, snappy.MaxEncodedLen(size))
+	proto, compressed := *protoBuf, *snappyBuf
+	if size > len(proto) {
+		proto = make([]byte, size)
+		compressed = make([]byte, snappy.MaxEncodedLen(size))
+		// Keep the bigger buffers for the next batches, unless a single huge entry
+		// made this batch much bigger than BatchSize. Otherwise the shard would hold
+		// on to that memory until it is stopped.
+		if size <= 2*s.cfg.BatchSize {
+			*protoBuf, *snappyBuf = proto, compressed
+		}
 	}
 
-	buf, err := encode(r, size, *protoBuf, *snappyBuf)
+	buf, err := encode(r, size, proto, compressed)
 	if err != nil {
 		s.logger.Error("error encoding batch", "error", err)
 		s.metrics.droppedBytes.WithLabelValues(s.cfg.URL.Host, reasonEncodingFailed).Add(float64(batch.entriesSize))
