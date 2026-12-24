@@ -148,12 +148,22 @@ You can use the following arguments with `beyla.ebpf`:
 |--------------------|----------|----------------------------------------------------------------|--------------|----------|
 | `debug`            | `bool`   | Enable debug mode for Beyla.                                   | `false`      | no       |
 | `enforce_sys_caps` | `bool`   | Enforce system capabilities required for eBPF instrumentation. | `false`      | no       |
+| `executable_name`  | `string` | Deprecated. Select the instrumented executable by path.        | `""`         | no       |
+| `log_level`        | `string` | Log level for Beyla.                                           | `"info"`     | no       |
+| `open_port`        | `string` | Deprecated. Select the instrumented executable by open port.   | `""`         | no       |
 | `trace_printer`    | `string` | Format for printing trace information.                         | `"disabled"` | no       |
 
 
 `debug` enables debug mode for Beyla. This mode logs BPF logs, network logs, trace representation logs, and other debug information.
 
 When `enforce_sys_caps`  is set to true and the required system capabilities aren't present, Beyla aborts its startup and logs a list of the missing capabilities.
+
+`executable_name` and `open_port` are deprecated.
+Use `exe_path` and `open_ports` in a [`discovery` > `instrument`][services] block instead.
+
+`log_level` sets the log level of the Beyla process.
+The accepted values are `debug`, `info`, `warn`, and `error`.
+If you set `debug` to `true` and don't set `log_level`, Beyla uses the `debug` log level.
 
 `trace_printer` is used to print the trace information in a specific format.
 The following formats are supported:
@@ -178,6 +188,8 @@ You can use the following blocks with `beyla.ebpf`:
 | `attributes` > `kubernetes` > [`meta_source_labels`][attributes kubernetes meta_source_labels] | Configures labels for service identity. | no |
 | `attributes` > [`instance_id`][instance_id]                            | Configures instance ID settings.                                                                   | no       |
 | `attributes` > [`select`][select]                                      | Configures which attributes to include or exclude for specific sections.                           | no       |
+| `attributes` > [`host_id`][attributes host_id] | Overrides the reported `host.id`. | no |
+| `attributes` > [`metadata_retry`][attributes metadata_retry] | Configures retries of metadata lookups. | no |
 | `attributes` > [`sensitive_query_params`][attributes sensitive_query_params] | Configures URL query parameter redaction. | no |
 | [`cloud_metadata`][cloud_metadata]                                     | Configures overrides for detected cloud metadata.                                                 | no       |
 | `cloud_metadata` > [`route53`][route53]                                | Configures Amazon Route 53 record discovery for service name resolution.                          | no       |
@@ -191,6 +203,10 @@ You can use the following blocks with `beyla.ebpf`:
 | `discovery` > `exclude_instrument` > [`kubernetes`][kubernetes services] | Configures the Kubernetes services to exclude from instrumentation for the component.            | no       |
 | `discovery` > [`default_exclude_instrument`][services]                 | Configures the default services to exclude from instrumentation for the component.                 | no       |
 | `discovery` > `default_exclude_instrument` > [`kubernetes`][kubernetes services] | Configures the default Kubernetes services to exclude from instrumentation for the component.     | no       |
+| `discovery` > [`route_harvester_advanced`][discovery route_harvester_advanced] | Configures advanced HTTP route harvesting settings. | no |
+| `discovery` > [`services`][deprecated services] | Deprecated. Use `instrument`. | no |
+| `discovery` > [`exclude_services`][deprecated services] | Deprecated. Use `exclude_instrument`. | no |
+| `discovery` > [`default_exclude_services`][deprecated services] | Deprecated. Use `default_exclude_instrument`. | no |
 | `discovery` > [`survey`][services]                                     | Configures the surveying mechanism for the component.                                              | no       |
 | `discovery` > `survey` > [`kubernetes`][kubernetes services]           | Configures the Kubernetes surveying mechanism for the component.                                   | no       |
 | `discovery` > `survey` > [`socket_apps`][socket_apps]                  | Restricts surveying to processes that use sockets.                                                 | no       |
@@ -212,6 +228,17 @@ You can use the following blocks with `beyla.ebpf`:
 | `ebpf` > `payload_extraction` > `http` > `openai_compatible` > [`gateways`][ebpf payload_extraction http openai_compatible gateways] | Selects gateway destinations. | no |
 | `ebpf` > `payload_extraction` > `http` > `enrichment` > `rules` > `match` > [`response_status_code`][ebpf payload_extraction http enrichment rules match response_status_code] | Matches HTTP response status codes. | no |
 | `ebpf` > [`maps_config`][maps config]                                  | Configures eBPF map sizing.                                                                        | no       |
+| `ebpf` > [`redis_db_cache`][ebpf redis_db_cache] | Configures the Redis database cache. | no |
+| `ebpf` > `payload_extraction` > `http` > [`aws`][ebpf payload_extraction http aws] | Configures AWS payload extraction. | no |
+| `ebpf` > `payload_extraction` > `http` > [`elasticsearch`][ebpf payload_extraction http elasticsearch] | Configures Elasticsearch payload extraction. | no |
+| `ebpf` > `payload_extraction` > `http` > [`graphql`][ebpf payload_extraction http graphql] | Configures GraphQL payload extraction. | no |
+| `ebpf` > `payload_extraction` > `http` > [`jsonrpc`][ebpf payload_extraction http jsonrpc] | Configures JSON-RPC payload extraction. | no |
+| `ebpf` > `payload_extraction` > `http` > [`sqlpp`][ebpf payload_extraction http sqlpp] | Configures SQL++ payload extraction. | no |
+| `ebpf` > `payload_extraction` > `http` > [`enrichment`][ebpf payload_extraction http enrichment] | Configures HTTP header and body extraction rules. | no |
+| `ebpf` > `payload_extraction` > `http` > `enrichment` > [`policy`][ebpf payload_extraction http enrichment policy] | Configures the default enrichment actions. | no |
+| `ebpf` > `payload_extraction` > `http` > `enrichment` > `policy` > [`default_action`][ebpf payload_extraction http enrichment policy default_action] | Configures the default action for bodies and headers. | no |
+| `ebpf` > `payload_extraction` > `http` > `enrichment` > [`rules`][ebpf payload_extraction http enrichment rules] | Configures an ordered enrichment rule. | no |
+| `ebpf` > `payload_extraction` > `http` > `enrichment` > `rules` > [`match`][ebpf payload_extraction http enrichment rules match] | Configures the criteria that select a request or response. | no |
 | [`exceptions`][exceptions] | Configures runtime exception capture for instrumented services. | no |
 | `exceptions` > [`go`][go exceptions] | Configures Go panic and formatted error capture. | no |
 | `exceptions` > [`python`][python exceptions] | Configures Python exception capture. | no |
@@ -222,6 +249,11 @@ You can use the following blocks with `beyla.ebpf`:
 | [`metrics`][metrics]                                                   | Configures which metrics Beyla exposes.                                                            | no       |
 | `metrics` > [`buckets`][buckets]                                      | Configures histogram bucket boundaries.                                                           | no       |
 | `metrics` > [`network`][network metrics]                               | Configures network metrics options for Beyla.                                                      | no       |
+| `metrics` > [`native_histogram`][metrics native_histogram] | Configures Prometheus native histograms. | no |
+| `metrics` > `network` > [`geo_ip`][network geo_ip] | Configures GeoIP decoration of network flows. | no |
+| `metrics` > `network` > `geo_ip` > [`ipinfo`][network geo_ip ipinfo] | Configures the IPinfo database. | no |
+| `metrics` > `network` > `geo_ip` > [`maxmind`][network geo_ip maxmind] | Configures the MaxMind databases. | no |
+| `metrics` > `network` > [`reverse_dns`][network reverse_dns] | Configures reverse DNS decoration of network flows. | no |
 | [`name_resolver`][name_resolver]                                     | Configures service name resolution.                                                               | no       |
 | `name_resolver` > [`azure`][azure name resolution]                    | Configures the Azure scope for service name resolution.                                           | no       |
 | `name_resolver` > [`ecs`][ecs name resolution]                        | Deprecated. Configures Amazon ECS task inventory refreshes for service name resolution.            | no       |
@@ -240,6 +272,10 @@ You can use the following blocks with `beyla.ebpf`:
 | `injector` > [`trace_sampler`][sampler]                                | Configures default trace sampling for injected SDKs.                                               | no       |
 | `injector` > [`webhook`][injector webhook]                             | Configures delegation of SDK injection to an external webhook controller.                          | no       |
 | [`stats`][stats]                                                       | Configures stats observability options for Beyla.                                                  | no       |
+| `stats` > [`geo_ip`][stats geo_ip] | Configures GeoIP decoration of stats records. | no |
+| `stats` > [`reverse_dns`][stats reverse_dns] | Configures reverse DNS decoration of stats records. | no |
+| [`javaagent`][javaagent] | Configures the Java agent. | no |
+| [`rust`][rust] | Configures Rust Tokio task tracking. | no |
 | [`nodejs`][nodejs] | Configures Node.js agent injection. | no |
 | [`internal_metrics`][internal_metrics] | Configures internal metrics. | no |
 | `internal_metrics` > [`avoided_services`][internal_metrics avoided_services] | Configures the avoided-services metric. | no |
@@ -247,6 +283,30 @@ You can use the following blocks with `beyla.ebpf`:
 | [`dotnet_runtime_metrics`][dotnet_runtime_metrics]                     | Configures collection of .NET runtime metrics from instrumented processes.                         | no       |
 
 [attributes sensitive_query_params]: #sensitive_query_params
+[attributes host_id]: #host_id
+[attributes metadata_retry]: #metadata_retry
+[discovery route_harvester_advanced]: #route_harvester_advanced
+[deprecated services]: #services-exclude_services-and-default_exclude_services
+[ebpf redis_db_cache]: #redis_db_cache
+[ebpf payload_extraction http aws]: #aws
+[ebpf payload_extraction http elasticsearch]: #elasticsearch
+[ebpf payload_extraction http graphql]: #graphql
+[ebpf payload_extraction http jsonrpc]: #jsonrpc
+[ebpf payload_extraction http sqlpp]: #sqlpp
+[ebpf payload_extraction http enrichment]: #enrichment
+[ebpf payload_extraction http enrichment policy]: #policy
+[ebpf payload_extraction http enrichment policy default_action]: #default_action
+[ebpf payload_extraction http enrichment rules]: #rules
+[ebpf payload_extraction http enrichment rules match]: #match
+[metrics native_histogram]: #native_histogram
+[network geo_ip]: #geo_ip
+[network geo_ip ipinfo]: #ipinfo
+[network geo_ip maxmind]: #maxmind
+[network reverse_dns]: #reverse_dns
+[stats geo_ip]: #geo_ip-stats
+[stats reverse_dns]: #reverse_dns-stats
+[javaagent]: #javaagent
+[rust]: #rust
 [attributes kubernetes meta_source_labels]: #meta_source_labels
 [discovery instrument metrics]: #metrics-service-overrides
 [discovery instrument routes]: #routes-service-overrides
@@ -337,10 +397,23 @@ The `attributes` block configures how some attributes for metrics and traces are
 | Name                      | Type   | Description                                          | Default | Required |
 |---------------------------|--------|------------------------------------------------------|---------|----------|
 | `extra_group_attributes` | `map(list(string))` | Additional attributes to enable for each attribute group. | `{}` | no |
+| `metric_span_names_limit` | `number` | Maximum number of distinct span names for each service in span metrics. | `100` | no |
+| `rename_unresolved_hosts` | `string` | Replacement for empty or unresolved `server.address` and `client.address` values. | `"unresolved"` | no |
+| `rename_unresolved_hosts_incoming` | `string` | Replacement for unresolved client addresses of incoming requests. | `"incoming"` | no |
+| `rename_unresolved_hosts_outgoing` | `string` | Replacement for unresolved server addresses of outgoing requests. | `"outgoing"` | no |
 | `sanitize_sql_query_text` | `bool` | Replace literal values in SQL query text with placeholders. | `false` | no       |
 
 When you set `sanitize_sql_query_text` to `true`, Beyla replaces the literal values, such as strings and numbers, in the `db.query.text` attribute of SQL spans with placeholders.
 Use it to keep sensitive values in SQL statements out of your traces.
+
+`metric_span_names_limit` limits the number of span names for each service in span metrics.
+When the number of span names passes this limit, Beyla reports the span name as `AGGREGATED`.
+A value of `0` or less disables the limit.
+
+`rename_unresolved_hosts` replaces host and peer name attributes that are empty or contain an unresolved IP address.
+This reduces metric cardinality.
+Use `rename_unresolved_hosts_incoming` and `rename_unresolved_hosts_outgoing` to set a different replacement for each direction.
+Set the value to an empty string to disable the replacement.
 
 It contains the following blocks:
 
@@ -353,6 +426,24 @@ The `sensitive_query_params` block under `attributes` customizes query parameter
 | `add` | `list(string)` | Additional query parameter names to redact. | `[]` | no |
 | `remove` | `list(string)` | Query parameter names to remove from the default redaction list. | `[]` | no |
 
+#### `host_id`
+
+The `host_id` block overrides the `host.id` attribute that Beyla reports.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `override` | `string` | Value to report as `host.id`. | `""` | no |
+
+#### `metadata_retry`
+
+The `metadata_retry` block configures how Beyla retries metadata lookups that fail.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `max_interval` | `duration` | Longest wait between two retries. | `"5s"` | no |
+| `start_interval` | `duration` | Wait before the first retry. | `"500ms"` | no |
+| `timeout` | `duration` | Total time after which Beyla stops retries. | `"30s"` | no |
+
 #### `kubernetes` attributes
 
 This `kubernetes` block configures the decorating of the metrics and traces with Kubernetes metadata from the instrumented Pods.
@@ -361,14 +452,21 @@ This `kubernetes` block configures the decorating of the metrics and traces with
 |----------------------------|----------------|--------------------------------------------------------|---------|----------|
 | `cluster_name`                | `string`       | The name of the Kubernetes cluster.                                              | `""`    | no       |
 | `disable_informers`           | `list(string)` | List of Kubernetes informers to disable.                                         | `[]`    | no       |
+| `drop_external`               | `bool`         | Drop network flows whose source or destination is outside the cluster.           | `false` | no       |
 | `enable`                      | `string`       | Enable the Kubernetes metadata decoration.                                       | `autodetect` | no  |
 | `informers_resync_period`     | `duration`     | Period for Kubernetes informers resynchronization.                               | `"30m"` | no       |
 | `informers_sync_timeout`      | `duration`     | Timeout for Kubernetes informers synchronization.                                | `"30s"` | no       |
 | `meta_cache_address`          | `string`       | Address of the Kubernetes metadata cache service.                                | `""`    | no       |
+| `kubeconfig_path`             | `string`       | Path to a `kubeconfig` file for access to the Kubernetes API.                    | `""`    | no       |
 | `meta_restrict_local_node`    | `bool`         | Restrict Kubernetes metadata collection to local node.                           | `false` | no       |
 | `reconnect_initial_interval`  | `duration`     | Initial interval for reconnecting to the Kubernetes API after a connection loss. | `"5s"`  | no       |
+| `resource_labels`             | `map(list(string))` | Kubernetes labels or annotations to use as OpenTelemetry resource attributes. | See the following text. | no       |
+| `service_name_template`       | `string`       | Go template that builds the service name from Kubernetes metadata.               | `""`    | no       |
 
 If `cluster_name` isn't set, Beyla tries to detect the cluster name from the Kubernetes API.
+
+By default, `resource_labels` maps `service.name` to the `app.kubernetes.io/instance` and `app.kubernetes.io/name` labels, `service.namespace` to `app.kubernetes.io/part-of`, and `service.version` to `app.kubernetes.io/version`.
+Beyla uses the first label that has a value.
 
 If `enable` is set to `true`, Beyla decorates the metrics and traces with Kubernetes metadata.
 The following labels are added:
@@ -473,14 +571,39 @@ The `discovery` block configures the discovery for processes to instrument match
 
 | Name                                 | Type   | Description                                                        | Default | Required |
 |--------------------------------------|--------|--------------------------------------------------------------------|---------|----------|
+| `bpf_pid_filter_off`                 | `bool` | For debugging only. Turn off kernel-side PID filtering and filter in user space. | `false` | no |
+| `default_otlp_grpc_port`             | `number` | OTLP gRPC port to assume when a service doesn't set it in its environment. | `4317` | no |
 | `disabled_route_harvesters`          | `list(string)` | Languages to exclude from automatic HTTP route harvesting. | `[]` | no |
 | `exclude_otel_instrumented_services` | `bool` | Exclude services that are already instrumented with OpenTelemetry. | `true`  | no       |
+| `exclude_otel_instrumented_services_span_metrics` | `bool` | Don't generate span metrics for services that OpenTelemetry already instruments. | `false` | no |
+| `excluded_linux_system_paths`        | `list(string)` | Executable paths that skip language detection. You can't select them with `exe_path` or `languages`. | `["/lib/systemd/", "/usr/lib/systemd/", "/usr/libexec/", "/sbin/", "/usr/sbin/"]` | no |
 | `instrument_all_local`               | `bool` | Instrument every local process that uses sockets.                  | `false` | no       |
+| `min_process_age`                    | `duration` | Minimum age of a process before Beyla discovers it. | `"5s"` | no |
+| `poll_interval`                      | `duration` | Interval between two process inspections. | `"5s"` | no |
 | `process_context_poll_interval` | `duration` | Interval for reading OpenTelemetry SDK context from selected processes. | `"1s"` | no |
+| `route_harvester_timeout`            | `duration` | Maximum time to harvest HTTP routes from a process. | `"10s"` | no |
 | `skip_go_specific_tracers`           | `bool` | Skip Go-specific tracers during discovery.                         | `false` | no       |
 
 `disabled_route_harvesters` accepts `dotnet`, `go`, `java`, `nodejs`, `php`, `python`, and `ruby`.
 Use it to disable automatic HTTP route harvesting for specific languages while retaining their instrumentation.
+
+`min_process_age` delays discovery of new processes.
+Use it to skip short-lived processes, such as shell commands, and to give a starting process time to open its ports.
+A longer value delays the first telemetry from a new process.
+
+`poll_interval` sets how often Beyla inspects processes to find new ones.
+A shorter interval finds new processes sooner but uses more CPU.
+
+`bpf_pid_filter_off` is for debugging only.
+
+`default_otlp_grpc_port` is the port that Beyla uses to detect OTLP gRPC export requests of services that don't set an OTLP endpoint in their environment.
+
+`exclude_otel_instrumented_services_span_metrics` stops Beyla from generating span metrics and service graph metrics for services that OpenTelemetry already instruments.
+
+`excluded_linux_system_paths` lists executable paths for which Beyla doesn't run language detection.
+
+`route_harvester_timeout` limits the time that route harvesting can take for one process.
+The value must be greater than `0`.
 
 `process_context_poll_interval` controls periodic reads of the `OTEL_CTX` shared-memory mapping provided by the OpenTelemetry SDK for selected processes.
 Set it to `"0s"` to disable periodic reads.
@@ -571,6 +694,14 @@ The `routes` block in a service selector supplies HTTP route patterns for the ma
 | `incoming` | `list(string)` | Route patterns for incoming HTTP requests. | `[]` | no |
 | `outgoing` | `list(string)` | Route patterns for outgoing HTTP requests. | `[]` | no |
 
+#### `route_harvester_advanced`
+
+The `route_harvester_advanced` block configures advanced settings for HTTP route harvesting.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `java_harvest_delay` | `duration` | Minimum age of a Java process before route harvesting starts. | `"5s"` | no |
+
 #### `exclude_instrument`
 
 The `exclude_instrument` block configures services to exclude from instrumentation using glob patterns.
@@ -583,6 +714,12 @@ The `exclude_instrument` block uses the same configuration options as the `instr
 The `default_exclude_instrument` block disables instrumentation of Grafana Alloy and related components by default.
 The default value for `exe_path` uses a glob pattern that matches `beyla`, `alloy`, and `otelcol*` executables.
 Set to empty to allow Alloy to instrument itself as well as these other components.
+
+#### `services`, `exclude_services`, and `default_exclude_services`
+
+The `services`, `exclude_services`, and `default_exclude_services` blocks are deprecated.
+Use `instrument`, `exclude_instrument`, and `default_exclude_instrument` instead.
+They accept the same attributes and blocks as `instrument`, and the patterns use regular expression syntax.
 
 #### `survey`
 
@@ -787,7 +924,7 @@ The `ebpf` block configures eBPF-specific settings.
 
 | Name                    | Type       | Description                                                                   | Default      | Required |
 |-------------------------|------------|-------------------------------------------------------------------------------|--------------|----------|
-| `wakeup_len`            | `int`      | Number of messages to accumulate before notifying the consumer.                       | `""`         | no       |
+| `wakeup_len`            | `int`      | Number of messages to accumulate before notifying the consumer.                       | `500`        | no       |
 | `track_request_headers` | `bool`     | Enable tracking of request headers for **Traceparent** fields.                | `false`      | no       |
 | `http_request_timeout`  | `duration` | Timeout for HTTP requests.                                                    | `"30s"`      | no       |
 | `context_propagation`   | `string`   | Enables injecting of the **Traceparent** header value for outgoing HTTP requests. | `"disabled"` | no       |
@@ -797,6 +934,25 @@ The `ebpf` block configures eBPF-specific settings.
 | `kafka_consumer_group_cache_size` | `int` | Maximum number of processes whose Kafka consumer-group membership Beyla caches. | `4096` | no |
 | `kafka_consumer_group_ttl` | `duration` | Lifetime of cached Kafka consumer-group membership. | `"2m"` | no |
 | `populate_trace_context` | `bool` | Populate the pinned trace-context map for external readers, such as the **OpenTelemetry profiler**. | `false` | no |
+| `batch_length` | `number` | Number of events that Beyla reads from the kernel in one batch. | `100` | no |
+| `batch_timeout` | `duration` | Maximum time that Beyla waits to fill a batch. | `"1s"` | no |
+| `bpf_debug` | `bool` | Enable debug output of the eBPF programs. | `false` | no |
+| `bpf_fs_path` | `string` | Path where Beyla mounts or finds the BPF file system. | `"/sys/fs/bpf/"` | no |
+| `couchbase_db_cache_size` | `number` | Maximum number of cached Couchbase database entries. | `1024` | no |
+| `disable_black_box_cp` | `bool` | Turn off black-box context propagation. | `false` | no |
+| `dns_request_timeout` | `duration` | Timeout for DNS requests. | `"5s"` | no |
+| `force_bpf_map_reader` | `string` | Method that reads eBPF maps. Valid values: `"auto"`, `"batch"`, `"legacy"`. | `"auto"` | no |
+| `instrument_cuda` | `string` | Mode of CUDA instrumentation for GPU metrics. Valid values: `"auto"`, `"on"`, `"off"`. | `"auto"` | no |
+| `kafka_topic_uuid_cache_size` | `number` | Maximum number of cached Kafka topic UUIDs. | `1024` | no |
+| `max_transaction_time` | `duration` | Maximum time that Beyla keeps a transaction open before it drops the transaction. | `"5m"` | no |
+| `mongo_requests_cache_size` | `number` | Maximum number of cached MongoDB requests. | `1024` | no |
+| `mssql_prepared_statements_cache_size` | `number` | Maximum number of cached Microsoft SQL Server prepared statements. | `1024` | no |
+| `mysql_prepared_statements_cache_size` | `number` | Maximum number of cached MySQL prepared statements. | `1024` | no |
+| `postgres_prepared_statements_cache_size` | `number` | Maximum number of cached PostgreSQL prepared statements. | `1024` | no |
+| `override_bpfloop_enabled` | `bool` | Force the use of the `bpf_loop` helper. | `false` | no |
+| `protocol_debug_print` | `bool` | Print protocol parsing details for debugging. | `false` | no |
+| `stats_wakeup_data_bytes` | `number` | Minimum number of bytes in the stats ring buffer before Beyla wakes the reader. `0` wakes the reader for every event. | `4096` | no |
+| `traffic_control_backend` | `string` | Traffic control backend. Valid values: `"auto"`, `"tc"`, `"tcx"`. | `"auto"` | no |
 
 Omit `go_http_client_buffer_timeout` to use the default of `"1s"` as defined in Beyla.
 Set it to `"0s"` to disable Go HTTP client event deferral.
@@ -806,6 +962,12 @@ Keep the TTL above the consumer heartbeat interval and the longest expected re-b
 For classic consumers that share a process with another consumer group, consider a TTL above `max.poll.interval.ms`.
 A longer TTL delays attribution for newly observed processes.
 Unset or zero values use the defaults defined in Beyla.
+
+The cache size attributes limit memory use.
+A value of `0` uses the default that Beyla defines.
+
+`bpf_debug` and `protocol_debug_print` are for debugging.
+They can produce a large volume of logs.
 
 Set `populate_trace_context` to `true` when an external reader needs the trace and span IDs of the request each thread serves.
 Keeping this map populated adds work on runtime context switches.
@@ -965,14 +1127,89 @@ Each `gateways` block under `openai_compatible` specifies a gateway destination:
 | `port` | `number` | Destination port to match; `0` matches any port. | `0` | no |
 | `provider` | `string` | Provider name to report in `gen_ai.provider.name`. | `""` | no |
 
+###### `aws`
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `enabled` | `bool` | Enable AWS payload extraction parsing. | `false` | no |
+
+###### `elasticsearch`
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `enabled` | `bool` | Enable Elasticsearch payload extraction parsing. | `false` | no |
+
+###### `graphql`
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `enabled` | `bool` | Enable GraphQL payload extraction parsing. | `false` | no |
+
+###### `jsonrpc`
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `enabled` | `bool` | Enable JSON-RPC payload extraction parsing. | `false` | no |
+
+###### `sqlpp`
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `enabled` | `bool` | Enable SQL++ payload extraction parsing. | `false` | no |
+| `endpoint_patterns` | `list(string)` | URL path patterns of SQL++ endpoints. | `["/query/service"]` | no |
+
 ###### `enrichment`
 
 The `enrichment` block configures HTTP header and body extraction with ordered `rules` blocks.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `enabled` | `bool` | Enable HTTP enrichment. | `false` | no |
+
+###### `policy`
+
+The `policy` block sets the defaults for rules.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `obfuscation_string` | `string` | Replacement text for `action = "obfuscate"`. | `"***"` | no |
+
+###### `default_action`
+
+The `default_action` block sets the action that applies when no rule matches.
+The valid actions are `"include"`, `"exclude"`, and `"obfuscate"`.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `body` | `string` | Default action for bodies. | `"exclude"` | no |
+| `headers` | `string` | Default action for headers. | `"exclude"` | no |
+
+###### `rules`
+
+Each `rules` block sets one rule.
+Beyla applies the rules in order.
 Each `rules` block supports an optional replacement string:
 
 | Name | Type | Description | Default | Required |
 |------|------|-------------|---------|----------|
+| `action` | `string` | Action for a match. Valid values: `"include"`, `"exclude"`, `"obfuscate"`. | Beyla default | no |
 | `obfuscation_string` | `string` | Replacement text for `action = "obfuscate"`, including an empty string. | Inherited from `policy`. | no |
+| `scope` | `string` | Part of the exchange that the rule covers. Valid values: `"all"`, `"request"`, `"response"`. | Beyla default | no |
+| `type` | `string` | Kind of data that the rule covers. Valid values: `"body"`, `"headers"`. | Beyla default | no |
+
+`obfuscation_string` requires `action = "obfuscate"`.
+
+###### `match`
+
+The `match` block selects the requests or responses that a rule covers.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `case_sensitive` | `bool` | Match `patterns` with case sensitivity. | `false` | no |
+| `methods` | `list(string)` | HTTP methods to match. | `[]` | no |
+| `obfuscation_json_paths` | `list(string)` | JSON paths of body values to obfuscate. | `[]` | no |
+| `patterns` | `list(string)` | Patterns to match against header names or body content. | `[]` | no |
+| `url_path_patterns` | `list(string)` | URL path patterns to match. | `[]` | no |
 
 ###### `response_status_code`
 
@@ -996,6 +1233,15 @@ The `maps_config` block configures eBPF map sizing.
 |-----------------------|-------|----------------------------------------------------------------------------|---------|----------|
 | `global_scale_factor` | `int` | Scales all eBPF map sizes in powers of two. Range: -3 to 3; 0 = no change. | `0`     | no       |
 
+
+#### `redis_db_cache`
+
+The `redis_db_cache` block configures the cache that tracks the selected database of Redis connections.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `enabled` | `bool` | Enable the Redis database cache. | `false` | no |
+| `max_size` | `number` | Maximum number of cached connections. | `1000` | no |
 
 [cilium]: https://grafana.com/docs/beyla/latest/cilium-compatibility/
 
@@ -1043,6 +1289,12 @@ The `application` block configures filtering of application attributes.
 | `attr`      | `string` | The name of the attribute to match. | yes      |
 | `match`     | `string` | String to match attribute values.   | no       |
 | `not_match` | `string` | String to exclude matching values.  | no       |
+| `equals` | `number` | Match numeric attribute values equal to this value. | no |
+| `greater_equals` | `number` | Match numeric attribute values greater than or equal to this value. | no |
+| `greater_than` | `number` | Match numeric attribute values greater than this value. | no |
+| `less_equals` | `number` | Match numeric attribute values less than or equal to this value. | no |
+| `less_than` | `number` | Match numeric attribute values less than this value. | no |
+| `not_equals` | `number` | Exclude numeric attribute values equal to this value. | no |
 
 Both properties accept a
 [glob-like](https://github.com/gobwas/glob) string (it can be a full value or include
@@ -1057,6 +1309,12 @@ The `network` block configures filtering of network attributes.
 | `attr`      | `string` | The name of the attribute to match. | yes      |
 | `match`     | `string` | String to match attribute values.   | no       |
 | `not_match` | `string` | String to exclude matching values.  | no       |
+| `equals` | `number` | Match numeric attribute values equal to this value. | no |
+| `greater_equals` | `number` | Match numeric attribute values greater than or equal to this value. | no |
+| `greater_than` | `number` | Match numeric attribute values greater than this value. | no |
+| `less_equals` | `number` | Match numeric attribute values less than or equal to this value. | no |
+| `less_than` | `number` | Match numeric attribute values less than this value. | no |
+| `not_equals` | `number` | Exclude numeric attribute values equal to this value. | no |
 
 Both properties accept a
 [glob-like](https://github.com/gobwas/glob) string (it can be a full value or include
@@ -1082,7 +1340,7 @@ beyla.ebpf "default" {
 #### `stats` filters
 
 The `stats` block filters stats metrics by attribute values.
-It accepts the same arguments as the [application filter][application filters], including `attr`, `match`, and `not_match`.
+It accepts the same arguments as the [application filter][application filters], including `attr`, `match`, `not_match`, and the numeric comparisons.
 
 ### `metrics`
 
@@ -1094,6 +1352,7 @@ The `metrics` block configures which metrics Beyla collects.
 | `disable_build_info` | `bool` | Disable the Prometheus build information metric. | `false` | no |
 | `exemplar_filter`                     | `string`       | Controls when exemplars are attached to metrics.           | `"always_off"`    | no       |
 | `service_cache_size` | `number` | Maximum number of services cached for span metrics. | `10000` | no |
+| `ttl` | `duration` | Time after which Beyla stops reporting a metric series that has no new data. | `"5m"` | no |
 | `extra_resource_labels`               | `list(string)` | List of OTEL resource labels to include on `target_info`.  | `[]`              | no       |
 | `extra_span_resource_labels`          | `list(string)` | List of OTEL resource labels to include on span metrics.   | `["k8s.cluster.name", "k8s.namespace.name", "service.version", "deployment.environment"]`           | no       |
 | `features`                            | `list(string)` | List of features to enable for the metrics.                | `["application"]` | no       |
@@ -1170,6 +1429,16 @@ JVM GC duration metrics require `application_runtime` in `metrics.features` and 
 For `v8js_gc_duration_histogram`, the default boundaries are `[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]` seconds.
 Node.js V8 GC duration metrics require `application_runtime` in `metrics.features` and Node.js instrumentation enabled.
 
+#### `native_histogram`
+
+The `native_histogram` block configures Prometheus native histograms.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `bucket_factor` | `number` | Growth factor between two buckets. | `1.1` | no |
+| `max_bucket_number` | `number` | Maximum number of buckets for each histogram. | `100` | no |
+| `min_reset_duration` | `duration` | Minimum time between two histogram resets. | `"1h"` | no |
+
 #### `network` metrics
 
 The `network` block configures network metrics options for Beyla. You must append `network` to the `features` list in the `metrics` block to enable network metrics.
@@ -1182,10 +1451,17 @@ The `network` block configures network metrics options for Beyla. You must appen
 | `cache_active_timeout` | `duration`     | Timeout for active flow cache entries.                                | `"5s"`            | no       |
 | `cache_max_flows`      | `int`          | Maximum number of flows to cache.                                     | `5000`            | no       |
 | `cidrs`                | `list(string)` | List of CIDR ranges to monitor.                                       | `[]`              | no       |
+| `deduper`              | `string`       | Strategy that removes duplicate flows.                                | `"first_come"`     | no       |
+| `deduper_fc_ttl`       | `duration`     | Time that the `first_come` deduper keeps a flow entry.                | Twice `cache_active_timeout`.     | no       |
 | `direction`            | `string`       | Direction of traffic to monitor.                                      | `"both"`          | no       |
+| `enable`               | `bool`         | Deprecated. Add `network` to `metrics.features` instead.              | `false`           | no       |
 | `exclude_interfaces`   | `list(string)` | List of network interfaces to exclude from monitoring.                | `["lo"]`          | no       |
 | `exclude_protocols`    | `list(string)` | List of protocols to exclude from monitoring.                         | `[]`              | no       |
+| `guess_ports`          | `string`       | Method that guesses which port of a flow is the server port.          | `"disable"`     | no       |
 | `interfaces`           | `list(string)` | List of network interfaces to monitor.                                | `[]`              | no       |
+| `listen_interfaces`    | `string`       | Method that finds new network interfaces.                             | `"watch"`     | no       |
+| `listen_poll_period`   | `duration`     | Interval between interface checks when `listen_interfaces` is `poll`. | `"10s"`     | no       |
+| `print_flows`          | `bool`         | Print each flow to standard output for debugging.                     | `false`           | no       |
 | `protocols`            | `list(string)` | List of protocols to monitor.                                         | `[]`              | no       |
 | `sampling`             | `int`          | Sampling rate for network metrics.                                    | `0` (disabled)    | no       |
 | `source`               | `string`       | Linux Kernel feature used to source the network events Beyla reports. | `"socket_filter"` | no       |
@@ -1237,7 +1513,53 @@ You can set `agent_ip_type` to `ipv4`, `ipv6`, or `any` (default).
 
 You can set `direction` to `ingress`, `egress`, or `both` (default).
 
+`deduper` can be `first_come` or `none`.
+`first_come` keeps the first flow that Beyla sees and drops later duplicates.
+
+`guess_ports` can be `ordinal` or `disable`.
+
+`listen_interfaces` can be `watch` or `poll`.
+`watch` reacts to interface changes, and `poll` checks the interfaces every `listen_poll_period`.
+
+`print_flows` can produce a large volume of output.
+Use it only for debugging.
+
 `sampling` defines the rate at which packets should be sampled and sent to the target collector. For example, if you set it to 100, one out of 100 packets, on average, are sent to the target collector.
+
+##### `geo_ip`
+
+The `geo_ip` block decorates network flows with geographic and autonomous system data from IP address databases.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `cache_expiry` | `duration` | Time after which a cached lookup expires. | `"1h"` | no |
+| `cache_len` | `number` | Maximum number of cached lookups. | `512` | no |
+
+The `geo_ip` block contains the `ipinfo` and `maxmind` blocks.
+Configure one database provider.
+
+###### `ipinfo`
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `path` | `string` | Path to the IPinfo database file. | `""` | no |
+
+###### `maxmind`
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `asn_path` | `string` | Path to the MaxMind ASN database file. | `""` | no |
+| `country_path` | `string` | Path to the MaxMind country database file. | `""` | no |
+
+##### `reverse_dns`
+
+The `reverse_dns` block decorates network flows with host names from reverse DNS lookups.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `cache_expiry` | `duration` | Time after which a cached lookup expires. | `"1h"` | no |
+| `cache_len` | `number` | Maximum number of cached lookups. | `256` | no |
+| `type` | `string` | Lookup method. Valid values: `"none"`, `"local"`, `"ebpf"`. | `"none"` | no |
 
 ### `routes`
 
@@ -1340,6 +1662,62 @@ The `stats` block configures stats observability options for Beyla. You must app
 You can set `agent_ip_iface` to `external` (default), `local`, or `name:<interface name>`, for example `name:eth0`.
 
 You can set `agent_ip_type` to `ipv4`, `ipv6`, or `any` (default).
+
+The `stats` block contains the following blocks:
+
+##### `geo_ip stats`
+
+The `geo_ip` block decorates stats records with geographic and autonomous system data from IP address databases.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `cache_expiry` | `duration` | Time after which a cached lookup expires. | `"1h"` | no |
+| `cache_len` | `number` | Maximum number of cached lookups. | `512` | no |
+
+The `geo_ip` block contains the `ipinfo` and `maxmind` blocks.
+Configure one database provider.
+
+###### `ipinfo stats`
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `path` | `string` | Path to the IPinfo database file. | `""` | no |
+
+###### `maxmind stats`
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `asn_path` | `string` | Path to the MaxMind ASN database file. | `""` | no |
+| `country_path` | `string` | Path to the MaxMind country database file. | `""` | no |
+
+##### `reverse_dns stats`
+
+The `reverse_dns` block decorates stats records with host names from reverse DNS lookups.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `cache_expiry` | `duration` | Time after which a cached lookup expires. | `"1h"` | no |
+| `cache_len` | `number` | Maximum number of cached lookups. | `256` | no |
+| `type` | `string` | Lookup method. Valid values: `"none"`, `"local"`, `"ebpf"`. | `"none"` | no |
+
+### `javaagent`
+
+The `javaagent` block configures the Java agent.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `attach_timeout` | `duration` | Time that Beyla waits for the agent to attach to a Java process. | `"45s"` | no |
+| `debug` | `bool` | Enable debug logs of the Java agent. | `false` | no |
+| `debug_instrumentation` | `bool` | Enable debug logs of the Java agent instrumentation. | `false` | no |
+| `enabled` | `bool` | Enable the Java agent. | `true` | no |
+
+### `rust`
+
+The `rust` block configures Rust Tokio task tracking.
+
+| Name | Type | Description | Default | Required |
+|------|------|-------------|---------|----------|
+| `enabled` | `bool` | Enable Rust Tokio task tracking. | `false` | no |
 
 ### `nodejs`
 

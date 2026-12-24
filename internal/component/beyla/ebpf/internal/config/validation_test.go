@@ -927,6 +927,10 @@ func TestAdditionalOptionsValidation(t *testing.T) {
                 arg = "NaN" }
         } }`, "ratio must be between 0 and 1"},
 		{"aerospike", `metrics { instrumentations = ["aerospike"] }`, ""},
+		{"cuda auto", `ebpf { instrument_cuda = "auto" }`, ""},
+		{"cuda on", `ebpf { instrument_cuda = "on" }`, ""},
+		{"cuda off", `ebpf { instrument_cuda = "off" }`, ""},
+		{"invalid cuda mode", `ebpf { instrument_cuda = "maybe" }`, "ebpf.instrument_cuda must be one of auto, off, on"},
 		{"negative avoided limit", `internal_metrics { avoided_services { limit = -1 } }`, "limit must be greater than or equal to 0"},
 		{"invalid replacement action", `ebpf { payload_extraction { http { enrichment { rules { obfuscation_string = "hidden" } } } } }`, "obfuscation_string requires action"},
 		{"invalid gateway port", `ebpf { payload_extraction { http { openai_compatible { gateways { host = "localhost"

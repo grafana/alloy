@@ -377,7 +377,7 @@ ebpf:
     heuristic_sql_detect: true
     high_request_volume: true
     http_request_timeout: 1s
-    instrument_cuda: 1
+    instrument_cuda: x
     kafka_consumer_group_cache_size: 1
     kafka_consumer_group_ttl: 1s
     kafka_topic_uuid_cache_size: 1
