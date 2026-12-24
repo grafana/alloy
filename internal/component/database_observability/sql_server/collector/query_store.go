@@ -85,7 +85,10 @@ const queryStoreReadonlyReasonSecondary = 8
 // the connected database.
 type queryStoreTarget struct {
 	database string
-	mode     queryStoreMode
+	// databaseID is the DB_ID() of database, which the server-wide plan cache
+	// views identify a plan's database by.
+	databaseID int
+	mode       queryStoreMode
 	// roleType is the sys.query_store_replicas role_type whose executions the
 	// connected server recorded.
 	roleType int
@@ -98,17 +101,11 @@ type queryStoreTarget struct {
 	cloudDBInternalQueriesColumnSupported bool
 }
 
-// queryRowContexter is satisfied by both *sql.DB and *sql.Conn, so
-// queryStoreState can run against either a pooled connection or one pinned
-// by a prior USE statement.
-type queryRowContexter interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
-
 // queryStoreOptions is the row selectQueryStoreState returns for the
 // connected database.
 type queryStoreOptions struct {
 	database                              sql.NullString
+	databaseID                            sql.NullInt64
 	actualState                           sql.NullString
 	captureMode                           sql.NullString
 	readonlyReason                        sql.NullInt64
@@ -141,11 +138,11 @@ func normalizedQueryStoreState(actualState string) string {
 
 // queryStoreState runs selectQueryStoreState against q and returns the row as
 // queryStoreOptions.
-func queryStoreState(ctx context.Context, q queryRowContexter, queryTimeout time.Duration) (queryStoreOptions, error) {
+func queryStoreState(ctx context.Context, q queryer, queryTimeout time.Duration) (queryStoreOptions, error) {
 	var o queryStoreOptions
 	err := withQueryTimeout(ctx, queryTimeout, func(queryCtx context.Context) error {
 		return q.QueryRowContext(queryCtx, selectQueryStoreState).
-			Scan(&o.database, &o.actualState, &o.captureMode, &o.readonlyReason, &o.replicaRolesSupported, &o.cloudDBInternalQueriesColumnSupported)
+			Scan(&o.database, &o.databaseID, &o.actualState, &o.captureMode, &o.readonlyReason, &o.replicaRolesSupported, &o.cloudDBInternalQueriesColumnSupported)
 	})
 	return o, err
 }
@@ -178,7 +175,7 @@ func checkQueryStoreState(ctx context.Context, db *sql.DB, queryTimeout time.Dur
 // "readable" shared by the collectors' preflight in checkQueryStoreState and
 // the health check, so both report the same outcome. opts is returned for
 // logging.
-func resolveQueryStoreTarget(ctx context.Context, q queryRowContexter, queryTimeout time.Duration) (target queryStoreTarget, opts queryStoreOptions, unreadable string, err error) {
+func resolveQueryStoreTarget(ctx context.Context, q queryer, queryTimeout time.Duration) (target queryStoreTarget, opts queryStoreOptions, unreadable string, err error) {
 	opts, err = queryStoreState(ctx, q, queryTimeout)
 	if err != nil {
 		return queryStoreTarget{}, opts, "", err
@@ -191,6 +188,7 @@ func resolveQueryStoreTarget(ctx context.Context, q queryRowContexter, queryTime
 	case queryStoreStateReadWrite:
 		return queryStoreTarget{
 			database:                              opts.database.String,
+			databaseID:                            int(opts.databaseID.Int64),
 			mode:                                  queryStoreModePrimary,
 			roleType:                              replicaRolePrimary,
 			replicaRolesSupported:                 opts.replicaRolesSupported,
@@ -208,10 +206,11 @@ func resolveQueryStoreTarget(ctx context.Context, q queryRowContexter, queryTime
 			// The role can't be identified outside Azure SQL Database or on a
 			// Hyperscale named replica, so the replica's own plan cache is read
 			// instead.
-			return queryStoreTarget{database: opts.database.String, mode: queryStoreModePlanCache}, opts, "", nil
+			return queryStoreTarget{database: opts.database.String, databaseID: int(opts.databaseID.Int64), mode: queryStoreModePlanCache}, opts, "", nil
 		}
 		return queryStoreTarget{
 			database:                              opts.database.String,
+			databaseID:                            int(opts.databaseID.Int64),
 			mode:                                  queryStoreModeSecondary,
 			roleType:                              roleType,
 			replicaRolesSupported:                 opts.replicaRolesSupported,
@@ -219,7 +218,7 @@ func resolveQueryStoreTarget(ctx context.Context, q queryRowContexter, queryTime
 		}, opts, "", nil
 	case queryStoreStateReadOnly:
 		// usable only accepts READ_ONLY on a secondary replica.
-		return queryStoreTarget{database: opts.database.String, mode: queryStoreModePlanCache}, opts, "", nil
+		return queryStoreTarget{database: opts.database.String, databaseID: int(opts.databaseID.Int64), mode: queryStoreModePlanCache}, opts, "", nil
 	}
 	return queryStoreTarget{}, opts, "Query Store is not readable", nil
 }
@@ -247,7 +246,7 @@ func resolveQueryStoreTarget(ctx context.Context, q queryRowContexter, queryTime
 // executions under its own Query Store role, which can't be resolved to a
 // role_type. Named replicas, and high-availability replicas of a named replica
 // or a geo-secondary, return 0.
-func secondaryReplicaRole(ctx context.Context, q queryRowContexter, queryTimeout time.Duration) (roleType int, readOnly bool, err error) {
+func secondaryReplicaRole(ctx context.Context, q queryer, queryTimeout time.Duration) (roleType int, readOnly bool, err error) {
 	var engineEdition int
 	var updateability, edition sql.NullString
 	err = withQueryTimeout(ctx, queryTimeout, func(queryCtx context.Context) error {
@@ -309,7 +308,7 @@ func containsFold(values []string, s string) bool {
 // hyperscaleReplicaRole returns the sys.query_store_replicas role_type of the
 // connected Hyperscale replica, or 0 when it's neither a high-availability
 // replica of the primary nor a geo-secondary.
-func hyperscaleReplicaRole(ctx context.Context, q queryRowContexter, queryTimeout time.Duration) (int, error) {
+func hyperscaleReplicaRole(ctx context.Context, q queryer, queryTimeout time.Duration) (int, error) {
 	var role int
 	var parentRole sql.NullInt64
 	err := withQueryTimeout(ctx, queryTimeout, func(queryCtx context.Context) error {

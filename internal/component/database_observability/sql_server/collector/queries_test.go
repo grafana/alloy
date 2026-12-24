@@ -85,6 +85,9 @@ func TestQueryBuilderMarkers(t *testing.T) {
 				"samples with user inclusions and exclusions": func() (string, []any, error) {
 					return buildQuerySamplesStatement(hashes, []string{"db-o11y"}, []string{"app_user"}, exclude)
 				},
+				"samples of several databases": func() (string, []any, error) {
+					return buildDatabasesQuerySamplesStatement([]string{"db_a", "quote's db"}, hashes, []string{"db-o11y"}, nil, exclude)
+				},
 			} {
 				t.Run(fmt.Sprintf("%s/exclude=%t/hashes=%d", name, exclude, len(hashes)), func(t *testing.T) {
 					query, _, err := build()

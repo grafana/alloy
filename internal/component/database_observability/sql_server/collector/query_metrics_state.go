@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"maps"
 	"sync"
 	"time"
 
@@ -27,7 +28,12 @@ type queryMetricSource struct {
 	executions      int64
 	errors          int64
 	durationSeconds float64
-	origin          queryMetricsOrigin
+	// rankDuration is the duration the statement ranked the query by: its
+	// duration within the lookback window for Query Store, and its cached
+	// total duration for the plan cache. selectTopQueryMetrics uses it to rank
+	// the queries of several databases against each other.
+	rankDuration float64
+	origin       queryMetricsOrigin
 }
 
 type queryMetricsKey struct {
@@ -60,6 +66,10 @@ type queryMetricsState struct {
 	entries map[queryMetricsKey]queryMetricsEntry
 	ttl     time.Duration
 	now     func() time.Time
+
+	// accessible holds the databases returned by the latest successful
+	// listing, with discovery. It's empty before the first listing.
+	accessible map[string]struct{}
 }
 
 func newQueryMetricsState(executions, errors, duration *prometheus.CounterVec, ttl time.Duration) *queryMetricsState {
@@ -160,6 +170,37 @@ func (s *queryMetricsState) GetQueryHashes(database string) []string {
 	return hashes
 }
 
+// GetTrackedQueries returns a snapshot of the query_hashes currently tracked
+// for every database, keyed by database.
+func (s *queryMetricsState) GetTrackedQueries() map[string][]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	tracked := make(map[string][]string)
+	for key := range s.entries {
+		tracked[key.database] = append(tracked[key.database], key.queryHash)
+	}
+	return tracked
+}
+
+// setAccessibleDatabases records the databases returned by a successful
+// listing.
+func (s *queryMetricsState) setAccessibleDatabases(databases map[string]struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.accessible = maps.Clone(databases)
+}
+
+// AccessibleDatabases returns a snapshot of the databases returned by the
+// latest successful listing. Unlike the tracked query_hashes, which are kept
+// for the TTL window, a database leaves this set as soon as a listing no
+// longer returns it, for example because the login lost access to it.
+func (s *queryMetricsState) AccessibleDatabases() map[string]struct{} {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return maps.Clone(s.accessible)
+}
+
 // prune deletes state and series for hashes not observed within the TTL window.
 // A hash that flaps around the top-N boundary keeps its baseline until
 // then, so activity accrued while it was absent is counted on re-entry.
@@ -184,4 +225,5 @@ func (s *queryMetricsState) reset() {
 	s.errors.Reset()
 	s.duration.Reset()
 	clear(s.entries)
+	s.accessible = nil
 }

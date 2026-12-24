@@ -40,11 +40,16 @@ You can use the following arguments with `database_observability.sql_server`:
 | `include_schemas`   | `list(string)`       | A list of schemas to monitor. When empty, all non-excluded schemas are monitored. Items in `include_schemas` override the default exclusions, but cannot overlap with `exclude_schemas` or system schemas (`sys`, `INFORMATION_SCHEMA`). | `[]` | no       |
 | `exclude_databases` | `list(string)`       | A list of databases to exclude from monitoring on top of the default exclusions. | `["alloydbadmin", "alloydbmetadata", "azure_maintenance", "azure_sys", "cloudsqladmin", "rdsadmin"]` | no       |
 | `include_databases` | `list(string)`       | A list of databases to monitor. When empty, all non-excluded databases are monitored. Items in `include_databases` override the default exclusions, but cannot overlap with `exclude_databases` or system databases (`master`, `model`, `msdb`, `tempdb`). | `[]` | no       |
+| `discover_databases` | `bool`              | Collect query metrics, query details, explain plans, and query samples from every database on the server whose Query Store is readable, instead of only the database selected in `data_source_name`. | `false` | no       |
 | `exclude_users`     | `list(string)`       | A list of original SQL Server login names to exclude from query samples on top of the default exclusions. | `["azuresu", "cloudsqladmin", "db-o11y", "rdsadmin"]` | no       |
 | `include_users`     | `list(string)`       | A list of original SQL Server login names to monitor in query samples. When empty, all non-excluded logins are monitored. Items in `include_users` override the default exclusions, but cannot overlap with `exclude_users`. `exclude_current_user` still takes precedence. | `[]` | no       |
 | `query_timeout`     | `duration`           | Timeout for each SQL statement.                                          | `"30s"` | no       |
 
 When `data_source_name` doesn't specify an application name (`app name`), Alloy sets it to `grafana:alloy:database_observability` on its SQL Server connections.
+
+Set the host in `data_source_name` to the server's own host name, such as an Azure SQL Database logical server, an Azure SQL Managed Instance, an Amazon RDS DB instance endpoint, or an availability group replica.
+Don't use an availability group listener or a failover group listener.
+A listener routes connections to whichever server currently holds the primary or secondary role, so after a failover the collected data describes a different server than before.
 
 The `exclude_current_user` argument excludes SQL tagged by Alloy from query metrics, query details, explain plans, and query samples.
 Query Store doesn't identify the login or application name that executed a query, so this exclusion can't remove arbitrary historical queries by login or previously captured Alloy queries without the marker.
@@ -54,6 +59,28 @@ For `server_metrics`, `exclude_current_user` excludes sessions whose `sys.dm_exe
 Setting it to `false` disables marker, application name, and automatic current-login exclusion.
 The `exclude_users` list still applies to query samples, and Alloy always excludes the request that collects the samples.
 Schema discovery, server configuration, and health-check results aren't filtered by this argument.
+
+When `discover_databases` is `true`, the `query_metrics`, `query_details`, `explain_plans`, and `query_samples` collectors read every online database that the login can see in `sys.databases` and can access, filtered by `include_databases` and `exclude_databases`.
+A login sees only `master`, `tempdb`, and the databases it owns in `sys.databases`, unless it has the `VIEW ANY DATABASE` server permission, which the `public` server role grants by default.
+A login can access a database through a user in that database, through the database's `guest` user when it's enabled, or through the `CONNECT ANY DATABASE` server permission or the `sysadmin` server role.
+The collectors don't read, or log, databases that aren't online, that the login can't see, or that it can't access.
+They never read the `master`, `model`, `msdb`, and `tempdb` system databases.
+They skip a database whose Query Store isn't readable, or that the login can't switch to, and log at the `info` level when a database is skipped and when it's collected again.
+The `query_details` and `explain_plans` collectors only read the databases that have queries tracked by `query_metrics`.
+With `discover_databases`, set the `data_source_name` to connect to `master`, so the connection doesn't depend on a user database that could be dropped or taken offline.
+Create a user for the login in every database it reads, with the grants each collector documents.
+To create the user and grant the permissions that the `query_metrics`, `query_details`, `explain_plans`, and `schema_details` collectors require, run the following statements in each database:
+
+```sql
+CREATE USER [<LOGIN_NAME>] FOR LOGIN [<LOGIN_NAME>];
+GRANT CONNECT, VIEW DEFINITION, VIEW DATABASE STATE TO [<LOGIN_NAME>];
+```
+
+Replace _`<LOGIN_NAME>`_ with the name of the login in the `data_source_name`.
+The `guest` user, `CONNECT ANY DATABASE`, and `sysadmin` give the login access to databases it has no user in, so the collectors also read those databases.
+To limit the databases the collectors read, use `include_databases` or `exclude_databases`.
+On Azure SQL Database, a connection can't switch databases, so `discover_databases` has no effect and the collectors read the connected database only.
+Configure one `database_instance` block per Azure SQL Database database instead.
 
 The `query_timeout` applies separately to each SQL statement.
 The timeout includes waiting for an available connection and reading the statement results.
@@ -66,11 +93,13 @@ The following collectors are configurable:
 |-------------------|-------------------------------------------------------------------------------|--------------------|
 | `explain_plans`   | Collect and parse query execution plans already captured by Query Store.      | yes                |
 | `query_details`   | Collect query text and parsed table names from Query Store.                   | yes                |
-| `query_metrics`   | Collect per-query executions, errors, and duration counters from Query Store. | yes                |
 | `query_samples`   | Collect query samples and wait events for tracked queries.                    | yes                |
 | `schema_details`  | Collect schemas and tables from `information_schema`.                         | yes                |
 | `server_configuration` | Collect connection, resource-limit, and memory configuration metrics.     | yes                |
 | `server_metrics`  | Collect SQL Server CPU, memory, and user session metrics.                      | yes                |
+
+The [`query_metrics`][query_metrics] collector is always enabled, because `query_details`, `explain_plans`, and `query_samples` only act on the queries it tracks.
+Listing it in `enable_collectors` or `disable_collectors` has no effect.
 
 ## Blocks
 
@@ -158,7 +187,15 @@ The `gcp` block supplies the identifying information for the GCP Cloud SQL datab
 The `database_instance` block defines one SQL Server instance to monitor.
 Repeat the block to monitor several instances with a single component.
 The block label must be unique across `database_instance` blocks and identifies the instance in the component's metrics endpoint path.
-Each `database_instance` block must also point to a distinct server: two blocks that resolve to the same host, port or named instance, and database name are rejected.
+Each `database_instance` block must also point to a distinct server: two blocks that resolve to the same host and port, or to the same named instance, are rejected, even when they select different databases.
+To monitor several databases on one server, use one `database_instance` block and set `discover_databases` to `true`.
+Host and instance names are compared case-insensitively.
+A named instance with an explicit port is compared by host and port only, because the connection uses the port and ignores the instance name.
+A server reached through two different host names, such as a DNS name and an IP address, isn't detected.
+
+Azure SQL Database is the exception: each database on a logical server is separate, so blocks that select different databases on the same `<SERVER>.database.windows.net` or `<SERVER>.privatelink.database.windows.net` host are accepted.
+The US Government and China cloud equivalents of these host names are recognized too.
+An Azure SQL Database reached through a custom DNS name, an IP address, or the read-only failover group listener, `<FAILOVER_GROUP>.secondary.database.windows.net`, is treated like any other server, and {{< param "PRODUCT_NAME" >}} logs a warning when it connects.
 
 | Name               | Type     | Description                                                      | Default | Required |
 |--------------------|----------|-------------------------------------------------------------------|---------|----------|
@@ -224,7 +261,10 @@ Use it to tell the data of each monitored instance apart, for example by environ
 When {{< param "PRODUCT_NAME" >}} is [using clustering][], and `enabled` is set to true, then this `database_observability.sql_server` component instance opts-in to distributing its configured instances between all cluster nodes.
 
 Clustering assumes that all cluster nodes are running with the same configuration file.
-All component instances opting in to clustering use the instance key of each configured instance, `<host>:<port>/<database>`, and a consistent hashing algorithm to determine ownership of each instance between the cluster peers.
+All component instances opting in to clustering use the server key of each configured instance and a consistent hashing algorithm to determine ownership of each instance between the cluster peers.
+The server key is `<host>:<port>`, or `<host>\<instance>` for a named instance without a port, lowercased.
+For Azure SQL Database, it also includes the database, as `<host>:<port>/<database>`.
+The `instance` label of the metrics and logs keeps the `<host>:<port>/<database>` form.
 Each peer then only collects from the subset of instances it's responsible for, and only exports the targets of those instances, so `prometheus.scrape` components on the same node scrape exactly the instances the node owns.
 When a node joins or leaves the cluster, every peer recalculates ownership: expect a short gap or a brief duplicate collection for an instance while its ownership moves.
 While the cluster isn't yet ready to admit traffic, for example while it's still forming and waiting for the minimum cluster size, the component doesn't collect from any instance.
@@ -245,7 +285,6 @@ The `explain_plans` collector reads the execution plan [Query Store][query_store
 It doesn't compile or run a fresh plan.
 On a read-only secondary replica whose executions `query_metrics` reads from the plan cache, the collector reads the most recently used cached plan instead.
 Only queries that `query_metrics` is currently tracking are eligible.
-When `query_metrics` is disabled, `explain_plans` produces no output.
 
 The collector checks for a changed plan every `collect_interval`.
 It forwards a log entry only when the plan's shape has changed since the last entry.
@@ -262,6 +301,8 @@ The `health_check` collector periodically verifies that the login has the requir
 
 `QueryStoreEnabled` treats Query Store as enabled when the `query_metrics` collector can read the database: when its state is `READ_WRITE`, `READ_CAPTURE_SECONDARY` on a read-only secondary replica, or `READ_ONLY` because the database is a secondary replica.
 `RequiredGrantsPresent` and `QueryStoreEnabled` pass only when at least one accessible user database exists and the check holds on every database the login can access (plus the server-level grant on non-Azure SQL Database editions); when they fail, the log entry's value describes the missing server grant, non-compliant databases, or `no accessible databases`. `QueryStoreHasRows` passes as soon as any accessible database has Query Store data, since it's expected for a low-traffic database to have none.
+The checks only cover databases the login has a user in.
+A database that the login has no user in, or that isn't online, doesn't fail `RequiredGrantsPresent` and isn't reported.
 
 ### `query_details`
 
@@ -269,7 +310,7 @@ The `health_check` collector periodically verifies that the login has the requir
 |--------------------|------------|--------------------------------------------------------|---------|----------|
 | `collect_interval` | `duration` | How frequently to collect query text from Query Store. | `"1m"`  | no       |
 
-The `query_details` collector reads [Query Store][query_store] query text for the database selected in the `data_source_name`, not every database on the instance.
+The `query_details` collector reads [Query Store][query_store] query text for the database selected in the `data_source_name`, or for every database on the server when `discover_databases` is `true`.
 The collector throttles repeated emissions for the same database and query hash.
 On a read-only secondary replica whose executions `query_metrics` reads from the plan cache, the collector reads the query text from the plan cache too.
 
@@ -278,12 +319,15 @@ On a read-only secondary replica whose executions `query_metrics` reads from the
 | Name                  | Type       | Description                                                        | Default | Required |
 |-----------------------|------------|-------------------------------------------------------------------|---------|----------|
 | `collect_interval`    | `duration` | How frequently to collect metrics from Query Store.               | `"1m"`  | no       |
-| `statements_limit`    | `int`      | Maximum number of queries to track, ranked by recent duration.    | `50`   | no       |
+| `statements_limit`    | `int`      | Maximum number of queries to track, ranked by recent duration. With `discover_databases`, the limit applies across all databases on the server. | `50`   | no       |
 | `statements_lookback` | `duration` | Only queries executed within this window are eligible for tracking.| `"1h"`  | no       |
 
-The `query_metrics` collector reads [Query Store][query_store] for the database selected in the `data_source_name`, not every database on the instance.
-Configure the `data_source_name` to select a user database that has Query Store enabled.
+The `query_metrics` collector reads [Query Store][query_store] for the database selected in the `data_source_name`.
+Configure the `data_source_name` to select a user database that has Query Store enabled, or set `discover_databases` to `true` to read every database on the server.
 When the connected database is a system database such as `master`, or Query Store is disabled or read-only on a database that isn't a secondary replica, the collector skips collection and remains healthy.
+
+With `discover_databases`, the collector ranks the top queries of each database, then tracks the `statements_limit` queries with the longest recent duration across the server.
+On a replica that's the primary for some databases and a secondary for others, the plan cache totals of the secondary databases are ranked against the recent Query Store durations of the primary databases, although they don't cover the same period.
 
 On a primary replica, the collector only counts executions that ran on the primary.
 When [Query Store for secondary replicas][query_store_secondary_replicas] is active, readable secondary replicas send their execution statistics to the primary's Query Store, and the collector excludes them.
@@ -311,9 +355,9 @@ In this mode:
   When a plan is evicted or the server restarts, its totals restart from zero.
   The collector starts counting again from the new totals, so executions between the last collection and the eviction aren't counted.
 
-The collector logs at the `info` level which source it reads, Query Store with the replica role or the plan cache, on its first collection and whenever the source changes, for example after a failover.
+The collector logs at the `info` level which source it reads for each database, Query Store with the replica role or the plan cache, on its first collection and whenever the source changes, for example after a failover.
 
-The login requires `VIEW DATABASE STATE` on the connected database. On SQL Server 2022 and later, `VIEW DATABASE PERFORMANCE STATE` is also sufficient.
+The login requires `VIEW DATABASE STATE` on the connected database, or on every database it reads when `discover_databases` is `true`. On SQL Server 2022 and later, `VIEW DATABASE PERFORMANCE STATE` is also sufficient.
 To read the plan cache on a read-only secondary replica, the login also requires `VIEW SERVER STATE`, or `VIEW SERVER PERFORMANCE STATE` on SQL Server 2022 and later.
 
 [query_store]: https://learn.microsoft.com/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store
@@ -334,6 +378,9 @@ To read the plan cache on a read-only secondary replica, the login also requires
 The `query_samples` collector only collects requests whose query hash is tracked by the `query_metrics` collector.
 The collector checks [Query Store][query_store] state on the connected database before polling live requests.
 When the connected database is a system database such as `master`, or Query Store is disabled or read-only on a database that isn't a secondary replica, the collector skips collection.
+When `discover_databases` is `true`, the collector doesn't check Query Store state, and polls the live requests of every database that has queries tracked by `query_metrics` in a single statement.
+It only polls the databases returned by the latest successful database listing of `query_metrics`.
+After the login loses access to a database, the collector stops polling it once `query_metrics` next lists the databases, and drops that database's in-progress requests without emitting them.
 On a readable secondary replica, the collector polls live requests on the secondary.
 
 When requests finish between polls, the collector filters out any request whose final elapsed time is shorter than `sample_min_duration`.
@@ -353,6 +400,7 @@ The login requires `VIEW DATABASE STATE` (or `VIEW DATABASE PERFORMANCE STATE` o
 | `collect_interval` | `duration` | How frequently to collect information from database. | `"1m"`  | no       |
 
 The collector scans every database that the login can access on the instance and collects schema details from each. Only databases where the login has `CONNECT` and `VIEW DEFINITION` permissions are collected.
+The collector doesn't read, or log, databases that aren't online or that the login has no user in.
 
 ### `server_configuration`
 
