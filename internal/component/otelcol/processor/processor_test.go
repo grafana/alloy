@@ -257,7 +257,7 @@ func newReloadTestEnvironment(t *testing.T) *reloadTestEnvironment {
 			env.delivered.Inc()
 			return nil
 		},
-	}, nil, nil)
+	}, nil, nil, nil)
 
 	reg := component.Registration{
 		Name:    "testcomponent",
