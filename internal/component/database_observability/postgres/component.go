@@ -846,7 +846,6 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 			c.opts.Logger,
 			pg_exporter.DisableDefaultMetrics(exporterArgs.DisableDefaultMetrics),
 			pg_exporter.WithUserQueriesPath(exporterArgs.CustomQueriesConfigPath),
-			pg_exporter.DisableSettingsMetrics(exporterArgs.DisableSettingsMetrics),
 			pg_exporter.AutoDiscoverDatabases(true),
 			pg_exporter.ExcludeDatabases(exporterArgs.AutoDiscovery.DatabaseDenylist),
 			pg_exporter.IncludeDatabases(strings.Join(exporterArgs.AutoDiscovery.DatabaseAllowlist, ",")),
@@ -857,18 +856,11 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 		}
 		inst.exporterCollectors = append(inst.exporterCollectors, e)
 
-		if !exporterArgs.DisableDefaultMetrics {
-			collectorOpts := append([]pg_collector.Option{pg_collector.WithCollectionTimeout("10s")}, collectorFilters.options()...)
-			col, err := pg_collector.NewPostgresCollector(
-				c.opts.Logger,
-				exporterArgs.AutoDiscovery.DatabaseDenylist,
-				dsn,
-				exporterArgs.EnabledCollectors,
-				collectorOpts...,
-			)
-			if err != nil {
-				return fmt.Errorf("failed to create postgres collector: %w", err)
-			}
+		col, err := newEmbeddedExporterCollector(c.opts.Logger, exporterArgs, dsn, collectorFilters.options()...)
+		if err != nil {
+			return fmt.Errorf("failed to create postgres collector: %w", err)
+		}
+		if col != nil {
 			if err := inst.registry.Register(col); err != nil {
 				return fmt.Errorf("failed to register postgres collector: %w", err)
 			}
