@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -104,29 +105,23 @@ func (t *baseTransport) streamParseConfig() syslogparser.StreamParseConfig {
 	return parseCfg
 }
 
-func (t *baseTransport) connectionLabels(ip string) labels.Labels {
-	return t.connectionLabelsWithHostname(ip, lookupAddr(ip))
-}
-
-func (t *baseTransport) connectionLabelsWithHostname(ip, hostname string) labels.Labels {
+func (t *baseTransport) connectionLabels(addr net.Addr, lookupHostname func(string) string) labels.Labels {
 	lb := labels.NewBuilder(labels.EmptyLabels())
 	for k, v := range t.config.Labels {
 		lb.Set(string(k), string(v))
 	}
 
-	lb.Set("__syslog_connection_ip_address", ip)
-	lb.Set("__syslog_connection_hostname", hostname)
-
-	return lb.Labels()
-}
-
-func ipFromConn(c net.Conn) net.IP {
-	switch addr := c.RemoteAddr().(type) {
-	case *net.TCPAddr:
-		return addr.IP
+	if addr == nil {
+		return lb.Labels()
 	}
 
-	return nil
+	ip, port := hostPortFromAddr(addr)
+	lb.Set("__syslog_connection_ip_address", ip)
+	lb.Set("__syslog_connection_hostname", lookupHostname(ip))
+	lb.Set("__syslog_connection_port", port)
+	lb.Set("__syslog_connection_protocol", addr.Network())
+
+	return lb.Labels()
 }
 
 func lookupAddr(addr string) string {
@@ -353,7 +348,8 @@ func (t *TCPTransport) handleConnection(cn net.Conn) {
 		_ = c.Close()
 	}()
 
-	lbs := t.connectionLabels(ipFromConn(c).String())
+	remoteAddr := c.RemoteAddr()
+	lbs := t.connectionLabels(remoteAddr, lookupAddr)
 
 	cb := func(result *syslog.Result) {
 		if err := result.Error; err != nil {
@@ -372,7 +368,7 @@ func (t *TCPTransport) handleConnection(cn net.Conn) {
 			})
 		}
 
-		t.logger.Debug("syslog connection closed", "remote", c.RemoteAddr().String())
+		t.logger.Debug("syslog connection closed", "remote", fmt.Sprint(remoteAddr))
 		return
 	}
 
@@ -380,7 +376,7 @@ func (t *TCPTransport) handleConnection(cn net.Conn) {
 	err := syslogparser.ParseStream(parseCfg, c, cb)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			t.logger.Debug("syslog connection closed", "remote", c.RemoteAddr().String())
+			t.logger.Debug("syslog connection closed", "remote", fmt.Sprint(remoteAddr))
 		} else {
 			t.logger.Warn("error initializing syslog stream", "err", err)
 		}
@@ -513,9 +509,7 @@ func (t *UDPTransport) acceptPackets() {
 }
 
 func (t *UDPTransport) handleDatagram(msg datagram) {
-	srcIP := hostFromAddr(msg.addr)
-	hostname := t.lookupHostname(srcIP)
-	lbs := t.connectionLabelsWithHostname(srcIP, hostname)
+	lbs := t.connectionLabels(msg.addr, t.lookupHostname)
 	r := bytes.NewReader(msg.data)
 
 	cb := func(result *syslog.Result) {
@@ -554,21 +548,21 @@ func (t *UDPTransport) Addr() net.Addr {
 	return t.udpConn.LocalAddr()
 }
 
-func hostFromAddr(addr net.Addr) string {
+func hostPortFromAddr(addr net.Addr) (host, port string) {
 	switch v := addr.(type) {
 	case *net.TCPAddr:
-		return v.IP.String()
+		return v.IP.String(), strconv.Itoa(v.Port)
 	case *net.UDPAddr:
-		return v.IP.String()
+		return v.IP.String(), strconv.Itoa(v.Port)
 	case *net.IPAddr:
-		return v.IP.String()
+		return v.IP.String(), ""
 	default:
 		// Fallback: parse from the string representation
 		strAddr := addr.String()
-		host, _, err := net.SplitHostPort(strAddr)
+		host, port, err := net.SplitHostPort(strAddr)
 		if err != nil {
-			return strAddr
+			return strAddr, ""
 		}
-		return host
+		return host, port
 	}
 }
