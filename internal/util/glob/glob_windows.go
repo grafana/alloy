@@ -19,5 +19,5 @@ func (g *windowsGlobber) FilepathGlob(pattern string) ([]string, error) {
 }
 
 func (g *windowsGlobber) PathMatch(pattern, path string) (bool, error) {
-	return doublestar.PathMatch(pattern, path)
+	return pathMatchCaseInsensitive(pattern, path)
 }

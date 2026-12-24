@@ -62,6 +62,29 @@ func TestCaseInsensitiveGlobMatchingUppercasePattern(t *testing.T) {
 	require.True(t, testutil.PathEndsWith(foundFiles, "test.log"))
 }
 
+// TestCaseInsensitiveExcludeMatching verifies that exclude patterns are case-insensitive on Windows,
+// the same way the include patterns are.
+func TestCaseInsensitiveExcludeMatching(t *testing.T) {
+	dir := path.Join(os.TempDir(), "alloy_testing", "case_insensitive_exclude")
+	err := os.MkdirAll(dir, 0755)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		os.RemoveAll(dir)
+	})
+
+	testutil.WriteFile(t, dir, "test.log")
+
+	// The file is found by *.log and excluded by *.LOG, which only holds if the
+	// exclusion is matched case-insensitively.
+	c := testCreateComponent(t, dir, []string{path.Join(dir, "*.log")}, []string{path.Join(dir, "*.LOG")})
+	c.args.SyncPeriod = 10 * time.Millisecond
+	err = c.Update(c.args)
+	require.NoError(t, err)
+
+	foundFiles := c.getWatchedFiles()
+	require.Empty(t, foundFiles, "Windows should be case-insensitive: *.LOG should exclude test.log")
+}
+
 func TestGlobMatchingThroughJunction(t *testing.T) {
 	root := t.TempDir()
 
