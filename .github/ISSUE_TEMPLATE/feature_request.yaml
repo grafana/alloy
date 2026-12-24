@@ -148,6 +148,7 @@ body:
       - otelcol.receiver.jaeger
       - otelcol.receiver.kafka
       - otelcol.receiver.loki
+      - otelcol.receiver.netflow
       - otelcol.receiver.nginx
       - otelcol.receiver.opencensus
       - otelcol.receiver.otlp
