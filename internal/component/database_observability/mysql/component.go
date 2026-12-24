@@ -158,6 +158,8 @@ type QuerySamplesArguments struct {
 	SetupConsumersCheckInterval   time.Duration `alloy:"setup_consumers_check_interval,attr,optional"`
 	SampleMinDuration             time.Duration `alloy:"sample_min_duration,attr,optional"`
 	WaitEventMinDuration          time.Duration `alloy:"wait_event_min_duration,attr,optional"`
+	MaxSamplesPerQuery            int           `alloy:"max_samples_per_query,attr,optional"`
+	MaxSamplesPerCollect          int           `alloy:"max_samples_per_collect,attr,optional"`
 	EnablePreClassifiedWaitEvents bool          `alloy:"enable_pre_classified_wait_events,attr,optional"`
 }
 
@@ -236,6 +238,8 @@ func defaultArguments() Arguments {
 			SetupConsumersCheckInterval:   1 * time.Hour,
 			SampleMinDuration:             0 * time.Millisecond,
 			WaitEventMinDuration:          1 * time.Microsecond,
+			MaxSamplesPerQuery:            5,
+			MaxSamplesPerCollect:          50,
 			EnablePreClassifiedWaitEvents: true,
 		},
 		HealthCheckArguments: HealthCheckArguments{
@@ -257,6 +261,14 @@ var databaseNameRegex = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 func (a *Arguments) Validate() error {
 	if err := database_observability.ValidateInclusions(a.IncludeSchemas, collector.AlwaysExcludedSchemas(), a.ExcludeSchemas, defaultExcludedSchemas(), "include_schemas", "exclude_schemas", false); err != nil {
 		return err
+	}
+	if enableOrDisableCollectors(*a)[collector.QuerySamplesCollector] {
+		if a.QuerySamplesArguments.MaxSamplesPerQuery < 0 {
+			return fmt.Errorf("query_samples.max_samples_per_query must be non-negative")
+		}
+		if a.QuerySamplesArguments.MaxSamplesPerCollect < 0 {
+			return fmt.Errorf("query_samples.max_samples_per_collect must be non-negative")
+		}
 	}
 
 	if len(a.Databases) == 0 {
@@ -1070,6 +1082,8 @@ func (c *Component) startCollectors(inst *dbInstance, serverID string, engineVer
 			SetupConsumersCheckInterval:   c.args.QuerySamplesArguments.SetupConsumersCheckInterval,
 			SampleMinDuration:             c.args.QuerySamplesArguments.SampleMinDuration,
 			WaitEventMinDuration:          c.args.QuerySamplesArguments.WaitEventMinDuration,
+			MaxSamplesPerQuery:            c.args.QuerySamplesArguments.MaxSamplesPerQuery,
+			MaxSamplesPerCollect:          c.args.QuerySamplesArguments.MaxSamplesPerCollect,
 			EnablePreClassifiedWaitEvents: c.args.QuerySamplesArguments.EnablePreClassifiedWaitEvents,
 		})
 		if err != nil {
