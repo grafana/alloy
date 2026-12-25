@@ -7,16 +7,27 @@ import (
 )
 
 func TestObjectFieldName(t *testing.T) {
-	tt := []string{
-		`field_a   = 5`,
-		`"field_a" = 5`, // Quotes should be removed from the field name
+	tt := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "identifier", input: `field_a   = 5`, want: "field_a"},
+		{name: "quoted", input: `"field_a" = 5`, want: "field_a"},
+		{name: "escaped quote", input: `"a\"b" = 1`, want: `a"b`},
+		{name: "tab escape", input: `"tab\there" = 2`, want: "tab\there"},
+		{name: "unicode escape", input: `"\u00e9" = 3`, want: "é"},
+		{name: "empty", input: `"" = 4`, want: ""},
 	}
 
 	for _, tc := range tt {
-		p := newParser(t.Name(), []byte(tc))
+		t.Run(tc.name, func(t *testing.T) {
+			p := newParser(t.Name(), []byte(tc.input))
 
-		res := p.parseField()
+			res := p.parseField()
 
-		assert.Equal(t, "field_a", res.Name.Name)
+			assert.Equal(t, tc.want, res.Name.Name)
+			assert.True(t, res.Quoted || tc.name == "identifier")
+		})
 	}
 }
