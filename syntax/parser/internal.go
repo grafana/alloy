@@ -2,6 +2,7 @@ package parser
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/grafana/alloy/syntax/ast"
@@ -696,9 +697,15 @@ func (p *parser) parseField() *ast.ObjectField {
 			Name:    p.lit,
 			NamePos: p.pos,
 		}
-		if p.tok == token.STRING && len(p.lit) > 2 {
-			// The field name is a string literal; unwrap the quotes.
-			field.Name.Name = p.lit[1 : len(p.lit)-1]
+		if p.tok == token.STRING {
+			// The field name is a string literal; decode it the same way string
+			// values are decoded so escapes and the empty key are handled.
+			unquoted, err := strconv.Unquote(p.lit)
+			if err != nil {
+				p.addErrorf("invalid string literal for field name: %s", err)
+			} else {
+				field.Name.Name = unquoted
+			}
 			field.Quoted = true
 		}
 		p.next() // Consume field name
