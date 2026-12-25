@@ -129,6 +129,51 @@ func TestIterStreamRaw_OctetCountingMaxLength(t *testing.T) {
 	}
 }
 
+func TestIterDatagramRaw(t *testing.T) {
+	cases := []struct {
+		label  string
+		input  string
+		expect []string
+	}{
+		{
+			label:  "leading timestamp",
+			input:  "20261225T124458,795 com.example.Foo INFO hello",
+			expect: []string{"20261225T124458,795 com.example.Foo INFO hello"},
+		},
+		{
+			label:  "leading number is not an octet count",
+			input:  "5 hello world",
+			expect: []string{"5 hello world"},
+		},
+		{
+			label:  "digits only",
+			input:  "12345",
+			expect: []string{"12345"},
+		},
+		{
+			label:  "priority is stripped",
+			input:  "<14>1 message",
+			expect: []string{"1 message"},
+		},
+		{
+			label:  "newline delimited",
+			input:  "1 first\n\n2 second\n",
+			expect: []string{"1 first", "2 second"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			var got []string
+			for msg, err := range IterDatagramRaw(strings.NewReader(tc.input), delim) {
+				require.NoError(t, err)
+				got = append(got, *msg.Message)
+			}
+			require.Equal(t, tc.expect, got)
+		})
+	}
+}
+
 func TestIterStreamRaw_NonTransparentCEF(t *testing.T) {
 	inputs, err := os.Open("testdata/unify-cef-nontransparent.txt")
 	require.NoError(t, err)
