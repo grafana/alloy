@@ -291,6 +291,14 @@ func TestComponent_detectsWhenUpdateRequiresARestart(t *testing.T) {
 			restartRequired: true,
 		},
 		{
+			name: "change in max send message size requires server restart",
+			args: testArgs(),
+			newArgs: testArgsWith(func(args *Arguments) {
+				args.MaxSendMessageSize = 10 * units.MiB
+			}),
+			restartRequired: true,
+		},
+		{
 			name: "change in forwardTo does not require server restart",
 			args: testArgs(),
 			newArgs: testArgsWith(func(args *Arguments) {

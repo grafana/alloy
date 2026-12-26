@@ -62,6 +62,8 @@ type Component struct {
 
 	serverMut sync.Mutex
 	server    *source.Server
+	// maxSendMessageSize is the limit the routes of server were created with.
+	maxSendMessageSize units.Base2Bytes
 
 	fanout *loki.Fanout
 }
@@ -122,7 +124,8 @@ func (c *Component) Update(args component.Arguments) error {
 	c.serverMut.Lock()
 	defer c.serverMut.Unlock()
 
-	if c.server.NeedsRestart(newArgs.Server) {
+	// The message size limit is part of the routes, so changing it needs a new server.
+	if c.server.NeedsRestart(newArgs.Server) || c.maxSendMessageSize != newArgs.MaxSendMessageSize {
 		if c.server != nil {
 			c.server.Shutdown()
 		}
@@ -154,6 +157,7 @@ func (c *Component) Update(args component.Arguments) error {
 		if err = c.server.Run(logsRoutes, handlerRoutes); err != nil {
 			return fmt.Errorf("failed to run embedded server: %v", err)
 		}
+		c.maxSendMessageSize = newArgs.MaxSendMessageSize
 
 		return nil
 	}
