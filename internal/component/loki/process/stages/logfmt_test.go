@@ -53,6 +53,23 @@ func TestLogfmtStage(t *testing.T) {
 			},
 		},
 		{
+			name: "multiple mappings read the same logfmt key",
+			config: `
+			stage.logfmt {
+				mapping = { "level" = "", "severity" = "level" }
+			}
+			`,
+			entries: []Entry{
+				newEntry(map[string]any{}, model.LabelSet{}, "level=WARN", now),
+			},
+			expected: []Entry{
+				newEntry(map[string]any{
+					"level":    "WARN",
+					"severity": "WARN",
+				}, model.LabelSet{}, "level=WARN", now),
+			},
+		},
+		{
 			name: "decode logfmt on extracted source",
 			config: `
 			stage.logfmt {
@@ -314,27 +331,27 @@ func TestReverseMapping(t *testing.T) {
 	tests := []struct {
 		name     string
 		mapping  map[string]string
-		expected map[string]string
+		expected map[string][]string
 	}{
 		{
 			name:     "nil mapping",
 			mapping:  nil,
-			expected: map[string]string{},
+			expected: map[string][]string{},
 		},
 		{
 			name:     "value is used as the logfmt key",
 			mapping:  map[string]string{"out": "message"},
-			expected: map[string]string{"message": "out"},
+			expected: map[string][]string{"message": {"out"}},
 		},
 		{
 			name:     "empty value falls back to the extracted key",
 			mapping:  map[string]string{"app": ""},
-			expected: map[string]string{"app": "app"},
+			expected: map[string][]string{"app": {"app"}},
 		},
 		{
 			name:     "mixed values",
 			mapping:  map[string]string{"out": "message", "app": ""},
-			expected: map[string]string{"message": "out", "app": "app"},
+			expected: map[string][]string{"message": {"out"}, "app": {"app"}},
 		},
 	}
 	for _, tt := range tests {
