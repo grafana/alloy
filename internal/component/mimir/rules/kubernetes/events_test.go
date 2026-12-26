@@ -583,3 +583,97 @@ func TestConvertCRDRuleGroupTrimsLeadingWhitespace(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileStateInvalidRuleGroup(t *testing.T) {
+	ctx := t.Context()
+	namespaces := testNamespaceIndexer()
+	rules := testRuleIndexer()
+	require.NoError(t, namespaces.Add(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns"}}))
+	ruler := newFakeMimirClient()
+	processor := &eventProcessor{
+		mimirClient:        ruler,
+		namespaceLister:    coreListers.NewNamespaceLister(namespaces),
+		ruleLister:         promListers.NewPrometheusRuleLister(rules),
+		namespaceSelector:  labels.Everything(),
+		ruleSelector:       labels.Everything(),
+		namespacePrefix:    "alloy",
+		namespaceSeparator: "/",
+		logger:             util.TestAlloyLogger(t).Slog(),
+	}
+	a := &v1.PrometheusRule{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "a", UID: "64aab764-c95e-4ee9-a932-cd63ba57e6cf"},
+		Spec: v1.PrometheusRuleSpec{Groups: []v1.RuleGroup{
+			{Name: "broken", Rules: []v1.Rule{{Alert: "A", Expr: intstr.FromString("up")}}},
+			{Name: "sibling", Rules: []v1.Rule{{Alert: "B", Expr: intstr.FromString("up")}}},
+			{Name: "obsolete", Rules: []v1.Rule{{Alert: "C", Expr: intstr.FromString("up")}}},
+		}},
+	}
+	require.NoError(t, rules.Add(a))
+	require.NoError(t, processor.reconcileState(ctx))
+
+	b := a.DeepCopy()
+	b.Name = "b"
+	b.UID = "33f8860c-bd06-4c0d-a0b1-a114d6b9937b"
+	b.Spec.Groups = b.Spec.Groups[:1]
+	require.NoError(t, rules.Add(b))
+	a = a.DeepCopy()
+	a.Spec.Groups = a.Spec.Groups[:2]
+	a.Spec.Groups[0].Rules[0].Expr = intstr.FromString("sum(")
+	a.Spec.Groups[1].Rules[0].Expr = intstr.FromString("count(up)")
+	require.NoError(t, rules.Update(a))
+
+	nsA := mimirNamespaceForRuleCRD("alloy", "/", a)
+	nsB := mimirNamespaceForRuleCRD("alloy", "/", b)
+	checkState := func(wantA, wantB string) {
+		t.Helper()
+		state, err := ruler.ListRules(ctx, "")
+		require.NoError(t, err)
+		require.Len(t, state[nsB], 1)
+		require.Equal(t, wantB, state[nsB][0].Rules[0].Expr)
+		expressions := make(map[string]string)
+		for _, group := range state[nsA] {
+			expressions[group.Name] = group.Rules[0].Expr
+		}
+		require.Equal(t, map[string]string{"broken": wantA, "sibling": "count(up)"}, expressions)
+	}
+	checkConversionFailure := func() {
+		t.Helper()
+		err := processor.reconcileState(ctx)
+		require.ErrorContains(t, err, "ns/a")
+		require.ErrorContains(t, err, "broken")
+		require.False(t, client.IsRecoverable(err))
+	}
+	checkConversionFailure()
+	checkState("up", "up")
+
+	b = b.DeepCopy()
+	b.Spec.Groups[0].Rules[0].Expr = intstr.FromString("max(up)")
+	require.NoError(t, rules.Update(b))
+
+	// A transient failure refreshing Mimir after the update still needs a retry.
+	ruler.listFailures = 1
+	err := processor.reconcileState(ctx)
+	require.ErrorContains(t, err, "connection refused")
+	require.ErrorContains(t, err, "ns/a")
+	require.True(t, client.IsRecoverable(err))
+	checkConversionFailure()
+	checkState("up", "max(up)")
+
+	a = a.DeepCopy()
+	a.Spec.Groups[0].Rules[0].Expr = intstr.FromString("sum(up)")
+	require.NoError(t, rules.Update(a))
+	require.NoError(t, processor.reconcileState(ctx))
+	checkState("sum(up)", "max(up)")
+	require.NoError(t, rules.Delete(a))
+	require.NoError(t, processor.reconcileState(ctx))
+	require.NotContains(t, processor.getMimirState(), nsA)
+}
+
+func TestValidRuleGroupsExcludesDuplicateNames(t *testing.T) {
+	groups, failed := validRuleGroups(v1.PrometheusRuleSpec{Groups: []v1.RuleGroup{
+		{Name: "duplicate", Rules: []v1.Rule{{Alert: "A", Expr: intstr.FromString("up")}}},
+		{Name: "duplicate", Rules: []v1.Rule{{Alert: "B", Expr: intstr.FromString("up")}}},
+	}})
+	require.Empty(t, groups)
+	require.True(t, failed["duplicate"])
+}
