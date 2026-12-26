@@ -264,6 +264,53 @@ loki_process_truncated_fields_total{field="line"} 1
 loki_process_truncated_fields_total{field="structured_metadata"} 2
 `,
 		},
+		{
+			name: "truncate does not split multi-byte characters",
+			config: `
+			stage.truncate {
+				rule {
+					limit       = "8B"
+					suffix      = "..."
+					source_type = "line"
+				}
+				rule {
+					limit       = "5B"
+					source_type = "label"
+				}
+				rule {
+					limit       = "5B"
+					source_type = "structured_metadata"
+				}
+				rule {
+					limit       = "5B"
+					source_type = "extracted"
+					sources     = ["field"]
+				}
+			}
+			`,
+			entries: []Entry{
+				newTestEntry(map[string]any{"field": "ééé"}, model.LabelSet{"app": "ééé"}, push.Entry{
+					Line:               "éééééé",
+					StructuredMetadata: push.LabelsAdapter{{Name: "meta", Value: "ééé"}},
+				}),
+			},
+			expected: []Entry{
+				newTestEntry(map[string]any{
+					"field":     "éé",
+					"app":       "ééé",
+					"truncated": "extracted,label,line,structured_metadata",
+				}, model.LabelSet{"app": "éé"}, push.Entry{
+					Line:               "éé...",
+					StructuredMetadata: push.LabelsAdapter{{Name: "meta", Value: "éé"}},
+				}),
+			},
+			metrics: `
+loki_process_truncated_fields_total{field="extracted"} 1
+loki_process_truncated_fields_total{field="label"} 1
+loki_process_truncated_fields_total{field="line"} 1
+loki_process_truncated_fields_total{field="structured_metadata"} 1
+`,
+		},
 	}
 
 	for _, tt := range tests {
