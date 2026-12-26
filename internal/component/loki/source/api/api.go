@@ -125,6 +125,8 @@ func (c *Component) Update(args component.Arguments) error {
 	if c.server.NeedsRestart(newArgs.Server) {
 		if c.server != nil {
 			c.server.Shutdown()
+			// Only keep a server which started, so a failed start is retried.
+			c.server = nil
 		}
 
 		// [server.Server] registers new metrics every time it is created. To
@@ -134,8 +136,7 @@ func (c *Component) Update(args component.Arguments) error {
 		reg := prometheus.NewRegistry()
 		c.uncheckedCollector.SetCollector(reg)
 
-		var err error
-		c.server, err = source.NewServer(c.opts.Logger, reg, c.handler, source.ServerConfig{
+		server, err := source.NewServer(c.opts.Logger, reg, c.handler, source.ServerConfig{
 			Namespace:      "loki_source_api",
 			EntriesWritten: c.metrics.entriesWritten,
 			NetConfig:      newArgs.Server,
@@ -151,9 +152,10 @@ func (c *Component) Update(args component.Arguments) error {
 		}
 
 		logsRoutes, handlerRoutes := newRoutes(int(newArgs.MaxSendMessageSize))
-		if err = c.server.Run(logsRoutes, handlerRoutes); err != nil {
+		if err = server.Run(logsRoutes, handlerRoutes); err != nil {
 			return fmt.Errorf("failed to run embedded server: %v", err)
 		}
+		c.server = server
 
 		return nil
 	}
