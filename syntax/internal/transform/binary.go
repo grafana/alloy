@@ -477,10 +477,21 @@ func intPow[Number int64 | uint64](n, m Number) Number {
 		return 1
 	case n == 0 && m > 0:
 		return 0
+	case m < 0:
+		// Negative exponents have no integer result in general; truncate to 0
+		// like integer division does. Returning a float here would change the
+		// type of the whole expression (e.g. `sample_limit = 2 ^ -1`).
+		return 0
 	}
-	result := n
-	for i := Number(2); i <= m; i++ {
-		result *= n
+	// Exponentiation by squaring: the naive multiply loop hangs on huge
+	// exponents such as `(-1) ^ 9223372036854775806` (see #8072).
+	result := Number(1)
+	base := n
+	for exp := m; exp > 0; exp >>= 1 {
+		if exp&1 == 1 {
+			result *= base
+		}
+		base *= base
 	}
 	return result
 }
