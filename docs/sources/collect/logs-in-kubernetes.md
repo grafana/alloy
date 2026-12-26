@@ -135,7 +135,18 @@ To collect system logs, use the following components:
 * [`loki.write`][loki.write]: Sends logs to the Loki endpoint.
   Configure this component in the [Configure logs delivery](#configure-logs-delivery) section.
 
-The following example collects system logs:
+To read `/var/log/syslog` from the node, the {{< param "PRODUCT_NAME" >}} container needs access to the node's `/var/log` directory.
+If you use the {{< param "PRODUCT_NAME" >}} Helm chart, enable the mount in your Helm values file and apply the updated values when you install or upgrade the release.
+The `alloy.mounts.varlog` setting defaults to `false`.
+
+```yaml
+alloy:
+  mounts:
+    varlog: true
+```
+
+This mounts the node's `/var/log` directory as read-only at `/var/log` in the container.
+If your nodes write system logs to a different file in this directory, update `__path__` in the following {{< param "PRODUCT_NAME" >}} configuration to match the file path.
 
 ```alloy
 // local.file_match discovers files on the local filesystem using glob patterns and the doublestar library. It returns an array of file paths.
