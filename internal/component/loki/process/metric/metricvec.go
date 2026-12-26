@@ -51,28 +51,33 @@ func (c *metricVec) Collect(ch chan<- prometheus.Metric) {
 func (c *metricVec) With(labels model.LabelSet) prometheus.Metric {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
+	// Key on the exported labels, so two series never end up with the same ones.
+	labels = cleanLabels(labels)
 	fp := labels.Fingerprint()
 	var ok bool
 	var metric prometheus.Metric
 	if metric, ok = c.metrics[fp]; !ok {
-		metric = c.factory(util.ModelLabelSetToMap(cleanLabels(labels)))
+		metric = c.factory(util.ModelLabelSetToMap(labels))
 		c.metrics[fp] = metric
 	}
 	return metric
 }
 
 // cleanLabels removes labels whose label name is not a valid prometheus one, or has the reserved `__` prefix.
+// The given set is returned as is if there is nothing to remove.
 func cleanLabels(set model.LabelSet) model.LabelSet {
-	out := make(model.LabelSet, len(set))
-	for k, v := range set {
+	out := set
+	for k := range set {
 		// Performing the same label validity check the prometheus go client library does.
 		// https://github.com/prometheus/client_golang/blob/618194de6ad3db637313666104533639011b470d/prometheus/labels.go#L85
 		// TODO: add support for different validation schemes.
 		//nolint:staticcheck
 		if !k.IsValid() || strings.HasPrefix(string(k), "__") {
-			continue
+			if len(out) == len(set) {
+				out = set.Clone()
+			}
+			delete(out, k)
 		}
-		out[k] = v
 	}
 	return out
 }
@@ -80,7 +85,7 @@ func cleanLabels(set model.LabelSet) model.LabelSet {
 func (c *metricVec) Delete(labels model.LabelSet) bool {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
-	fp := labels.Fingerprint()
+	fp := cleanLabels(labels).Fingerprint()
 	_, ok := c.metrics[fp]
 	if ok {
 		delete(c.metrics, fp)
