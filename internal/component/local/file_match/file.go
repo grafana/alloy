@@ -2,6 +2,7 @@ package file_match
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -75,6 +76,15 @@ func getDefault() Arguments {
 // SetToDefault implements syntax.Defaulter.
 func (a *Arguments) SetToDefault() {
 	*a = getDefault()
+}
+
+// Validate implements syntax.Validator.
+func (a *Arguments) Validate() error {
+	// time.NewTicker and time.Ticker.Reset panic on non-positive durations.
+	if a.SyncPeriod <= 0 {
+		return errors.New("sync_period must be greater than 0")
+	}
+	return nil
 }
 
 // Update satisfies the component interface.
