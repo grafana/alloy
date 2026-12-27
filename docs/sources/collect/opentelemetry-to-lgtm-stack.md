@@ -26,7 +26,6 @@ This topic describes how to:
 * [`otelcol.exporter.otlp`][otelcol.exporter.otlp]
 * [`otelcol.exporter.otlphttp`][otelcol.exporter.otlphttp]
 * [`otelcol.exporter.prometheus`][otelcol.exporter.prometheus]
-* [`otelcol.processor.batch`][otelcol.processor.batch]
 * [`otelcol.processor.memory_limiter`][otelcol.processor.memory_limiter]
 * [`otelcol.receiver.otlp`][otelcol.receiver.otlp]
 * [`prometheus.remote_write`][prometheus.remote_write]
@@ -54,14 +53,6 @@ otelcol.receiver.otlp "example" {
   }
 
   output {
-    metrics = [otelcol.processor.batch.example.input]
-    logs    = [otelcol.processor.batch.example.input]
-    traces  = [otelcol.processor.batch.example.input]
-  }
-}
-
-otelcol.processor.batch "example" {
-  output {
     metrics = [otelcol.exporter.otlp.default.input]
     logs    = [otelcol.exporter.otlp.default.input]
     traces  = [otelcol.exporter.otlp.default.input]
@@ -72,14 +63,21 @@ otelcol.exporter.otlp "default" {
   client {
     endpoint = "my-otlp-grpc-server:4317"
   }
+
+  sending_queue {
+    batch {}
+  }
 }
 ```
 
 The pipeline looks like this:
 
 ```plaintext
-Metrics, Logs, Traces: OTLP Receiver → Batch Processor → OTLP HTTP Exporter
+Metrics, Logs, Traces: OTLP Receiver → OTLP Exporter (exporter-level batching)
 ```
+
+Batching happens in the exporter through the `sending_queue` `batch` block, as recommended by the OpenTelemetry Collector project, which deprecated the `batch` processor in favor of exporter-level batching.
+Exporter-level batching works best on OpenTelemetry Collector v0.138.0 or above.
 
 ## Grafana Cloud
 
@@ -121,9 +119,9 @@ Use `otelcol.exporter.otlp` for gRPC endpoints when working with other platforms
 You can implement the following pipelines to send your data to Loki, Tempo, and Mimir or Prometheus.
 
 ```plaintext
-Metrics: OTLP Receiver → Batch Processor → Prometheus Exporter → Prometheus Remote Write
-Logs: OTLP Receiver → Batch Processor → Loki Exporter → Loki Write  
-Traces: OTLP Receiver → Batch Processor → OTLP Exporter (gRPC/HTTP)
+Metrics: OTLP Receiver → Prometheus Exporter → Prometheus Remote Write
+Logs: OTLP Receiver → Loki Exporter → Loki Write
+Traces: OTLP Receiver → OTLP Exporter (gRPC/HTTP, exporter-level batching)
 ```
 
 ### Grafana Loki
@@ -233,7 +231,7 @@ prometheus.remote_write "grafana_cloud_metrics" {
 
 ### Put it all together
 
-Instead of referencing `otelcol.exporter.otlp.default.input` in the output of `otelcol.processor.batch`, you need to reference the three exporters you set up.
+Instead of referencing `otelcol.exporter.otlp.default.input` in the output of the receiver, you need to reference the three exporters you set up.
 For Grafana Cloud, use `otelcol.exporter.otlphttp` for traces to send data over HTTPS.
 The final configuration becomes:
 
@@ -248,14 +246,6 @@ otelcol.receiver.otlp "example" {
   }
 
   output {
-    metrics = [otelcol.processor.batch.example.input]
-    logs    = [otelcol.processor.batch.example.input]
-    traces  = [otelcol.processor.batch.example.input]
-  }
-}
-
-otelcol.processor.batch "example" {
-  output {
     metrics = [otelcol.exporter.prometheus.grafana_cloud_metrics.input]
     logs    = [otelcol.exporter.loki.grafana_cloud_logs.input]
     traces  = [otelcol.exporter.otlphttp.grafana_cloud_traces.input]
@@ -266,6 +256,10 @@ otelcol.exporter.otlphttp "grafana_cloud_traces" {
   client {
     endpoint = "https://tempo-us-central1.grafana.net:443"
     auth     = otelcol.auth.basic.grafana_cloud_traces.handler
+  }
+
+  sending_queue {
+    batch {}
   }
 }
 
@@ -327,7 +321,6 @@ ts=2023-05-09T09:37:15.303618Z level=info trace_id=6466516c9e1a556422df7a84c0ade
 ts=2023-05-09T09:37:15.303694Z level=info trace_id=6466516c9e1a556422df7a84c0ade6b0 msg="finished node evaluation" node_id=otelcol.exporter.otlphttp.grafana_cloud_traces duration=70.375µs
 ts=2023-05-09T09:37:15.303782Z component=otelcol.processor.memory_limiter.default level=info msg="Memory limiter configured" limit_mib=150 spike_limit_mib=30 check_interval=1s
 ts=2023-05-09T09:37:15.303802Z level=info trace_id=6466516c9e1a556422df7a84c0ade6b0 msg="finished node evaluation" node_id=otelcol.processor.memory_limiter.default duration=100.334µs
-ts=2023-05-09T09:37:15.303853Z level=info trace_id=6466516c9e1a556422df7a84c0ade6b0 msg="finished node evaluation" node_id=otelcol.processor.batch.default duration=44.75µs
 ts=2023-05-09T09:37:15.303948Z level=info trace_id=6466516c9e1a556422df7a84c0ade6b0 msg="finished node evaluation" node_id=otelcol.receiver.otlp.default duration=87.333µs
 ts=2023-05-09T09:37:15.303968Z level=info trace_id=6466516c9e1a556422df7a84c0ade6b0 msg="finished node evaluation" node_id=tracing duration=10.792µs
 ts=2023-05-09T09:37:15.303981Z level=info trace_id=6466516c9e1a556422df7a84c0ade6b0 msg="finished node evaluation" node_id=logging duration=9µs
@@ -355,7 +348,6 @@ You can check the pipeline graphically by visiting <http://localhost:12345/graph
 [otelcol.exporter.otlp]: ../../reference/components/otelcol/otelcol.exporter.otlp/
 [otelcol.exporter.otlphttp]: ../../reference/components/otelcol/otelcol.exporter.otlphttp/
 [otelcol.exporter.prometheus]: ../../reference/components/otelcol/otelcol.exporter.prometheus/
-[otelcol.processor.batch]: ../../reference/components/otelcol/otelcol.processor.batch/
 [otelcol.processor.memory_limiter]: ../../reference/components/otelcol/otelcol.processor.memory_limiter/
 [otelcol.receiver.otlp]: ../../reference/components/otelcol/otelcol.receiver.otlp/
 [prometheus.remote_write]: ../../reference/components/prometheus/prometheus.remote_write/
