@@ -40,6 +40,10 @@ The [otelcol.exporter.otlp][] component is responsible for delivering OTLP data 
        endpoint = "<OTLP_ENDPOINT_URL>"
        auth     = otelcol.auth.basic.auth.handler
      }
+
+     sending_queue {
+       batch {}
+     }
    }
    ```
 
@@ -63,17 +67,6 @@ The [otelcol.exporter.otlp][] component is responsible for delivering OTLP data 
 
 ## Configure the {{% param "PRODUCT_NAME" %}} Datadog Receiver
 
-1. Add the following `otelcol.processor.batch` component to your configuration file.
-
-   ```alloy
-   otelcol.processor.batch "default" {
-     output {
-       metrics = [otelcol.exporter.otlp.default.input]
-       traces  = [otelcol.exporter.otlp.default.input]
-     }
-   }
-   ```
-
 1. Add the following `otelcol.processor.deltatocumulative` component to your configuration file.
 
    ```alloy
@@ -81,7 +74,7 @@ The [otelcol.exporter.otlp][] component is responsible for delivering OTLP data 
      max_stale = "<MAX_STALE>"
      max_streams = <MAX_STREAMS>
      output {
-       metrics = [otelcol.processor.batch.default.input]
+       metrics = [otelcol.exporter.otlp.default.input]
      }
    }
    ```
@@ -98,7 +91,7 @@ The [otelcol.exporter.otlp][] component is responsible for delivering OTLP data 
      endpoint = "<HOST>:<PORT>"
      output {
        metrics = [otelcol.processor.deltatocumulative.default.input]
-       traces  = [otelcol.processor.batch.default.input]
+       traces  = [otelcol.exporter.otlp.default.input]
      }
    }
    ```

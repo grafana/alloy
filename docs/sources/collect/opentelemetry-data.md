@@ -23,7 +23,6 @@ This topic describes how to:
 * [`otelcol.auth.basic`][otelcol.auth.basic]
 * [`otelcol.exporter.otlp`][otelcol.exporter.otlp]
 * [`otelcol.exporter.otlphttp`][otelcol.exporter.otlphttp]
-* [`otelcol.processor.batch`][otelcol.processor.batch]
 * [`otelcol.receiver.otlp`][otelcol.receiver.otlp]
 
 ## Before you begin
@@ -141,12 +140,11 @@ For more information on writing OpenTelemetry data using the OpenTelemetry Proto
 
 ## Configure batching
 
-Production-ready {{< param "PRODUCT_NAME" >}} configurations shouldn't send OpenTelemetry data directly to an exporter for delivery.
-Instead, data is usually sent to one or more _processor components_ that perform various transformations on the data.
+Batching improves data compression and reduces the number of outgoing network requests to external systems.
 
-Ensuring data is batched is a production-readiness step to improve data compression and reduce the number of outgoing network requests to external systems.
-
-In this task, you configure an [`otelcol.processor.batch`][otelcol.processor.batch] component to batch data before sending it to the exporter.
+In this task, you enable batching on the [`otelcol.exporter.otlp`][otelcol.exporter.otlp] component with a `sending_queue` block that contains a `batch` block.
+The OpenTelemetry Collector project deprecated the `batch` processor in favor of this exporter-level batching.
+Exporter-level batching works best on OpenTelemetry Collector v0.138.0 or above.
 
 {{< admonition type="note" >}}
 Refer to the list of available [Components][] for the full list of `otelcol.processor` components that you can use to process OpenTelemetry data.
@@ -155,47 +153,37 @@ You can chain processors by having one processor send data to another processor.
 [Components]: ../../get-started/components/
 {{< /admonition >}}
 
-To configure an `otelcol.processor.batch` component, complete the following steps:
+To enable batching on an `otelcol.exporter.otlp` component, complete the following steps:
 
 1. Follow [Configure an OpenTelemetry Protocol exporter][] to ensure received data can be written to an external system.
 
-1. Add the following `otelcol.processor.batch` component into your configuration file:
+1. Update your `otelcol.exporter.otlp` component to include the following `sending_queue` block:
 
    ```alloy
-   otelcol.processor.batch "<PROCESSOR_LABEL>" {
-     output {
-       metrics = [otelcol.exporter.otlp.<EXPORTER_LABEL>.input]
-       logs    = [otelcol.exporter.otlp.<EXPORTER_LABEL>.input]
-       traces  = [otelcol.exporter.otlp.<EXPORTER_LABEL>.input]
+   otelcol.exporter.otlp "<EXPORTER_LABEL>" {
+     client {
+       endpoint = "<HOST>:<PORT>"
+     }
+
+     sending_queue {
+       batch {}
      }
    }
    ```
 
    Replace the following:
 
-   * _`<PROCESSOR_LABEL>`_: The label for the component, such as `default`.
-     The label you use must be unique across all `otelcol.processor.batch` components in the same configuration file.
-   * _`<EXPORTER_LABEL>`_: The label for your `otelcol.exporter.otlp` component.
+   * _`<EXPORTER_LABEL>`_: The label of your `otelcol.exporter.otlp` component, such as `default`.
+   * _`<HOST>`_: The hostname or IP address of the server to send OTLP requests to.
+   * _`<PORT>`_: The port of the server to send OTLP requests to.
 
-   1. To disable one of the telemetry types, set the relevant type in the `output` block to the empty list, such as `metrics = []`.
-
-   1. To send batched data to another processor, replace the components in the `output` list with the processor components to use.
-
-The following example demonstrates configuring a sequence of `otelcol.processor` components before being exported.
+The following example shows an `otelcol.processor.memory_limiter` component sending data to an exporter that batches it.
 
 ```alloy
 otelcol.processor.memory_limiter "default" {
   check_interval = "1s"
   limit          = "1GiB"
 
-  output {
-    metrics = [otelcol.processor.batch.default.input]
-    logs    = [otelcol.processor.batch.default.input]
-    traces  = [otelcol.processor.batch.default.input]
-  }
-}
-
-otelcol.processor.batch "default" {
   output {
     metrics = [otelcol.exporter.otlp.default.input]
     logs    = [otelcol.exporter.otlp.default.input]
@@ -207,10 +195,14 @@ otelcol.exporter.otlp "default" {
   client {
     endpoint = "my-otlp-grpc-server:4317"
   }
+
+  sending_queue {
+    batch {}
+  }
 }
 ```
 
-For more information on configuring OpenTelemetry data batching, refer to [`otelcol.processor.batch`][otelcol.processor.batch].
+For more information on exporter batching, refer to the [`sending_queue`][otelcol.exporter.otlp] block of `otelcol.exporter.otlp`.
 
 ## Configure an OpenTelemetry Protocol receiver
 
@@ -247,8 +239,7 @@ To configure an `otelcol.receiver.otlp` component for receiving OTLP data, compl
    * _`<LABEL>`_: The label for the component, such as `default`.
      The label you use must be unique across all `otelcol.receiver.otlp` components in the same configuration file.
    * _`<COMPONENT_INPUT_LIST>`_: A comma-delimited list of component inputs to forward received data to.
-     For example, to send data to a batch processor component, use `otelcol.processor.batch.PROCESSOR_LABEL.input`.
-     To send data directly to an exporter component, use `otelcol.exporter.otlp.EXPORTER_LABEL.input`.
+     For example, to send data to an exporter component, use `otelcol.exporter.otlp.EXPORTER_LABEL.input`.
 
    1. To allow applications to send OTLP data over gRPC on port `4317`, add the following to your `otelcol.receiver.otlp` component.
 
@@ -291,14 +282,6 @@ otelcol.receiver.otlp "example" {
   }
 
   output {
-    metrics = [otelcol.processor.batch.example.input]
-    logs    = [otelcol.processor.batch.example.input]
-    traces  = [otelcol.processor.batch.example.input]
-  }
-}
-
-otelcol.processor.batch "example" {
-  output {
     metrics = [otelcol.exporter.otlp.default.input]
     logs    = [otelcol.exporter.otlp.default.input]
     traces  = [otelcol.exporter.otlp.default.input]
@@ -308,6 +291,10 @@ otelcol.processor.batch "example" {
 otelcol.exporter.otlp "default" {
   client {
     endpoint = "my-otlp-grpc-server:4317"
+  }
+
+  sending_queue {
+    batch {}
   }
 }
 ```
@@ -319,7 +306,6 @@ For more information on receiving OpenTelemetry data using the OpenTelemetry Pro
 [Configure batching]: #configure-batching
 [otelcol.auth.basic]: ../../reference/components/otelcol/otelcol.auth.basic/
 [otelcol.exporter.otlp]: ../../reference/components/otelcol/otelcol.exporter.otlp/
-[otelcol.processor.batch]: ../../reference/components/otelcol/otelcol.processor.batch/
 [otelcol.receiver.otlp]: ../../reference/components/otelcol/otelcol.receiver.otlp/
 [otelcol.exporter.otlphttp]: ../../reference/components/otelcol/otelcol.exporter.otlphttp/
 [Components]: ../../get-started/components/
