@@ -379,8 +379,9 @@ func TestGeneratePodMonitorConfig(t *testing.T) {
 					JobLabel:        "abc",
 					PodTargetLabels: []string{"label_a", "label_b"},
 					NativeHistogramConfig: promopv1.NativeHistogramConfig{
-						ScrapeNativeHistograms:  truePtr,
-						ScrapeClassicHistograms: truePtr,
+						ScrapeNativeHistograms:         truePtr,
+						ScrapeClassicHistograms:        truePtr,
+						ConvertClassicHistogramsToNHCB: truePtr,
 					},
 					Selector: metav1.LabelSelector{
 						MatchLabels: map[string]string{"foo": "bar"},
@@ -548,7 +549,7 @@ func TestGeneratePodMonitorConfig(t *testing.T) {
 				ExtraScrapeMetrics:             falsePtr,
 				ScrapeNativeHistograms:         truePtr,
 				AlwaysScrapeClassicHistograms:  truePtr,
-				ConvertClassicHistogramsToNHCB: falsePtr,
+				ConvertClassicHistogramsToNHCB: truePtr,
 				MetricNameValidationScheme:     model.LegacyValidation,
 				MetricNameEscapingScheme:       model.UnderscoreEscaping.String(),
 			},
