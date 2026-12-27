@@ -121,3 +121,40 @@ prometheus.scrape "default" {
 	targets    = prometheus.exporter.redis.default.targets
 	forward_to = []
 }
+
+foreach "module_blocks" {
+	collection = []
+	var        = "each"
+
+	template {
+		argument "arg" { }
+
+		export "exp" {
+			value = each
+		}
+
+		// valid inside declare
+		declare "mod" {
+			argument "arg" { }
+
+			export "exp" {
+				value = argument.arg.value
+			}
+		}
+	}
+}
+
+declare "module_blocks" {
+	foreach "module_blocks" {
+		collection = []
+		var        = "each"
+
+		template {
+			argument "arg" { }
+
+			export "exp" {
+				value = each
+			}
+		}
+	}
+}

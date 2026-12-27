@@ -1,3 +1,17 @@
+Error: main.alloy:151:4: argument not allowed in foreach
+
+150 |         template {
+151 |             argument "arg" { }
+    |             ^^^^^^^^
+152 | 
+
+Error: main.alloy:153:4: export not allowed in foreach
+
+152 | 
+153 |             export "exp" {
+    |             ^^^^^^
+154 |                 value = each
+
 Error: main.alloy:1:1: missing required block "template"
 
 1 | foreach "missing" { }
@@ -99,6 +113,20 @@ Error: main.alloy:93:5: block local.file_match.applogs already declared at main.
 93 |                 local.file_match "applogs" {
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^
 94 |                     path_targets = [{"__path__" = "/tmp/app-logs/app.log"}]
+
+Error: main.alloy:128:3: argument not allowed in foreach
+
+127 |     template {
+128 |         argument "arg" { }
+    |         ^^^^^^^^
+129 | 
+
+Error: main.alloy:130:3: export not allowed in foreach
+
+129 | 
+130 |         export "exp" {
+    |         ^^^^^^
+131 |             value = each
 
 Error: main.alloy:60:1: cannot find the definition of component name "mod.myModule"
 

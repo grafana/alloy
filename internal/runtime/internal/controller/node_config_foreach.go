@@ -157,6 +157,19 @@ func (fn *ForeachConfigNode) evaluate(scope *vm.Scope) error {
 		return fmt.Errorf("the block template is missing in the foreach block")
 	}
 
+	// The template is loaded through a module controller, which accepts argument and export blocks.
+	// They have no meaning in a foreach because nothing can set the arguments or read the exports.
+	for _, stmt := range template.Body {
+		blockStmt, ok := stmt.(*ast.BlockStmt)
+		if !ok {
+			continue
+		}
+		switch name := blockStmt.GetBlockName(); name {
+		case argumentBlockID, exportBlockID:
+			return fmt.Errorf("block %q is not allowed in a foreach template", name)
+		}
+	}
+
 	eval := vm.New(argsBody)
 
 	var args foreach.Arguments

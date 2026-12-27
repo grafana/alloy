@@ -97,6 +97,9 @@ The contents of the block look like a normal {{< param "PRODUCT_NAME" >}} config
 Components inside the `template` block can use exports of components defined outside of the `foreach` block.
 However, components outside of the `foreach` can't use exports from components defined inside the `template` block of a `foreach`.
 
+You can't use `argument` or `export` blocks directly inside the `template` block.
+You can use them inside a `declare` block that's nested in the `template` block.
+
 ## Example
 
 The following example shows you how to run Prometheus exporters dynamically on service discovery targets.
