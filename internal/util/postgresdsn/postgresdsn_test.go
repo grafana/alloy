@@ -136,3 +136,15 @@ func TestParse_Errors(t *testing.T) {
 		})
 	}
 }
+
+// TestParse_SchemeWithoutSeparator covers a bare scheme, which has no "://"
+// and so is not a URL at all. It must be refused as a wrong scheme rather
+// than falling through to the URL parser and coming back as a malformed URL.
+func TestParse_SchemeWithoutSeparator(t *testing.T) {
+	for _, dsn := range []string{"postgres", "postgresql", "POSTGRES"} {
+		t.Run(dsn, func(t *testing.T) {
+			_, err := Parse(dsn)
+			require.ErrorIs(t, err, ErrInvalidScheme)
+		})
+	}
+}
