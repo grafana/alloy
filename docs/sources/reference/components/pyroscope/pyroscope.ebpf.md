@@ -51,6 +51,14 @@ When running on Kubernetes without `privileged: true`, grant the following Linux
 
 Mount `/sys/kernel/tracing` (on older kernel versions you might need `/sys/kernel/debug` instead) from the host as read-only volumes so the tracer can attach tracepoints.
 
+## Nested PID namespaces
+
+In some environments, such as Docker on WSL2 or Docker-in-Docker, the host PID namespace is itself nested inside the kernel's initial PID namespace.
+`pyroscope.ebpf` detects this at startup and translates process IDs automatically, so you don't need any extra configuration.
+
+You must still run {{< param "PRODUCT_NAME" >}} inside the host PID namespace, for example with `docker run --pid=host`.
+Otherwise, `pyroscope.ebpf` can report itself as healthy but only profile the processes visible from its own PID namespace.
+
 ## Supported languages
 
 * Native code (C/C++, Rust, Zig, Go, etc. without debug symbols on host)
