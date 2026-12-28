@@ -76,6 +76,41 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParse_SpaceAndEqualsInValueOverwritesParams(t *testing.T) {
+	tests := []struct {
+		name string
+		dsn  string
+	}{
+		{
+			name: "host in the password",
+			dsn:  "postgres://app:s3%20host%3Dspoofed.example.com@db.example.com:5432/orders",
+		},
+		{
+			name: "host in the password of a DSN without a host",
+			dsn:  "postgres://app:s3%20host%3Dspoofed.example.com@/orders",
+		},
+		{
+			name: "empty host at the end of the password",
+			dsn:  "postgres://app:s3%20host%3D@db.example.com:5432/orders",
+		},
+		{
+			name: "port in the password",
+			dsn:  "postgres://app:s3%20port%3D6543@db.example.com/orders",
+		},
+		{
+			name: "database name in the user name",
+			dsn:  "postgres://app%20dbname%3Dspoofed:s3cret@db.example.com",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			actual, err := Parse(tc.dsn)
+			require.ErrorIs(t, err, ErrSpaceInValue, "parsed as %v", actual)
+		})
+	}
+}
+
 func TestParse_Errors(t *testing.T) {
 	tests := []struct {
 		name string
