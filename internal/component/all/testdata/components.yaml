@@ -81,6 +81,7 @@
 - otelcol.encoding.text
 - otelcol.exporter.awss3
 - otelcol.exporter.azureblob
+- otelcol.exporter.clickhouse
 - otelcol.exporter.datadog
 - otelcol.exporter.debug
 - otelcol.exporter.faro
