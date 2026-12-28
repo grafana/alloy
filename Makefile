@@ -52,6 +52,7 @@
 ##   generate-helm-tests       Generate Helm chart tests.
 ##   generate-ui               Generate the UI assets.
 ##   generate-graphql          Generate the GraphQL assets.
+##   generate-otel-bridge      Generate the otelcol components built from upstream collector configs.
 ##   generate-winmanifest      Generate the Windows application manifest.
 ##   generate-snmp             Generate SNMP modules from prometheus/snmp_exporter for prometheus.exporter.snmp and bumps SNMP version in _index.md.t.
 ##   generate-source-code      Wrapper for collector distro codegen (skips when CI=true or SKIP_CODE_GENERATION=1).
@@ -365,8 +366,8 @@ alloy-image-windows:
 # Targets for generating assets
 #
 
-.PHONY: generate generate-helm-docs generate-helm-tests generate-ui generate-winmanifest generate-snmp generate-rendered-mixin generate-source-code generate-otel-collector-distro generate-graphql
-generate: generate-helm-docs generate-helm-tests generate-ui generate-docs generate-winmanifest generate-snmp generate-rendered-mixin generate-otel-collector-distro generate-graphql
+.PHONY: generate generate-helm-docs generate-helm-tests generate-ui generate-winmanifest generate-snmp generate-rendered-mixin generate-source-code generate-otel-collector-distro generate-otel-bridge generate-graphql
+generate: generate-helm-docs generate-helm-tests generate-ui generate-docs generate-winmanifest generate-snmp generate-rendered-mixin generate-otel-collector-distro generate-otel-bridge generate-graphql
 
 generate-graphql:
 	cd ./internal/service/graphql && GOOS= GOARCH= go generate ./...
@@ -391,6 +392,10 @@ generate-otel-collector-distro:
 	# This tidy propagates any root module changes to the collector module
 	cd ./collector && $(GO_HOST_ENV) go mod tidy
 	cd ./collector && $(GO_HOST_ENV) BUILDER_VERSION=$(BUILDER_VERSION) go generate
+
+generate-otel-bridge:
+	# Finds every component with an otelbridgegen go:generate directive, so there is no list to keep in sync.
+	$(GO_HOST_ENV) go generate -run otelbridgegen ./internal/component/otelcol/...
 
 generate-ui:
 ifeq ($(SKIP_UI_BUILD),1)
