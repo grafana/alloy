@@ -580,9 +580,10 @@ A rollout succeeds under the following conditions:
 StatefulSets and DaemonSets have no progress deadline, so their rollouts never stall.
 They remain open until they succeed or are superseded.
 
-`rollout_started` is a point in time: `start_time_unix_nano` equals `timeUnixNano`.
-The other events start when the watcher observed the rollout start, so their duration covers the rollout.
-An in-progress rollout found during startup has no recorded start, and its events are points in time.
+Each rollout event records the instant the watcher observed that change.
+The `start_time_unix_nano` attribute equals `timeUnixNano`.
+To measure rollout duration, compare the timestamps of `rollout_started` and the outcome event for the same `rollout_id`.
+A rollout already in progress when the watcher starts can have an outcome without a start event.
 
 Every rollout event's `change.context` contains `revision`, `rollout_id`, `namespace`, and `containers`.
 When configured, it also contains `cluster_name`.

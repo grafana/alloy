@@ -128,6 +128,7 @@ func takeWorkload(t *testing.T, c *controller, resourceType, status string) deco
 func requireRollout(t *testing.T, got decoded, resourceType, status string) {
 	t.Helper()
 	require.Contains(t, got.summary, summaryFor[status])
+	require.EqualValues(t, got.record.Timestamp(), got.attrs["grafana.sdlc.start_time_unix_nano"])
 	require.NotEmpty(t, got.rolloutID)
 	require.False(t, got.record.TraceID().IsEmpty())
 	// The resource names the workload; the summary must not.
@@ -456,7 +457,7 @@ func TestDeploymentDeletionClearsTrackingWithoutEvent(t *testing.T) {
 	require.Zero(t, c.queue.Len())
 }
 
-func TestTerminalEventSpansRollout(t *testing.T) {
+func TestTerminalEventOccursAtCompletion(t *testing.T) {
 	d := deploymentFixture()
 	c := testController(t)
 	clock := time.Unix(100, 0)
@@ -471,7 +472,7 @@ func TestTerminalEventSpansRollout(t *testing.T) {
 	_, completed := take(t, c, "succeeded")
 	require.EqualValues(t, time.Unix(100, 0).UnixNano(), started.attrs["grafana.sdlc.start_time_unix_nano"])
 	require.EqualValues(t, started.record.Timestamp(), time.Unix(100, 0).UnixNano())
-	require.EqualValues(t, time.Unix(100, 0).UnixNano(), completed.attrs["grafana.sdlc.start_time_unix_nano"])
+	require.EqualValues(t, time.Unix(130, 0).UnixNano(), completed.attrs["grafana.sdlc.start_time_unix_nano"])
 	require.EqualValues(t, time.Unix(130, 0).UnixNano(), completed.record.Timestamp())
 }
 

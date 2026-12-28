@@ -86,8 +86,7 @@ func (c *controller) rolloutChange(w workload, state rolloutState, status string
 	rolloutID := c.rolloutID(w, state.revision)
 	event := rolloutEvent(w, state, status, rolloutID, c.now())
 	event.summary = rolloutSummaries[status]
-	// Terminal events span the whole rollout; a rollout first seen mid-flight has
-	// no recorded start and is reported as a point in time.
+	// Keep the rollout start for the workload URL when the watcher observed it.
 	if status != rolloutStarted && !state.startedAt.IsZero() {
 		event.start = state.startedAt
 	}
@@ -290,7 +289,7 @@ func (c *controller) changeLogs(e changeEvent) plog.Logs {
 	attrs.PutStr(attrPrefix+"provider.version", build.Version)
 	attrs.PutStr(attrPrefix+"event.id", e.id)
 	attrs.PutStr(attrPrefix+"status", "UNSET")
-	attrs.PutInt(attrPrefix+"start_time_unix_nano", e.start.UnixNano())
+	attrs.PutInt(attrPrefix+"start_time_unix_nano", e.end.UnixNano())
 	attrs.PutStr(attrPrefix+"type", e.changeType)
 	attrs.PutStr(attrPrefix+"change.summary", truncate(e.summary, maxSummaryLength))
 	if e.versionBefore != "" {
