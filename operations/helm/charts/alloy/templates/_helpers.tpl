@@ -54,11 +54,8 @@ helm.sh/chart: {{ include "alloy.chart" . }}
 {{- if index .Values "$chart_tests" }}
 app.kubernetes.io/version: "vX.Y.Z"
 app.kubernetes.io/managed-by: {{ .Release.Service }}
-{{- else -}}
-{{/* substr trims delimeter prefix char from alloy.imageId output
-    e.g. ':' for tags and '@' for digests.
-    For digests, we crop the string to a 7-char (short) sha. */}}
-app.kubernetes.io/version: {{ (include "alloy.imageId" .) | trimPrefix "@sha256" | trimPrefix ":" | trunc 63 | quote }}
+{{- else }}
+app.kubernetes.io/version: {{ include "alloy.imageTag" . | trunc 63 | trimSuffix "-" | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: alloy
 {{- end }}
@@ -81,6 +78,17 @@ Create the name of the service account to use
 {{- else }}
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
+{{- end }}
+
+{{/*
+Create the name of the tag to use
+*/}}
+{{- define "alloy.imageTag" -}}
+{{- $tag := .Values.image.tag | default .Chart.AppVersion }}
+{{- if .Values.image.distroless }}
+{{- $tag = printf "%s-distroless" $tag }}
+{{- end }}
+{{- $tag }}
 {{- end }}
 
 {{/*
