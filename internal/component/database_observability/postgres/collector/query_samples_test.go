@@ -1728,7 +1728,6 @@ func TestQuerySamples_WaitEventBoundedByPriorScrape(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(columns))
 
 	lokiClient := loki.NewCollectingHandler()
-	defer lokiClient.Stop()
 
 	sampleCollector, err := NewQuerySamples(QuerySamplesArguments{
 		DB:                 db,
@@ -1740,7 +1739,12 @@ func TestQuerySamples_WaitEventBoundedByPriorScrape(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, sampleCollector.Start(t.Context()))
-	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { return len(lokiClient.Received()) >= 2 }, 5*time.Second, 100*time.Millisecond)
+
+	sampleCollector.Stop()
+	require.True(t, sampleCollector.Stopped())
+	require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 100*time.Millisecond)
+	lokiClient.Stop()
 
 	entries := lokiClient.Received()
 	require.Len(t, entries, 2)
@@ -1751,10 +1755,6 @@ func TestQuerySamples_WaitEventBoundedByPriorScrape(t *testing.T) {
 	expectedTs := time.Unix(0, queryStart.UnixNano())
 	require.True(t, entries[0].Timestamp.Equal(expectedTs))
 	require.True(t, entries[1].Timestamp.Equal(expectedTs))
-
-	sampleCollector.Stop()
-	require.Eventually(t, func() bool { return sampleCollector.Stopped() }, 5*time.Second, 100*time.Millisecond)
-	require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 100*time.Millisecond)
 }
 
 func TestQuerySamples_applies_MaxSamplesPerQuery_to_rows_result(t *testing.T) {
@@ -1841,7 +1841,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 	}
 	t.Run("per-query cap keeps longest samples and their waits", func(t *testing.T) {
 		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
 			EntryHandler:       handler,
 			Logger:             util.TestAlloyLogger(t).Slog(),
@@ -1874,7 +1873,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 	t.Run("per-collection cap applies across query IDs", func(t *testing.T) {
 		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
 			EntryHandler:         handler,
 			Logger:               util.TestAlloyLogger(t).Slog(),
@@ -1900,7 +1898,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 	t.Run("samples dropped by the per-query cap do not use the per-collection budget", func(t *testing.T) {
 		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer db.Close()
@@ -1948,7 +1945,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		}
 
 		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
 			EntryHandler:       handler,
 			Logger:             util.TestAlloyLogger(t).Slog(),
@@ -1973,7 +1969,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 	t.Run("equal duration and CPU use query start, PID, and query ID as tie-breakers", func(t *testing.T) {
 		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
 			EntryHandler:         handler,
 			Logger:               util.TestAlloyLogger(t).Slog(),
@@ -2002,7 +1997,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 	t.Run("zero limits leave all samples uncapped", func(t *testing.T) {
 		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
 			EntryHandler: handler,
 			Logger:       util.TestAlloyLogger(t).Slog(),
