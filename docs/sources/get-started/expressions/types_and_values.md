@@ -213,11 +213,11 @@ You can't construct capsule values.
 Use capsules in expressions like any other type.
 Capsules aren't inter-compatible.
 An attribute expecting a capsule can only accept a capsule of the same internal type.
-If an attribute expects a `capsule("prometheus.Receiver")`, you can only assign a `capsule("prometheus.Receiver")` type.
+If an attribute expects a `MetricsReceiver` capsule, you can only assign a `MetricsReceiver` capsule.
 Components that use or export capsules document the specific capsule type they expect.
 
-In the following example, the `prometheus.remote_write` component exports a `receiver`, which is a `capsule("prometheus.Receiver")` type.
-You can use this capsule in the `forward_to` attribute of `prometheus.scrape`, which expects an array of `capsule("prometheus.Receiver")`.
+In the following example, the `prometheus.remote_write` component exports a `receiver`, which is a `MetricsReceiver` capsule.
+You can use this capsule in the `forward_to` attribute of `prometheus.scrape`, which expects a list of `MetricsReceiver` capsules.
 
 ```alloy
 prometheus.remote_write "default" {
