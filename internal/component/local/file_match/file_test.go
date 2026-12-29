@@ -13,7 +13,36 @@ import (
 
 	"github.com/grafana/alloy/internal/component/discovery"
 	"github.com/grafana/alloy/internal/component/local/file_match/testutil"
+	"github.com/grafana/alloy/syntax"
 )
+
+func TestArgumentsValidate(t *testing.T) {
+	tests := []struct {
+		name    string
+		config  string
+		wantErr string
+	}{
+		{name: "default sync_period", config: `path_targets = []`},
+		{name: "positive sync_period", config: `path_targets = []
+			sync_period = "1s"`},
+		{name: "zero sync_period", config: `path_targets = []
+			sync_period = "0s"`, wantErr: "sync_period must be greater than 0"},
+		{name: "negative sync_period", config: `path_targets = []
+			sync_period = "-1s"`, wantErr: "sync_period must be greater than 0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var args Arguments
+			err := syntax.Unmarshal([]byte(tt.config), &args)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
 
 func TestFile(t *testing.T) {
 	dir := path.Join(os.TempDir(), "alloy_testing", "t1")
