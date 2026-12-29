@@ -684,13 +684,18 @@ func (c *SchemaDetails) emitDatabaseSchema(ctx context.Context, dbName string, s
 	}
 
 	for _, table := range schema.tablesWithSpecs {
+		logMessage, err := database_observability.BuildPayloadLogLine(
+			fmt.Sprintf(`database=%q schema=%q table=%q`, table.database, table.schema, table.tableName),
+			database_observability.Base64Payload{Field: "table_spec", Encoded: table.b64TableSpec},
+		)
+		if err != nil {
+			c.logger.Error("failed to build create statement log line", "database", table.database, "schema", table.schema, "table", table.tableName, "err", err)
+			continue
+		}
 		if err := c.sendEntry(ctx, database_observability.BuildLokiEntry(
 			logging.LevelInfo,
 			database_observability.OP_CREATE_STATEMENT,
-			fmt.Sprintf(
-				`database=%q schema=%q table=%q table_spec=%q`,
-				table.database, table.schema, table.tableName, table.b64TableSpec,
-			),
+			logMessage,
 		)); err != nil {
 			return err
 		}
