@@ -6,6 +6,8 @@ import (
 
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/alloy/syntax"
 )
 
 /*
@@ -32,7 +34,7 @@ func TestGeoIPStage(t *testing.T) {
 			name: "asn",
 			cfg: GeoIPConfig{
 				DB:     "testdata/geoip_maxmind_asn.mmdb",
-				Source: &geoipTestSource,
+				Source: Source(geoipTestSource),
 				DBType: "asn",
 			},
 			entries: []Entry{
@@ -50,7 +52,7 @@ func TestGeoIPStage(t *testing.T) {
 			name: "city",
 			cfg: GeoIPConfig{
 				DB:     "testdata/geoip_maxmind_city.mmdb",
-				Source: &geoipTestSource,
+				Source: Source(geoipTestSource),
 				DBType: "city",
 			},
 			entries: []Entry{
@@ -77,7 +79,7 @@ func TestGeoIPStage(t *testing.T) {
 			name: "country",
 			cfg: GeoIPConfig{
 				DB:     "testdata/geoip_maxmind_country.mmdb",
-				Source: &geoipTestSource,
+				Source: Source(geoipTestSource),
 				DBType: "country",
 			},
 			entries: []Entry{
@@ -105,84 +107,147 @@ func TestGeoIPStage(t *testing.T) {
 }
 
 func TestValidateGeoIPConfig(t *testing.T) {
-	source := "ip"
-	tests := []struct {
-		config    GeoIPConfig
-		wantError error
-	}{
+	t.Parallel()
+
+	type testCase struct {
+		name      string
+		config    string
+		expectErr bool
+	}
+
+	tests := []testCase{
 		{
-			GeoIPConfig{
-				DB:     "test",
-				Source: &source,
-				DBType: "city",
-			},
-			nil,
+			name: "valid asn",
+			config: `
+			db      = "test"
+			source  = "ip"
+			db_type = "asn"
+			`,
 		},
 		{
-			GeoIPConfig{
-				DB:     "test",
-				Source: &source,
-				DBType: "country",
-			},
-			nil,
+			name: "valid city",
+			config: `
+			db      = "test"
+			source  = "ip"
+			db_type = "city"
+			`,
 		},
 		{
-			GeoIPConfig{
-				DB:     "test",
-				Source: &source,
-				CustomLookups: map[string]string{
-					"field": "lookup",
-				},
-			},
-			nil,
+			name: "valid country",
+			config: `
+			db      = "test"
+			source  = "ip"
+			db_type = "country"
+			`,
 		},
 		{
-			GeoIPConfig{
-				DB:     "test",
-				Source: &source,
-			},
-			errEmptyDBTypeAndValuesGeoIPStageConfig,
+			name: "valid custom lookups",
+			config: `
+			db             = "test"
+			source         = "ip"
+			custom_lookups = { "field" = "lookup", "other" = "" }
+			`,
 		},
 		{
-			GeoIPConfig{
-				Source: &source,
-				DBType: "city",
-			},
-			errEmptyDBPathGeoIPStageConfig,
+			name: "valid db_type and custom lookups",
+			config: `
+			db             = "test"
+			source         = "ip"
+			db_type        = "city"
+			custom_lookups = { "field" = "lookup" }
+			`,
 		},
 		{
-			GeoIPConfig{
-				DB:     "test",
-				DBType: "city",
-			},
-			errEmptySourceGeoIPStageConfig,
+			name: "missing db returns err",
+			config: `
+			source  = "ip"
+			db_type = "city"
+			`,
+			expectErr: true,
 		},
 		{
-			GeoIPConfig{
-				DB:     "test",
-				DBType: "fake",
-				Source: &source,
-			},
-			errEmptyDBTypeGeoIPStageConfig,
+			name: "empty db returns err",
+			config: `
+			db      = ""
+			source  = "ip"
+			db_type = "city"
+			`,
+			expectErr: true,
 		},
 		{
-			GeoIPConfig{
-				DB:     "test",
-				Source: &source,
-				CustomLookups: map[string]string{
-					"field": ".-badlookup",
-				},
-			},
-			errCouldNotCompileJMES,
+			name: "missing source returns err",
+			config: `
+			db      = "test"
+			db_type = "city"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "empty source returns err",
+			config: `
+			db      = "test"
+			source  = ""
+			db_type = "city"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "missing db_type and custom lookups returns err",
+			config: `
+			db     = "test"
+			source = "ip"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "empty custom lookups returns err",
+			config: `
+			db             = "test"
+			source         = "ip"
+			custom_lookups = {}
+			`,
+			expectErr: true,
+		},
+		{
+			name: "unknown db_type returns err",
+			config: `
+			db      = "test"
+			source  = "ip"
+			db_type = "fake"
+			`,
+			expectErr: true,
+		},
+		{
+			name: "invalid custom lookup returns err",
+			config: `
+			db             = "test"
+			source         = "ip"
+			custom_lookups = { "field" = ".-badlookup" }
+			`,
+			expectErr: true,
+		},
+		{
+			name: "invalid custom lookup from key returns err",
+			config: `
+			db             = "test"
+			source         = "ip"
+			custom_lookups = { ".-badlookup" = "" }
+			`,
+			expectErr: true,
 		},
 	}
 	for _, tt := range tests {
-		_, err := validateGeoIPConfig(tt.config)
-		if err != nil {
-			require.Equal(t, tt.wantError.Error(), err.Error())
-		}
-		if tt.wantError == nil {
-			require.Nil(t, err)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var cfg GeoIPConfig
+			err := syntax.Unmarshal([]byte(tt.config), &cfg)
+
+			if tt.expectErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
 	}
 }

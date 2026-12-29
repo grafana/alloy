@@ -2,8 +2,10 @@ package node_exporter
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
+	"github.com/prometheus/node_exporter/collector"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v2"
 )
@@ -14,6 +16,28 @@ func TestNodeExporter_Config(t *testing.T) {
 	err := yaml.Unmarshal([]byte("{}"), &c)
 	require.NoError(t, err)
 	require.Equal(t, DefaultConfig, c)
+}
+
+func TestNodeExporter_SetCollectors(t *testing.T) {
+	cfg := DefaultConfig
+	cfg.SetCollectors = []string{"cpu_vulnerabilities", "uname"}
+
+	collectors := cfg.mapConfigToNodeConfig().Collectors
+	for _, name := range collector.GetAvailableCollectors() {
+		require.Equal(t, slices.Contains(cfg.SetCollectors, name), collectors[name], "collector %q", name)
+	}
+}
+
+func TestNodeExporter_UnavailableCollectors(t *testing.T) {
+	cfg := DefaultConfig
+	cfg.SetCollectors = []string{"unknown_set"}
+	cfg.EnableCollectors = []string{"unknown_enabled"}
+	cfg.DisableCollectors = []string{"unknown_disabled"}
+
+	collectors := cfg.mapConfigToNodeConfig().Collectors
+	require.NotContains(t, collectors, "unknown_set")
+	require.NotContains(t, collectors, "unknown_enabled")
+	require.NotContains(t, collectors, "unknown_disabled")
 }
 
 func TestNodeExporter_ConfigMigrate(t *testing.T) {

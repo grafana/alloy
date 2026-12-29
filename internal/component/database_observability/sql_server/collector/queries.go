@@ -481,9 +481,16 @@ const (
 	// the given IN-clause of table names, scoped to a single schema.
 	// Note that column_type is emitted as the bare SQL Server type family name
 	// (e.g. `varchar`, `int`, `decimal`) without precision/length.
+	//
+	// This template and the indexes and foreign keys templates filter with
+	// `o.name IN (...)`, never `OBJECT_NAME(<object_id>) IN (...)`. SQL Server
+	// evaluates the function against every row of the schema for each listed
+	// name, so the cost grows with tables times columns and exceeds the query
+	// timeout on schemas with thousands of tables. `o.name` lets the optimizer
+	// seek to the listed tables.
 	selectColumnsTemplate = `
 		SELECT ` + QueryMarker + `
-			OBJECT_NAME(c.object_id) AS table_name,
+			o.name AS table_name,
 			c.name AS column_name,
 			TYPE_NAME(c.user_type_id) AS column_type,
 			c.is_nullable,
@@ -496,8 +503,8 @@ const (
 		LEFT JOIN sys.default_constraints dc ON c.default_object_id = dc.object_id
 		LEFT JOIN sys.indexes pk ON pk.object_id = c.object_id AND pk.is_primary_key = 1
 		LEFT JOIN sys.index_columns pk_ic ON pk_ic.object_id = c.object_id AND pk_ic.index_id = pk.index_id AND pk_ic.column_id = c.column_id
-		WHERE s.name = @p1 AND OBJECT_NAME(c.object_id) IN %s
-		ORDER BY OBJECT_NAME(c.object_id), c.column_id`
+		WHERE s.name = @p1 AND o.name IN %s
+		ORDER BY o.name, c.column_id`
 
 	// selectIndexesTemplate returns index information for every table in
 	// the IN-clause. Note we filter out:
@@ -505,7 +512,7 @@ const (
 	// - INCLUDE columns (ic.is_included_column = 1)
 	selectIndexesTemplate = `
 		SELECT ` + QueryMarker + `
-			OBJECT_NAME(i.object_id) AS table_name,
+			o.name AS table_name,
 			i.name AS index_name,
 			ic.key_ordinal AS seq_in_index,
 			c.name AS column_name,
@@ -517,17 +524,17 @@ const (
 		INNER JOIN sys.schemas s ON o.schema_id = s.schema_id
 		INNER JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id AND ic.is_included_column = 0
 		INNER JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
-		WHERE s.name = @p1 AND OBJECT_NAME(i.object_id) IN %s
+		WHERE s.name = @p1 AND o.name IN %s
 			AND i.type > 0
 			AND i.name IS NOT NULL
-		ORDER BY OBJECT_NAME(i.object_id), i.name, ic.key_ordinal`
+		ORDER BY o.name, i.name, ic.key_ordinal`
 
 	// selectForeignKeysTemplate returns foreign key information for every table in
 	// the IN-clause. Ordering by constraint_column_id preserves the correlation
 	// between parent and referenced columns in composite foreign keys.
 	selectForeignKeysTemplate = `
 		SELECT ` + QueryMarker + `
-			OBJECT_NAME(fk.parent_object_id) AS table_name,
+			o.name AS table_name,
 			fk.name AS constraint_name,
 			pcol.name AS column_name,
 			OBJECT_NAME(fk.referenced_object_id) AS referenced_table_name,
@@ -538,8 +545,8 @@ const (
 		INNER JOIN sys.foreign_key_columns fkc ON fk.object_id = fkc.constraint_object_id
 		INNER JOIN sys.columns pcol ON fkc.parent_object_id = pcol.object_id AND fkc.parent_column_id = pcol.column_id
 		INNER JOIN sys.columns rcol ON fkc.referenced_object_id = rcol.object_id AND fkc.referenced_column_id = rcol.column_id
-		WHERE s.name = @p1 AND OBJECT_NAME(fk.parent_object_id) IN %s
-		ORDER BY OBJECT_NAME(fk.parent_object_id), fk.name, fkc.constraint_column_id`
+		WHERE s.name = @p1 AND o.name IN %s
+		ORDER BY o.name, fk.name, fkc.constraint_column_id`
 )
 
 const useDatabaseTemplate = "USE " + QueryMarker + " %s"

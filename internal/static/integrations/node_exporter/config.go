@@ -271,61 +271,24 @@ func init() {
 }
 
 func (c *Config) mapConfigToNodeConfig() *collector.NodeCollectorConfig {
-	validCollectors := make(map[string]bool)
-	collectors := make(map[string]CollectorState, len(Collectors))
-	for k, v := range Collectors {
-		collectors[k] = v
-	}
-
-	// Override the set of defaults with the provided set of collectors if
-	// set_collectors has at least one element in it.
-	if len(c.SetCollectors) != 0 {
-		customDefaults := map[string]struct{}{}
-		for _, c := range c.SetCollectors {
-			customDefaults[c] = struct{}{}
-		}
-
-		for k := range collectors {
-			_, shouldEnable := customDefaults[k]
-			if shouldEnable {
-				collectors[k] = CollectorStateEnabled
-			} else {
-				collectors[k] = CollectorStateDisabled
+	// GetDefaults returns a fresh map of all collectors registered on this platform.
+	collectors := collector.GetDefaults()
+	setCollectors := func(names []string, enabled bool) {
+		for _, name := range names {
+			if _, ok := collectors[name]; ok {
+				collectors[name] = enabled
 			}
 		}
-	} else {
-		// This gets the default enabled passed in via register.
-		for k, v := range collector.GetDefaults() {
-			collectors[k] = CollectorState(v)
-		}
-	}
-	// Explicitly disable/enable specific collectors
-	for _, c := range c.DisableCollectors {
-		collectors[c] = CollectorStateDisabled
-	}
-	for _, c := range c.EnableCollectors {
-		collectors[c] = CollectorStateEnabled
 	}
 
-	for k, v := range collectors {
-		validCollectors[k] = bool(v)
-	}
-
-	// This removes any collectors not available on the platform.
-	availableCollectors := collector.GetAvailableCollectors()
-	for name := range validCollectors {
-		var found bool
-		for _, availableName := range availableCollectors {
-			if name != availableName {
-				continue
-			}
-			found = true
-			break
+	if len(c.SetCollectors) > 0 {
+		for name := range collectors {
+			collectors[name] = false
 		}
-		if !found {
-			delete(validCollectors, name)
-		}
+		setCollectors(c.SetCollectors, true)
 	}
+	setCollectors(c.DisableCollectors, false)
+	setCollectors(c.EnableCollectors, true)
 
 	// blankString is a hack to emulate the behavior of kingpin, where node_exporter checks for blank string against a pointer
 	// without first checking the validity of the pointer.
@@ -530,7 +493,7 @@ func (c *Config) mapConfigToNodeConfig() *collector.NodeCollectorConfig {
 		Fixtures: &blankString,
 	}
 
-	cfg.Collectors = validCollectors
+	cfg.Collectors = collectors
 
 	return cfg
 }

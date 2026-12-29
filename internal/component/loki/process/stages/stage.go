@@ -55,10 +55,7 @@ func newStageWithOpts(
 	case cfg.CRIConfig != nil:
 		s = newCRIStage(*cfg.CRIConfig, opts)
 	case cfg.JSONConfig != nil:
-		s, err = newJSONStage(*cfg.JSONConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newJSONStage(*cfg.JSONConfig, opts)
 	case cfg.LogfmtConfig != nil:
 		s = newLogfmtStage(*cfg.LogfmtConfig, opts)
 	case cfg.LuhnFilterConfig != nil:
@@ -99,10 +96,7 @@ func newStageWithOpts(
 	case cfg.LabelKeepConfig != nil:
 		s = newLabelKeepStage(*cfg.LabelKeepConfig, opts)
 	case cfg.LabelDropConfig != nil:
-		s, err = newLabelDropStage(*cfg.LabelDropConfig, opts)
-		if err != nil {
-			return nil, err
-		}
+		s = newLabelDropStage(*cfg.LabelDropConfig, opts)
 	case cfg.StaticLabelsConfig != nil:
 		s = newStaticLabelsStage(*cfg.StaticLabelsConfig, opts)
 	case cfg.GeoIPConfig != nil:

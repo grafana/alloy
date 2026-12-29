@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/alecthomas/units"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
@@ -38,6 +39,10 @@ func Test_UnmarshalConfig(t *testing.T) {
 				forward_to = []
 				targets = []`,
 			expected: Arguments{
+				Line: LineConfig{
+					MaxSize: 1 * units.MiB,
+				},
+
 				FileWatch: FileWatch{
 					MinPollFrequency: 250 * time.Millisecond,
 					MaxPollFrequency: 250 * time.Millisecond,
@@ -63,6 +68,9 @@ func Test_UnmarshalConfig(t *testing.T) {
 					sync_period = "14s"
 				}`,
 			expected: Arguments{
+				Line: LineConfig{
+					MaxSize: 1 * units.MiB,
+				},
 				FileWatch: FileWatch{
 					MinPollFrequency: 250 * time.Millisecond,
 					MaxPollFrequency: 250 * time.Millisecond,
@@ -92,6 +100,9 @@ func Test_UnmarshalConfig(t *testing.T) {
 					sync_period = "14s"
 				}`,
 			expected: Arguments{
+				Line: LineConfig{
+					MaxSize: 1 * units.MiB,
+				},
 				FileWatch: FileWatch{
 					MinPollFrequency: 250 * time.Millisecond,
 					MaxPollFrequency: 250 * time.Millisecond,
@@ -1193,7 +1204,7 @@ func TestRestart(t *testing.T) {
 			initial:   "old line\n",
 			wantFirst: []string{"old line"},
 			whileStopped: func(t *testing.T, f *os.File, path string) *os.File {
-				require.NoError(t, f.Truncate(0))
+				require.NoError(t, os.Truncate(path, 0))
 				_, err := f.WriteString("new\n")
 				require.NoError(t, err)
 				return f

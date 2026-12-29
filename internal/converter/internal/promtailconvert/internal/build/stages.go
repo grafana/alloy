@@ -1,6 +1,7 @@
 package build
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -115,11 +116,15 @@ func convertGeoIP(cfg any, diags *diag.Diagnostics) (stages.StageConfig, bool) {
 		addInvalidStageError(diags, cfg, err)
 		return stages.StageConfig{}, false
 	}
+	if pCfg.Source == nil {
+		addInvalidStageError(diags, cfg, errors.New("source is required"))
+		return stages.StageConfig{}, false
+	}
 	return stages.StageConfig{
 		GeoIPConfig: &stages.GeoIPConfig{
 			DB:     pCfg.DB,
-			Source: pCfg.Source,
-			DBType: pCfg.DBType,
+			Source: stages.Source(*pCfg.Source),
+			DBType: stages.GeoIPDBType(pCfg.DBType),
 		},
 	}, true
 }

@@ -10,6 +10,7 @@ import (
 	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
 	"github.com/grafana/alloy/internal/component/otelcol/exporter"
 	"github.com/grafana/alloy/internal/featuregate"
+	"github.com/grafana/alloy/syntax/alloytypes"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/exporter/faroexporter"
 	otelcomponent "go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/pipeline"
@@ -109,7 +110,7 @@ func (args *HTTPClientArguments) SetToDefault() {
 		Timeout:           30 * time.Second,
 		MaxIdleConns:      100,
 		IdleConnTimeout:   90 * time.Second,
-		Headers:           map[string]string{},
+		Headers:           map[string]alloytypes.OptionalSecret{},
 		Compression:       otelcol.CompressionTypeGzip,
 		WriteBufferSize:   512 * 1024,
 		ForceAttemptHTTP2: true,

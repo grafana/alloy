@@ -38,3 +38,34 @@ func TestHandlerWalkParamsDoNotChangeSharedModule(t *testing.T) {
 
 	require.Equal(t, want, snmpCfg.Modules["if_mib"].WalkParams)
 }
+
+func TestOverrideWalkParams(t *testing.T) {
+	module := snmp_config.WalkParams{MaxRepetitions: 25, Retries: new(3), Timeout: 5 * time.Second}
+
+	tests := []struct {
+		name string
+		wp   snmp_config.WalkParams
+		want snmp_config.WalkParams
+	}{
+		{
+			name: "unset keeps the module's values",
+			wp:   snmp_config.WalkParams{},
+			want: module,
+		},
+		{
+			name: "zero retries turns retries off",
+			wp:   snmp_config.WalkParams{Retries: new(0)},
+			want: snmp_config.WalkParams{MaxRepetitions: 25, Retries: new(0), Timeout: 5 * time.Second},
+		},
+		{
+			name: "set values override",
+			wp:   snmp_config.WalkParams{MaxRepetitions: 2, Retries: new(1), Timeout: time.Second, UseUnconnectedUDPSocket: true},
+			want: snmp_config.WalkParams{MaxRepetitions: 2, Retries: new(1), Timeout: time.Second, UseUnconnectedUDPSocket: true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, overrideWalkParams(module, tt.wp))
+		})
+	}
+}

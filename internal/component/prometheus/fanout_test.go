@@ -18,7 +18,7 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/alloy/internal/component/prometheus"
-	"github.com/grafana/alloy/internal/component/prometheus/remotewrite"
+	"github.com/grafana/alloy/internal/component/prometheus/remote_write"
 	"github.com/grafana/alloy/internal/service/labelstore"
 )
 
@@ -103,7 +103,7 @@ func BenchmarkAppenderFlows(b *testing.B) {
 
 		children := make([]storage.AppendableV2, c.targetsCount)
 		for i := range c.targetsCount {
-			children[i] = remotewrite.NewInterceptor(strconv.Itoa(i), &atomic.Bool{}, noopDebugDataPublisher{}, ls, noopStore{})
+			children[i] = remote_write.NewInterceptor(strconv.Itoa(i), &atomic.Bool{}, noopDebugDataPublisher{}, ls, noopStore{})
 		}
 		fanout := prometheus.NewFanout(children, "fanout", promclient.DefaultRegisterer, ls)
 

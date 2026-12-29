@@ -80,6 +80,14 @@ func (a *Arguments) SetToDefault() {
 	*a = getDefault()
 }
 
+// Validate implements syntax.Validator.
+func (a *Arguments) Validate() error {
+	if a.SyncPeriod <= 0 {
+		return errors.New("sync_period must be greater than 0")
+	}
+	return nil
+}
+
 // Update satisfies the component interface.
 func (c *Component) Update(args component.Arguments) error {
 	c.mut.Lock()

@@ -13,7 +13,7 @@ import (
 
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/discovery"
-	"github.com/grafana/alloy/internal/component/prometheus/remotewrite"
+	"github.com/grafana/alloy/internal/component/prometheus/remote_write"
 	"github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/converter/internal/common"
 	"github.com/grafana/alloy/internal/converter/internal/prometheusconvert"
@@ -331,7 +331,7 @@ func (b *ConfigBuilder) appendExporterV2(commonConfig *common_v2.MetricsConfig, 
 
 	scrapeConfigs := []*prom_config.ScrapeConfig{&scrapeConfig}
 
-	var remoteWriteExports *remotewrite.Exports
+	var remoteWriteExports *remote_write.Exports
 	for _, metrics := range b.cfg.Metrics.Configs {
 		if metrics.Name == commonConfig.Autoscrape.MetricsInstance {
 			// This must match the name of the existing remote write config in the metrics config:
@@ -340,7 +340,7 @@ func (b *ConfigBuilder) appendExporterV2(commonConfig *common_v2.MetricsConfig, 
 				b.diags.Add(diag.SeverityLevelCritical, fmt.Sprintf("failed to sanitize job name: %s", err))
 			}
 
-			remoteWriteExports = &remotewrite.Exports{
+			remoteWriteExports = &remote_write.Exports{
 				Receiver: common.ConvertAppendable{Expr: "prometheus.remote_write." + label + ".receiver"},
 			}
 			break

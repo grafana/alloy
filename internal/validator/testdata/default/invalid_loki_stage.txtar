@@ -14,6 +14,10 @@ loki.process "valid" {
 	stage.structured_metadata {
 		regex = "^label_"
 	}
+
+	stage.json {
+		regex = "^pod_"
+	}
 }
 
 loki.process "invalid_regex" {
@@ -28,6 +32,10 @@ loki.process "invalid_regex" {
 	}
 
 	stage.structured_metadata {
+		regex = "[unclosed"
+	}
+
+	stage.json {
 		regex = "[unclosed"
 	}
 }
@@ -82,5 +90,15 @@ loki.process "invalid_selector" {
 		stage.label_drop {
 			values = ["unused"]
 		}
+	}
+}
+
+loki.process "invalid_geoip" {
+	forward_to = []
+
+	stage.geoip {
+		db      = "test"
+		source  = "ip"
+		db_type = "fake"
 	}
 }
