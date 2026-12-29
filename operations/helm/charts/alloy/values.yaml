@@ -546,6 +546,12 @@ service:
   # -- Annotations to add to the Service.
   annotations: {}
     # cloud.google.com/load-balancer-type: Internal
+  # -- Additional ports the service exposes. Useful to expose ports from extraContainers.
+  extraPorts: []
+  # - name: oauth-proxy
+  #   port: 9091
+  #   targetPort: 9091
+  #   protocol: TCP
 
 serviceMonitor:
   # -- Whether to create a ServiceMonitor for Alloy.
