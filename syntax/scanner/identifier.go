@@ -56,5 +56,9 @@ func generateNewIdentifier(in string) string {
 		newValue += string(c)
 	}
 
+	if token.Lookup(newValue).IsKeyword() {
+		return "_" + newValue
+	}
+
 	return newValue
 }
