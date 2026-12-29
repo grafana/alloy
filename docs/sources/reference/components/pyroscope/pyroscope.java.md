@@ -96,6 +96,7 @@ A mount option such as `noexec` prevents this.
 {{< /admonition >}}
 
 Each target in the `targets` argument must always include the special `__process_pid__` label, which corresponds to the process PID that's used for profiling.
+`pyroscope.java` preserves the `__tenant_id__` label from discovered targets so downstream `pyroscope.write` components can set the `X-Scope-OrgID` header dynamically.
 
 {{< admonition type="warning" >}}
 `pyroscope.java` doesn't fail or report unhealthy if a target is missing the `__process_pid__` label.

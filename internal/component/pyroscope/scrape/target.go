@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grafana/alloy/internal/component/pyroscope"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/config"
 	"github.com/prometheus/prometheus/discovery/targetgroup"
@@ -99,6 +100,10 @@ func NewTarget(lbls labels.Labels, params url.Values) *Target {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(strconv.FormatUint(labels.StableHash(publicLabels), 16)))
 	_, _ = h.Write([]byte(url))
+	if tenantID := lbls.Get(pyroscope.LabelNameTenantID); tenantID != "" {
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(tenantID))
+	}
 
 	return &Target{
 		allLabels:   lbls,
@@ -141,7 +146,7 @@ func (t *Target) String() string {
 	return t.allLabels.String()
 }
 
-// Hash returns an identifying hash for the target, based on public labels and the URL.
+// Hash returns an identifying hash for the target, based on public labels, the URL, and any non-empty __tenant_id__ label.
 func (t *Target) Hash() uint64 {
 	return t.hash
 }
