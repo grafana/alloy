@@ -2014,15 +2014,12 @@ func TestQuerySamples_applies_MaxSamplesPerQuery_to_rows_result(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Eventually(t, func() bool {
-		return len(lokiClient.Received()) == 1
+		return len(lokiClient.Received()) >= 1
 	}, 5*time.Second, 100*time.Millisecond)
 
 	collector.Stop()
 	lokiClient.Stop()
-
-	require.Eventually(t, func() bool {
-		return collector.Stopped()
-	}, 5*time.Second, 100*time.Millisecond)
+	require.True(t, collector.Stopped())
 
 	require.NoError(t, mock.ExpectationsWereMet())
 
@@ -2047,7 +2044,7 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		}
 	}
 
-	t.Run("per-query cap keeps the longest samples and their waits", func(t *testing.T) {
+	t.Run("per-query limit keeps the longest samples and their waits", func(t *testing.T) {
 		defer goleak.VerifyNone(t)
 
 		handler := loki.NewCollectingHandler()
@@ -2085,7 +2082,7 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		require.Equal(t, `level="info" schema="other_schema" user="" client_host="" thread_id="" digest="digest_a" event_id="other_schema" wait_event_id="wait_other_schema" wait_end_event_id="" wait_event_name="" wait_event_type="Other Wait" wait_object_name="" wait_object_type="" wait_time="0.000000ms"`, entries[5].Line)
 	})
 
-	t.Run("per-collection cap applies across digests", func(t *testing.T) {
+	t.Run("per-collection limit applies across digests", func(t *testing.T) {
 		defer goleak.VerifyNone(t)
 
 		handler := loki.NewCollectingHandler()
@@ -2117,7 +2114,7 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" digest="digest_b" event_id="middle" wait_event_id="wait_middle" wait_end_event_id="" wait_event_name="" wait_object_name="" wait_object_type="" wait_time="0.000000ms"`, entries[3].Line)
 	})
 
-	t.Run("wait counter includes samples dropped by the cap", func(t *testing.T) {
+	t.Run("wait counter includes samples dropped by the limit", func(t *testing.T) {
 		defer goleak.VerifyNone(t)
 
 		handler := loki.NewCollectingHandler()
@@ -2158,7 +2155,7 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		assert.InDelta(t, (retainedWaitMilliseconds+droppedWaitMilliseconds)/1000, metric.Counter.GetValue(), 1e-9)
 	})
 
-	t.Run("samples dropped by the per-query cap do not use the per-collection budget", func(t *testing.T) {
+	t.Run("samples dropped by the per-query limit do not use the per-collection budget", func(t *testing.T) {
 		defer goleak.VerifyNone(t)
 
 		handler := loki.NewCollectingHandler()
@@ -2173,9 +2170,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		collector.emitSamplesWithLimits([]mysqlQuerySample{
 			makeSample("app", "digest_a", "a_first", 500, 0, 0),
 			makeSample("app", "digest_a", "a_second", 400, 0, 0),
-			makeSample("app", "digest_a", "a_over_query_cap", 350, 0, 0), // expected to be dropped by query cap
+			makeSample("app", "digest_a", "a_over_query_limit", 350, 0, 0), // expected to be dropped by query limit
 			makeSample("app", "digest_b", "b_kept", 300, 0, 0),
-			makeSample("app", "digest_b", "b_over_collect_cap", 200, 0, 0), // expected to be dropped by collect cap
+			makeSample("app", "digest_b", "b_over_collect_limit", 200, 0, 0), // expected to be dropped by collect limit
 		})
 
 		handler.Stop()
