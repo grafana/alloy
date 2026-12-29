@@ -35,15 +35,9 @@ var DefaultArguments = Arguments{
 	HTTPClientConfig: config.DefaultHTTPClientConfig,
 }
 
-func (args *Arguments) UnmarshalAlloy(f func(any) error) error {
+// SetToDefault implements syntax.Defaulter.
+func (args *Arguments) SetToDefault() {
 	*args = DefaultArguments
-
-	type arguments Arguments
-	if err := f((*arguments)(args)); err != nil {
-		return err
-	}
-
-	return nil
 }
 
 func (args Arguments) Convert() discovery.DiscovererConfig {

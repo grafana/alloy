@@ -3,14 +3,21 @@ discovery.http "netbox_snmp" {
 		type             = "Token"
 		credentials_file = "/run/secrets/netbox_token"
 	}
-	follow_redirects = true
-	enable_http2     = true
 	refresh_interval = "15s"
 	url              = "http://netbox:8080/api/plugins/prometheus-sd/devices?status=active&cf_prometheus_job=netbox_snmp"
 }
 
+discovery.http "netbox_snmp_2" {
+	follow_redirects = false
+	enable_http2     = false
+	url              = "http://netbox-no-redirects:8080/targets"
+}
+
 discovery.relabel "netbox_snmp" {
-	targets = discovery.http.netbox_snmp.targets
+	targets = array.concat(
+		discovery.http.netbox_snmp.targets,
+		discovery.http.netbox_snmp_2.targets,
+	)
 
 	rule {
 		source_labels = ["__meta_netbox_primary_ip"]
