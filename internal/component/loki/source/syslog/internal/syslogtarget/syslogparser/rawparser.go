@@ -18,10 +18,27 @@ import (
 // Delimiter argument is used to determine line end for non-transparent framing.
 // Octet counted frames longer than maxMessageLength are rejected with an error.
 func IterStreamRaw(r io.Reader, delimiter byte, maxMessageLength int) iter.Seq2[*syslog.Base, error] {
+	return iterRaw(r, func(src *bufio.Reader) (*syslog.Base, error) {
+		return parseLineRaw(src, delimiter, maxMessageLength)
+	})
+}
+
+// IterDatagramRaw returns an iterator to read syslog lines from a single datagram without contents parsing.
+//
+// Unlike [IterStreamRaw], it doesn't detect octet counting. That framing only applies to stream transports,
+// so leading digits in a datagram are part of the message.
+// See https://datatracker.ietf.org/doc/html/rfc5426#section-3.1 for details.
+func IterDatagramRaw(r io.Reader, delimiter byte) iter.Seq2[*syslog.Base, error] {
+	return iterRaw(r, func(src *bufio.Reader) (*syslog.Base, error) {
+		return parseDelimitedLineRaw(src, delimiter)
+	})
+}
+
+func iterRaw(r io.Reader, parseLine func(*bufio.Reader) (*syslog.Base, error)) iter.Seq2[*syslog.Base, error] {
 	return func(yield func(*syslog.Base, error) bool) {
 		buf := bufio.NewReaderSize(r, 1<<10)
 		for {
-			r, err := parseLineRaw(buf, delimiter, maxMessageLength)
+			r, err := parseLine(buf)
 			if err != nil {
 				if !errors.Is(err, io.EOF) {
 					yield(nil, err)
@@ -80,6 +97,10 @@ func parseLineRaw(src *bufio.Reader, delimiter byte, maxMessageLength int) (*sys
 	}
 
 	// NOTE: CEF logs don't have log priority prefix and will be detected as [framingTypeUnknown], but logic still the same.
+	return parseDelimitedLineRaw(src, delimiter)
+}
+
+func parseDelimitedLineRaw(src *bufio.Reader, delimiter byte) (*syslog.Base, error) {
 	buff, err := src.ReadBytes(delimiter)
 	if err != nil {
 		// Ignore io.EOF if some data was returned

@@ -528,7 +528,7 @@ func (t *UDPTransport) handleDatagram(msg datagram) {
 
 	if t.config.SyslogFormat == scrapeconfig.SyslogFormatRaw {
 		delim := t.config.RawFormatOptions.Delimiter()
-		for msg, err := range syslogparser.IterStreamRaw(r, delim, t.maxMessageLength()) {
+		for msg, err := range syslogparser.IterDatagramRaw(r, delim) {
 			cb(&syslog.Result{
 				Message: msg,
 				Error:   err,

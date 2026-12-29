@@ -830,6 +830,8 @@ func TestSyslogTarget_CEFRawMessages(t *testing.T) {
 		`Dec 17 12:23:16 Dream-Router CEF:0|Ubiquiti`,
 		`Dec 17 12:23:17 Dream-Router [LAN_LOCAL-RET-2147483647] DESCR="no rule description"`,
 		`Dec 17 12:23:18 Dream-Router CEF:0|Ubiquiti|UniFi Network`,
+		// Leading digits must not be read as an octet count, see https://github.com/grafana/alloy/issues/8065.
+		`2147483647 Dec 17 12:23:19 Dream-Router CEF:0|Ubiquiti`,
 	}
 
 	handler := loki.NewCollectingHandler()
@@ -934,31 +936,32 @@ func TestSyslogTarget_RawOctetCountingExceedsMaxLength(t *testing.T) {
 		Relabel: []*relabel.Config{},
 		Config: &scrapeconfig.SyslogTargetConfig{
 			ListenAddress:  "127.0.0.1:0",
-			ListenProtocol: ProtocolUDP,
+			ListenProtocol: ProtocolTCP,
 			SyslogFormat:   scrapeconfig.SyslogFormatRaw,
 		},
 	})
 	require.NoError(t, err)
 	require.Eventually(t, tgt.Ready, time.Second, 10*time.Millisecond)
 
-	c, err := net.Dial(ProtocolUDP, tgt.ListenAddress().String())
-	require.NoError(t, err)
-
 	// An octet count far above max_message_length must be rejected, not allocated,
-	// and the target must keep reading the datagrams that follow.
-	_, err = fmt.Fprintf(c, "%d x", math.MaxInt)
-	require.NoError(t, err)
-	_, err = c.Write([]byte("<13>after oversized frame"))
-	require.NoError(t, err)
-	require.NoError(t, c.Close())
+	// and the target must keep accepting the connections that follow.
+	for _, payload := range []string{
+		fmt.Sprintf("%d x", math.MaxInt),
+		"<13>after oversized frame",
+	} {
+		c, err := net.Dial(ProtocolTCP, tgt.ListenAddress().String())
+		require.NoError(t, err)
+		_, err = c.Write([]byte(payload))
+		require.NoError(t, err)
+		require.NoError(t, c.Close())
+	}
 
 	require.Eventually(t, func() bool {
-		return len(handler.Received()) == 1
+		return len(handler.Received()) == 1 && testutil.ToFloat64(metrics.syslogParsingErrors) == 1
 	}, time.Second, 10*time.Millisecond)
 	require.NoError(t, tgt.Stop())
 
 	require.Equal(t, "after oversized frame", handler.Received()[0].Line)
-	require.Equal(t, 1.0, testutil.ToFloat64(metrics.syslogParsingErrors))
 }
 
 func TestSyslogTarget_RFC3164MessageEmptyDropped(t *testing.T) {
