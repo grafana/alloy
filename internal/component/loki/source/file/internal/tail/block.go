@@ -26,6 +26,10 @@ const (
 // truncated, a larger one means new data was written.
 // Returns the detected event type, or eventCanceled if the context is canceled.
 func blockUntilEvent(ctx context.Context, f *os.File, prevSize int64, cfg *Config) event {
+	return blockUntilEventWithNulEOF(ctx, f, prevSize, 0, 1, cfg)
+}
+
+func blockUntilEventWithNulEOF(ctx context.Context, f *os.File, prevSize, nulEOF int64, unitSize int, cfg *Config) event {
 	// NOTE: it is important that we stat the open file here. Later we do os.Stat(cfg.Filename)
 	// and use os.IsSameFile to detect if file was rotated.
 	origFi, err := f.Stat()
@@ -83,8 +87,14 @@ func blockUntilEvent(ctx context.Context, f *os.File, prevSize int64, cfg *Confi
 			return eventTruncated
 		}
 
-		// File got bigger?
-		if prevSize < currentSize {
+		if nulEOF > prevSize {
+			// File grew beyond the pre-extended NUL region, or non-NUL data was
+			// written in place at prevSize.
+			if nulEOF < currentSize || (currentSize > prevSize && hasNonNulAt(f, prevSize, unitSize)) {
+				return eventModified
+			}
+		} else if prevSize < currentSize {
+			// File got bigger?
 			return eventModified
 		}
 
@@ -98,4 +108,17 @@ func blockUntilEvent(ctx context.Context, f *os.File, prevSize int64, cfg *Confi
 	}
 
 	return eventCanceled
+}
+
+func hasNonNulAt(f *os.File, offset int64, unitSize int) bool {
+	if unitSize <= 0 {
+		unitSize = 1
+	}
+	var stackBuf [4]byte
+	buf := stackBuf[:unitSize]
+	if unitSize > len(stackBuf) {
+		buf = make([]byte, unitSize)
+	}
+	n, _ := f.ReadAt(buf, offset)
+	return n > 0 && !isAllZero(buf[:n])
 }

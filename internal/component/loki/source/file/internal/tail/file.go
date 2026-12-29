@@ -183,7 +183,7 @@ func (f *File) Close() error {
 // It returns once the caller should resume calling Next, or an error if ctx is canceled
 // or the wait fails.
 func (f *File) Wait(ctx context.Context) error {
-	event := blockUntilEvent(ctx, f.file, f.reader.consumed(), f.cfg)
+	event := blockUntilEventWithNulEOF(ctx, f.file, f.reader.consumed(), f.reader.nulEOF, len(f.reader.nl), f.cfg)
 	switch event {
 	case eventModified:
 		f.logger.Debug("file modified")

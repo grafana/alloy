@@ -72,6 +72,7 @@ func newReader(logger *slog.Logger, f io.ReadSeeker, offset int64, maxLineSize i
 	}
 
 	return &reader{
+		seeker:      f,
 		pos:         offset,
 		br:          bufio.NewReader(rr),
 		maxLineSize: maxLineSize,
@@ -85,10 +86,13 @@ func newReader(logger *slog.Logger, f io.ReadSeeker, offset int64, maxLineSize i
 }
 
 type reader struct {
-	br          *bufio.Reader
-	pos         int64
-	pending     []byte
-	maxLineSize int
+	seeker       io.ReadSeeker
+	br           *bufio.Reader
+	pos          int64
+	pending      []byte
+	trailingNuls int64
+	nulEOF       int64
+	maxLineSize  int
 
 	compression string
 	decoder     *encoding.Decoder
@@ -102,6 +106,7 @@ type reader struct {
 // It will return EOF if there is no more data to read.
 func (r *reader) next() (string, error) {
 	if line, ok := r.consumeLine(); ok {
+		r.nulEOF = 0
 		return r.decode(line)
 	}
 
@@ -109,9 +114,10 @@ func (r *reader) next() (string, error) {
 		// Read more data up until the last byte of nl.
 		chunk, err := r.br.ReadSlice(r.lastNl)
 		if len(chunk) > 0 {
-			r.pending = append(r.pending, chunk...)
+			r.appendChunk(chunk)
 
 			if line, ok := r.consumeLine(); ok {
+				r.nulEOF = 0
 				return r.decode(line)
 			}
 		}
@@ -119,15 +125,117 @@ func (r *reader) next() (string, error) {
 		// ReadSlice does not allocate; it returns a slice into bufio's buffer and advances
 		// the read position. If we did not find a full line or got ErrBufferFull, loop and call again.
 		if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+			if errors.Is(err, io.EOF) {
+				if seekErr := r.rewindTrailingNuls(); seekErr != nil {
+					return "", seekErr
+				}
+			}
 			return "", err
 		}
 	}
+}
+
+// appendChunk appends chunk to pending while deferring trailing NUL code units
+// on uncompressed files so pre-allocated zero-filled tails at EOF are not
+// buffered or split by maxLineSize.
+func (r *reader) appendChunk(chunk []byte) {
+	if r.compression != "" {
+		r.pending = append(r.pending, chunk...)
+		return
+	}
+
+	unitSize := len(r.nl)
+
+	// Fast path: no deferred NULs and chunk ends with a non-zero byte.
+	if r.trailingNuls == 0 && len(chunk) >= unitSize && chunk[len(chunk)-1] != 0 {
+		r.pending = append(r.pending, chunk...)
+		return
+	}
+
+	if r.trailingNuls > 0 {
+		if isAllZero(chunk) {
+			r.trailingNuls += int64(len(chunk))
+			return
+		}
+		r.materializeNuls()
+	}
+
+	r.pending = append(r.pending, chunk...)
+
+	// Only peel off complete code units when pending is aligned to unitSize.
+	if len(r.pending)%unitSize == 0 {
+		i := len(r.pending)
+		for i >= unitSize && isAllZero(r.pending[i-unitSize:i]) {
+			i -= unitSize
+		}
+		if i < len(r.pending) {
+			r.trailingNuls += int64(len(r.pending) - i)
+			r.pending = r.pending[:i]
+		}
+	}
+}
+
+func (r *reader) materializeNuls() {
+	if r.trailingNuls == 0 {
+		return
+	}
+	n := int(r.trailingNuls)
+	oldLen := len(r.pending)
+	if cap(r.pending) >= oldLen+n {
+		r.pending = r.pending[:oldLen+n]
+		clear(r.pending[oldLen:])
+	} else {
+		grown := make([]byte, oldLen+n)
+		copy(grown, r.pending)
+		r.pending = grown
+	}
+	r.trailingNuls = 0
+}
+
+// rewindTrailingNuls seeks the underlying file back to the start of any trailing
+// NUL region at EOF and records the observed EOF offset in nulEOF.
+func (r *reader) rewindTrailingNuls() error {
+	if r.compression != "" {
+		return nil
+	}
+
+	// If pending itself is all zeros (for example an incomplete multi-byte NUL
+	// unit at EOF), treat it as trailing NULs as well.
+	if len(r.pending) > 0 && isAllZero(r.pending) {
+		r.trailingNuls += int64(len(r.pending))
+		r.pending = r.pending[:0]
+	}
+
+	if r.trailingNuls == 0 {
+		return nil
+	}
+
+	target := r.consumed()
+	r.nulEOF = target + r.trailingNuls
+	r.trailingNuls = 0
+
+	if _, err := r.seeker.Seek(target, io.SeekStart); err != nil {
+		return err
+	}
+	r.br.Reset(r.seeker)
+	return nil
+}
+
+func isAllZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // flush returns any remaining buffered data as a line, even if it doesn't end with a newline.
 // This should be used when reaching EOF to handle the final partial line in the file.
 // Returns io.EOF if there is no pending data.
 func (r *reader) flush() (string, error) {
+	r.trailingNuls = 0
+	r.nulEOF = 0
 	if len(r.pending) == 0 {
 		return "", io.EOF
 	}
@@ -238,9 +346,12 @@ func (r *reader) reset(f io.ReadSeeker, offset int64) error {
 		return err
 	}
 
+	r.seeker = f
 	r.br.Reset(rr)
 	r.pos = offset
 	r.pending = make([]byte, 0, defaultBufSize)
+	r.trailingNuls = 0
+	r.nulEOF = 0
 	return nil
 }
 

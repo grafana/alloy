@@ -95,6 +95,59 @@ func TestReader(t *testing.T) {
 		_, err = r.next()
 		require.ErrorIs(t, err, io.EOF)
 	})
+
+	t.Run("defers trailing NULs at EOF without splitting on maxLineSize", func(t *testing.T) {
+		const nulSize = 4 * 1024 * 1024
+		content := "line1\n" + strings.Repeat("\x00", nulSize)
+		sr := strings.NewReader(content)
+
+		r, err := newReader(logging.NewSlogNop(), sr, 0, 1024*1024, encoding.Nop, "", false)
+		require.NoError(t, err)
+
+		line, err := r.next()
+		require.NoError(t, err)
+		require.Equal(t, "line1", line)
+		require.Equal(t, int64(6), r.position())
+
+		_, err = r.next()
+		require.ErrorIs(t, err, io.EOF)
+		require.Equal(t, int64(6), r.position())
+		require.Equal(t, int64(6), r.consumed())
+		require.Equal(t, int64(len(content)), r.nulEOF)
+	})
+
+	t.Run("preserves embedded NULs before newline", func(t *testing.T) {
+		content := "foo" + strings.Repeat("\x00", 5000) + "bar\n"
+		r, err := newReader(logging.NewSlogNop(), strings.NewReader(content), 0, 0, encoding.Nop, "", false)
+		require.NoError(t, err)
+
+		line, err := r.next()
+		require.NoError(t, err)
+		require.Equal(t, "foo"+strings.Repeat("\x00", 5000)+"bar", line)
+
+		_, err = r.next()
+		require.ErrorIs(t, err, io.EOF)
+	})
+
+	t.Run("defers trailing NULs in utf16le", func(t *testing.T) {
+		enc := unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM)
+		encoded, err := enc.NewEncoder().String("hello\n")
+		require.NoError(t, err)
+
+		content := encoded + strings.Repeat("\x00", 4096)
+		r, err := newReader(logging.NewSlogNop(), strings.NewReader(content), 0, 1024, enc, "", false)
+		require.NoError(t, err)
+
+		line, err := r.next()
+		require.NoError(t, err)
+		require.Equal(t, "hello", line)
+		require.Equal(t, int64(len(encoded)), r.position())
+
+		_, err = r.next()
+		require.ErrorIs(t, err, io.EOF)
+		require.Equal(t, int64(len(encoded)), r.consumed())
+		require.Equal(t, int64(len(content)), r.nulEOF)
+	})
 }
 
 var benchText string
@@ -146,5 +199,25 @@ func BenchmarkReader(b *testing.B) {
 				require.NoError(b, r.reset(reader, 0))
 			}
 		})
+	}
+}
+
+func BenchmarkReaderTrailingNul(b *testing.B) {
+	content := "line1\n" + strings.Repeat("\x00", 4*1024*1024)
+	sr := strings.NewReader(content)
+
+	r, err := newReader(logging.NewSlogNop(), sr, 0, int(1*units.MiB), encoding.Nop, "", false)
+	require.NoError(b, err)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		for {
+			benchText, err = r.next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			require.NoError(b, err)
+		}
+		require.NoError(b, r.reset(sr, 0))
 	}
 }

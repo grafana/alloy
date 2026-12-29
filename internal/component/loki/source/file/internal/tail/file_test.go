@@ -854,3 +854,73 @@ func BenchmarkFile(b *testing.B) {
 		file.Close()
 	}
 }
+
+func TestFilePreExtendedNulTail(t *testing.T) {
+	const blockSize = 4 * 1024 * 1024
+
+	name := createFile(t, "preextended", "")
+	defer removeFile(t, name)
+
+	writer, err := os.OpenFile(name, os.O_RDWR, 0o644)
+	require.NoError(t, err)
+	defer writer.Close()
+
+	require.NoError(t, writer.Truncate(blockSize))
+	_, err = writer.WriteAt([]byte("line1\n"), 0)
+	require.NoError(t, err)
+
+	file, err := NewFile(logging.NewSlogNop(), &Config{
+		Filename:    name,
+		MaxLineSize: 1024 * 1024,
+		WatcherConfig: WatcherConfig{
+			MinPollFrequency: 10 * time.Millisecond,
+			MaxPollFrequency: 10 * time.Millisecond,
+		},
+	})
+	require.NoError(t, err)
+	defer file.Close()
+
+	verifyResult(t, file, &Line{Text: "line1"}, 6, nil)
+	verifyResult(t, file, nil, 6, io.EOF)
+
+	// Write in place into the pre-allocated NUL region without changing file size.
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- file.Wait(t.Context())
+	}()
+
+	_, err = writer.WriteAt([]byte("line2\n"), 6)
+	require.NoError(t, err)
+
+	select {
+	case err := <-waitDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for in-place write into pre-extended file")
+	}
+
+	verifyResult(t, file, &Line{Text: "line2"}, 12, nil)
+	verifyResult(t, file, nil, 12, io.EOF)
+
+	// Truncating the unused NUL tail down to the written length should not
+	// trigger a full-file re-read; subsequent appends continue from offset 12.
+	require.NoError(t, writer.Truncate(12))
+
+	waitDone = make(chan error, 1)
+	go func() {
+		waitDone <- file.Wait(t.Context())
+	}()
+
+	_, err = writer.WriteAt([]byte("line3\n"), 12)
+	require.NoError(t, err)
+
+	select {
+	case err := <-waitDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for append after trailing NUL truncation")
+	}
+
+	verifyResult(t, file, &Line{Text: "line3"}, 18, nil)
+	verifyResult(t, file, nil, 18, io.EOF)
+}
