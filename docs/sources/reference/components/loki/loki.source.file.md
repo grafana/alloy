@@ -21,7 +21,10 @@ You can specify multiple `loki.source.file` components by giving them different 
 By default, `loki.source.file` requires absolute file paths in the `targets` argument.
 To discover files using glob patterns, you can either enable the [`file_match`](#file_match) block (recommended) for built-in file discovery, or use the `local.file_match` component for file discovery and pass its targets to `loki.source.file`.
 
-Refer to the [File globbing](#file-globbing) example for more information.
+Refer to the [File globbing with `file_match`][file-globbing-file-match] and [File globbing with `local.file_match`][file-globbing-local] examples for more information.
+
+[file-globbing-file-match]: #file-globbing-with-file_match-recommended
+[file-globbing-local]: #file-globbing-with-localfile_match
 {{< /admonition >}}
 
 ## Usage
