@@ -3,12 +3,14 @@ package builder_test
 import (
 	"bytes"
 	"fmt"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/alloytypes"
 	"github.com/grafana/alloy/syntax/parser"
 	"github.com/grafana/alloy/syntax/printer"
 	"github.com/grafana/alloy/syntax/token"
@@ -433,6 +435,91 @@ func TestBuilder_ValueOverrideHook(t *testing.T) {
 	`)
 
 	require.Equal(t, expect, string(f.Bytes()))
+}
+
+func TestBuilder_ValueOverrideHookOptionalDefaults(t *testing.T) {
+	type label string
+	type config struct {
+		Label   label  `alloy:"label,attr,optional"`
+		Name    string `alloy:"name,attr,optional"`
+		Enabled bool   `alloy:"enabled,attr,optional"`
+	}
+
+	f := builder.NewFile()
+	calls := 0
+	f.Body().SetValueOverrideHook(func(val any) any {
+		calls++
+		if v, ok := val.(label); ok {
+			return string(v)
+		}
+		if val == "" {
+			return "overridden"
+		}
+		return val
+	})
+	f.Body().AppendFrom(config{})
+
+	require.Equal(t, format(t, `name = "overridden"`), string(f.Bytes()))
+	require.Equal(t, 3, calls)
+}
+
+type overrideTokens []builder.Token
+
+func (t overrideTokens) AlloyTokenize() []builder.Token { return t }
+
+func TestBuilder_OptionalOverrideTokens(t *testing.T) {
+	type config struct {
+		Enabled  bool              `alloy:"enabled,attr,optional"`
+		Name     string            `alloy:"name,attr,optional"`
+		Pattern  *regexp.Regexp    `alloy:"pattern,attr,optional"`
+		Password alloytypes.Secret `alloy:"password,attr,optional"`
+	}
+
+	f := builder.NewFile()
+	f.Body().SetValueOverrideHook(func(v any) any {
+		switch value := v.(type) {
+		case bool:
+			return overrideTokens{{Tok: token.BOOL, Lit: "false"}}
+		case string:
+			return overrideTokens(nil)
+		case alloytypes.Secret:
+			return string(value)
+		}
+		return v
+	})
+	f.Body().AppendFrom(config{})
+	require.Empty(t, f.Body().Nodes())
+	f.Body().AppendFrom(config{Password: "test"})
+	require.Equal(t, `password = "test"`, string(f.Bytes()))
+}
+
+type sharedDefaults struct {
+	Names  []string          `alloy:"names,attr,optional"`
+	Labels map[string]string `alloy:"labels,attr,optional"`
+}
+
+var shared = sharedDefaults{Names: []string{"default"}, Labels: map[string]string{"key": "default"}}
+
+func (d *sharedDefaults) SetToDefault() { *d = shared }
+
+func TestBuilder_OverrideSharedDefaults(t *testing.T) {
+	f := builder.NewFile()
+	f.Body().SetValueOverrideHook(func(v any) any {
+		switch value := v.(type) {
+		case []string:
+			value[0] = "changed"
+		case map[string]string:
+			value["key"] = "changed"
+		}
+		return v
+	})
+	f.Body().AppendFrom(shared)
+	require.Equal(t, "default", shared.Names[0])
+	require.Equal(t, "default", shared.Labels["key"])
+	require.Equal(t, format(t, `names = ["changed"]
+		labels = {
+			key = "changed",
+		}`), string(f.Bytes()))
 }
 
 func TestBuilder_MapBlocks(t *testing.T) {
