@@ -1857,8 +1857,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 			makeSample("shop", 103, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 300*time.Millisecond, 80*time.Millisecond, time.Millisecond),
 		})
 
-		require.Eventually(t, func() bool { return len(handler.Received()) == 5 }, 5*time.Second, 20*time.Millisecond)
+		handler.Stop()
 		entries := handler.Received()
+		require.Len(t, entries, 5)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
 		require.Equal(t, `level="info" datname="shop" pid="103" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="300ms" queryid="42" cpu_time="80ms"`, entries[0].Line)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[1].Labels)
@@ -1888,7 +1889,7 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 			makeSample("shop", 203, 3, "SELECT * FROM products", startedAt, 300*time.Millisecond, 0, 0),
 		})
 
-		require.Eventually(t, func() bool { return len(handler.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+		handler.Stop()
 		entries := handler.Received()
 		require.Len(t, entries, 2)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
@@ -1928,8 +1929,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		require.NoError(t, collector.fetchQuerySample(t.Context()))
 		require.Empty(t, collector.samples)
 		require.NoError(t, mock.ExpectationsWereMet())
-		require.Eventually(t, func() bool { return len(handler.Received()) == 4 }, 5*time.Second, 20*time.Millisecond)
+		handler.Stop()
 		entries := handler.Received()
+		require.Len(t, entries, 4)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
 		require.Equal(t, `level="info" datname="shop" pid="201" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="500ms" queryid="1"`, entries[0].Line)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[1].Labels)
@@ -1960,8 +1962,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 			makeSample("shop", 302, 42, "SELECT * FROM orders", startedAt, 200*time.Millisecond, 0, 0),
 		})
 
-		require.Eventually(t, func() bool { return len(handler.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+		handler.Stop()
 		entries := handler.Received()
+		require.Len(t, entries, 2)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
 		require.Equal(t, `level="info" datname="shop" pid="302" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="200ms" queryid="42"`, entries[0].Line)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[1].Labels)
@@ -1986,8 +1989,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 			makeSample("shop", 100, 1, "SELECT * FROM orders", startedAt.Add(time.Second), time.Second, 10*time.Millisecond, 0),
 		})
 
-		require.Eventually(t, func() bool { return len(handler.Received()) == 3 }, 5*time.Second, 20*time.Millisecond)
+		handler.Stop()
 		entries := handler.Received()
+		require.Len(t, entries, 3)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
 		require.Equal(t, `level="info" datname="shop" pid="201" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="1s" queryid="1" cpu_time="10ms"`, entries[0].Line)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[1].Labels)
@@ -2012,7 +2016,7 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 			makeSample("shop", 403, 42, "SELECT * FROM orders", startedAt, 3*time.Second, 0, 0),
 		})
 
-		require.Eventually(t, func() bool { return len(handler.Received()) == 3 }, 5*time.Second, 20*time.Millisecond)
+		handler.Stop()
 		entries := handler.Received()
 		require.Len(t, entries, 3)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
