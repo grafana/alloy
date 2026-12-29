@@ -266,7 +266,30 @@ ntp server <your-ntp-server>
 
 ### `tls_config`
 
-{{< docs/shared lookup="reference/components/tls-config-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
+The `tls_config` block configures TLS for a listener that uses the `tcp` protocol.
+The listener acts as the TLS server, and the devices or applications that send syslog messages act as TLS clients.
+
+| Name        | Type     | Description                                                    | Default | Required |
+| ----------- | -------- | -------------------------------------------------------------- | ------- | -------- |
+| `ca_file`   | `string` | Path to the CA certificate used to verify client certificates. |         | no       |
+| `ca_pem`    | `string` | PEM-encoded CA certificate used to verify client certificates. |         | no       |
+| `cert_file` | `string` | Path to the certificate that the listener presents to clients. |         | no       |
+| `cert_pem`  | `string` | PEM-encoded certificate that the listener presents to clients. |         | no       |
+| `key_file`  | `string` | Path to the private key for the listener's certificate.        |         | no       |
+| `key_pem`   | `secret` | PEM-encoded private key for the listener's certificate.        |         | no       |
+
+The following pairs of arguments are mutually exclusive and can't both be set simultaneously:
+
+* `ca_pem` and `ca_file`
+* `cert_pem` and `cert_file`
+* `key_pem` and `key_file`
+
+To enable TLS, you must provide both a certificate, using `cert_pem` or `cert_file`, and its private key, using `key_pem` or `key_file`.
+
+If you also set `ca_pem` or `ca_file`, the listener requires every client to present a certificate signed by that CA.
+If you don't set either of them, the listener doesn't request a client certificate.
+
+The block also accepts the `insecure_skip_verify`, `min_version`, and `server_name` arguments, but they have no effect on the listener.
 
 ## Exported fields
 
