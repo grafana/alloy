@@ -53,10 +53,12 @@ func TracesFromConsumers(in []otelconsumer.Traces) otelconsumer.Traces {
 
 	// The final consumer can be given to the passthrough list regardless of
 	// whether it mutates as long as there's no other read-only consumers.
-	if len(passthrough) == 0 || !last.Capabilities().MutatesData {
-		passthrough = append(passthrough, last)
-	} else {
-		clone = append(clone, last)
+	if last != nil {
+		if len(passthrough) == 0 || !last.Capabilities().MutatesData {
+			passthrough = append(passthrough, last)
+		} else {
+			clone = append(clone, last)
+		}
 	}
 
 	return &tracesFanout{
