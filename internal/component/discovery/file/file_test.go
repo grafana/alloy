@@ -33,6 +33,16 @@ func TestUnmarshal_Defaults(t *testing.T) {
 	require.Equal(t, 5*time.Minute, args.RefreshInterval)
 }
 
+func TestValidate(t *testing.T) {
+	zeroRefreshInterval := `
+	files = ["file1"]
+	refresh_interval = "0s"`
+
+	var args Arguments
+	err := syntax.Unmarshal([]byte(zeroRefreshInterval), &args)
+	require.ErrorContains(t, err, "refresh_interval must be greater than 0")
+}
+
 func TestConvert(t *testing.T) {
 	args := Arguments{
 		Files:           []string{"file1", "file2"},

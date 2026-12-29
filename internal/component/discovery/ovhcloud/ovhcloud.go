@@ -73,6 +73,10 @@ func (args *Arguments) Validate() error {
 		return fmt.Errorf("unknown service: %v", args.Service)
 	}
 
+	if args.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
+
 	return nil
 }
 

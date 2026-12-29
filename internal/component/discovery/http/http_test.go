@@ -45,6 +45,16 @@ func TestAlloyConfig(t *testing.T) {
 	assert.Equal(t, "foobar", string(header))
 }
 
+func TestValidate(t *testing.T) {
+	zeroRefreshInterval := `
+	url = "https://www.example.com:12345/foo"
+	refresh_interval = "0s"`
+
+	var args Arguments
+	err := syntax.Unmarshal([]byte(zeroRefreshInterval), &args)
+	require.ErrorContains(t, err, "refresh_interval must be greater than 0")
+}
+
 func TestConvert(t *testing.T) {
 	args := DefaultArguments
 	u, err := url.Parse("https://www.example.com:12345/foo")

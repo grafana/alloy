@@ -56,6 +56,11 @@ func (args *Arguments) Validate() error {
 	default:
 		return fmt.Errorf("invalid DNS-SD records type %s", args.Type)
 	}
+
+	if args.RefreshInterval <= 0 {
+		return errors.New("refresh_interval must be greater than 0")
+	}
+
 	return nil
 }
 

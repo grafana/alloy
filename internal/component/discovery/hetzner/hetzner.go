@@ -51,6 +51,11 @@ func (args *Arguments) Validate() error {
 	default:
 		return fmt.Errorf("unknown role %s, must be one of robot or hcloud", args.Role)
 	}
+
+	if args.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
+
 	return args.HTTPClientConfig.Validate()
 }
 

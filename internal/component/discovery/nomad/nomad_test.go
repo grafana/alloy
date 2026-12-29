@@ -82,4 +82,10 @@ func TestValidate(t *testing.T) {
 	}
 	err := alloyArgsNoServer.Validate()
 	assert.Error(t, err, "nomad SD configuration requires a server address")
+
+	alloyArgsZeroRefreshInterval := Arguments{
+		Server: "http://localhost:4646",
+	}
+	err = alloyArgsZeroRefreshInterval.Validate()
+	assert.Error(t, err, "refresh_interval must be greater than 0")
 }

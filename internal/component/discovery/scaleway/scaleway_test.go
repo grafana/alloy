@@ -54,6 +54,19 @@ func Test(t *testing.T) {
 	}
 }
 
+func TestValidate(t *testing.T) {
+	zeroRefreshInterval := `
+	project_id = "00000000-0000-0000-0000-000000000000"
+	role       = "baremetal"
+	access_key = "SCWXXXXXXXXXXXXXXXXX"
+	secret_key = "00000000-0000-0000-0000-000000000000"
+	refresh_interval = "0s"`
+
+	var args Arguments
+	err := syntax.Unmarshal([]byte(zeroRefreshInterval), &args)
+	require.ErrorContains(t, err, "refresh_interval must be greater than 0")
+}
+
 func TestUnsafeCast(t *testing.T) {
 	// Scaleway has some hidden validations:
 	//

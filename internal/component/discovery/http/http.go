@@ -1,6 +1,7 @@
 package http
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/prometheus/common/model"
@@ -43,6 +44,14 @@ func (args *Arguments) UnmarshalAlloy(f func(any) error) error {
 		return err
 	}
 
+	return args.Validate()
+}
+
+// Validate implements syntax.Validator.
+func (args *Arguments) Validate() error {
+	if args.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
 	return nil
 }
 

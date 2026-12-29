@@ -57,6 +57,11 @@ func (a *Arguments) Validate() error {
 	if strings.TrimSpace(a.Server) == "" {
 		return fmt.Errorf("nomad SD configuration requires a server address")
 	}
+
+	if a.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
+
 	return a.HTTPClientConfig.Validate()
 }
 

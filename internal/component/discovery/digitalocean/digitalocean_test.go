@@ -73,6 +73,14 @@ func TestBadAlloyConfig(t *testing.T) {
 	var args2 Arguments
 	err = syntax.Unmarshal([]byte(badConfigMissingAuth), &args2)
 	require.ErrorContains(t, err, "exactly one of bearer_token or bearer_token_file must be specified")
+
+	var badConfigZeroRefreshInterval = `
+	refresh_interval = "0s"
+	bearer_token = "token"
+	`
+	var args3 Arguments
+	err = syntax.Unmarshal([]byte(badConfigZeroRefreshInterval), &args3)
+	require.ErrorContains(t, err, "refresh_interval must be greater than 0")
 }
 
 func TestConvert(t *testing.T) {

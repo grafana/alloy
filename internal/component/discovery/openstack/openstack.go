@@ -73,6 +73,11 @@ func (args *Arguments) Validate() error {
 	default:
 		return fmt.Errorf("unknown availability %s, must be one of instance or hypervisor", args.Role)
 	}
+
+	if args.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
+
 	return args.TLSConfig.Validate()
 }
 

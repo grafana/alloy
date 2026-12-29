@@ -76,4 +76,10 @@ func TestValidate(t *testing.T) {
 	}
 	err = alloyArgsNoHost.Validate()
 	assert.ErrorContains(t, err, "host is missing in URL")
+
+	alloyArgsZeroRefreshInterval := Arguments{
+		URL: "http://localhost:8080",
+	}
+	err = alloyArgsZeroRefreshInterval.Validate()
+	assert.ErrorContains(t, err, "refresh_interval must be greater than 0")
 }

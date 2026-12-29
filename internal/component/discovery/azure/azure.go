@@ -105,6 +105,10 @@ func (a *Arguments) Validate() error {
 		return fmt.Errorf("exactly one of oauth, managed_identity, sdk_auth, or workload_identity must be specified")
 	}
 
+	if a.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
+
 	if err := a.TLSConfig.Validate(); err != nil {
 		return err
 	}
