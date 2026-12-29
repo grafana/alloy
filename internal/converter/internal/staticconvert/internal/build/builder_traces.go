@@ -106,16 +106,17 @@ func (b *ConfigBuilder) translateSpanMetrics(otelCfg *otelcol.Config, cfg traces
 	if otelCfg.Connectors == nil {
 		otelCfg.Connectors = map[otel_component.ID]otel_component.Config{}
 	}
-	otelCfg.Connectors[otel_component.NewID(otel_component.MustNewType("spanmetrics"))] = toSpanmetricsConnector(cfg.SpanMetrics)
 
-	// Add the spanmetrics connector to each traces pipelines as an exporter and create metrics pipelines.
+	// Keep a separate spanmetrics connector for each generated trace pipeline.
+	// Sharing one across the load-balancing stages would send its metrics to both outputs.
 	// The processing ordering for the span metrics connector differs from the static pipelines since tail sampling
 	// in static mode processes after the custom span metrics processor. This is ok because the tail sampling
 	// processor is not processing metrics.
-	spanmetricsID := otel_component.NewID(otel_component.MustNewType("spanmetrics"))
 	remoteWriteID := otel_component.NewID(otel_component.MustNewType("remote_write"))
 	for ix, pipeline := range otelCfg.Service.Pipelines {
 		if ix.Signal() == p.SignalTraces {
+			spanmetricsID := otel_component.NewIDWithName(otel_component.MustNewType("spanmetrics"), ix.Name())
+			otelCfg.Connectors[spanmetricsID] = toSpanmetricsConnector(cfg.SpanMetrics)
 			pipeline.Exporters = append(pipeline.Exporters, spanmetricsID)
 
 			metricsId := p.NewIDWithName(p.SignalMetrics, ix.Name())

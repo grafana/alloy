@@ -9,7 +9,6 @@ import (
 	"github.com/grafana/alloy/syntax/token/builder"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componentstatus"
-	"go.opentelemetry.io/collector/otelcol"
 	"go.opentelemetry.io/collector/pipeline"
 )
 
@@ -54,20 +53,19 @@ var converters []ComponentConverter
 //   - The current OpenTelemetry Collector pipelines being converted.
 //   - The current OpenTelemetry Collector component being converted.
 type State struct {
-	cfg    *otelcol.Config // Input config.
-	file   *builder.File   // Output file.
-	groups []pipelineGroup // All pipeline groups.
-	group  *pipelineGroup  // Current pipeline group being converted.
+	plan  *pipelinePlan  // Input config and pipeline groups.
+	file  *builder.File  // Output file.
+	group *pipelineGroup // Current pipeline group being converted.
 
-	// converterLookup maps a converter key to the associated converter instance.
-	converterLookup map[converterKey]ComponentConverter
+	// Only processors that would introduce a cycle have per-signal labels.
+	splitProcessors map[groupedInstanceID]map[pipeline.Signal]string
+	processorSignal pipeline.Signal
 
 	// extensionLookup maps OTel extensions to Alloy component IDs.
 	extensionLookup map[component.ID]componentID
 
-	componentID          componentstatus.InstanceID // ID of the current component being converted.
-	componentConfig      component.Config           // Config of the current component being converted.
-	componentLabelPrefix string                     // Prefix for the label of the current component being converted.
+	componentID     componentstatus.InstanceID // ID of the current component being converted.
+	componentConfig component.Config           // Config of the current component being converted.
 }
 
 type converterKey struct {
@@ -78,6 +76,23 @@ type converterKey struct {
 type groupedInstanceID struct {
 	componentstatus.InstanceID        // ID of the Otel component.
 	groupName                  string // Name of the Otel pipeline where the component is referenced.
+}
+
+func (state *State) appendComponent(conv ComponentConverter) diag.Diagnostics {
+	labels := state.splitProcessors[groupedInstanceID{state.componentID, state.group.Name}]
+	if labels == nil {
+		return conv.ConvertAndAppend(state, state.componentID, state.componentConfig)
+	}
+
+	var diags diag.Diagnostics
+	for _, signal := range pipelineSignals {
+		if _, ok := labels[signal]; ok {
+			instance := *state
+			instance.processorSignal = signal
+			diags.AddAll(conv.ConvertAndAppend(&instance, state.componentID, state.componentConfig))
+		}
+	}
+	return diags
 }
 
 // Body returns the body of the file being generated. Implementations of
@@ -91,35 +106,25 @@ func (state *State) AlloyComponentLabel() string {
 	return state.alloyLabelForComponent(groupedInstanceID{
 		InstanceID: state.componentID,
 		groupName:  state.group.Name,
-	})
+	}, state.processorSignal)
 }
 
 // alloyLabelForComponent returns the unique Alloy label for the given
 // OpenTelemetry Collector component.
-func (state *State) alloyLabelForComponent(c groupedInstanceID) string {
-	const defaultLabel = "default"
+func (state *State) alloyLabelForComponent(c groupedInstanceID, signal pipeline.Signal) string {
+	if label, ok := state.splitProcessors[c][signal]; ok {
+		return label
+	}
+	if c.Kind() == component.KindConnector || c.Kind() == component.KindExporter {
+		if label, ok := state.plan.connectorLabels[c.ComponentID()]; ok {
+			return label
+		}
+	}
+	return c.label(state.plan.labelPrefix)
+}
 
-	// We need to prove that it's possible to statelessly compute the label for a
-	// Alloy component just by using the group name and the otelcol component name:
-	//
-	// 1. OpenTelemetry Collector components are created once per pipeline, where
-	//    the pipeline must have a unique key (a combination of telemetry type and
-	//    an optional ID).
-	//
-	// 2. OpenTelemetry components must not appear in a pipeline more than once.
-	//    Multiple references to receiver and exporter components get
-	//    deduplicated, and multiple references to processor components gets
-	//    rejected.
-	//
-	// 3. There is no other mechanism which constructs an OpenTelemetry
-	//    receiver, processor, or exporter component.
-	//
-	// 4. Extension components are created once per service and are agnostic to
-	//    pipelines.
-	//
-	// Considering the points above, the combination of group name and component
-	// name is all that's needed to form a unique label for a single input
-	// config.
+func (c groupedInstanceID) label(prefix string) string {
+	const defaultLabel = "default"
 
 	var (
 		groupName     = c.groupName
@@ -132,7 +137,7 @@ func (state *State) alloyLabelForComponent(c groupedInstanceID) string {
 	//
 	// Otherwise, we'll replace empty group and component names with "default"
 	// and concatenate them with an underscore.
-	unsanitizedLabel := state.componentLabelPrefix
+	unsanitizedLabel := prefix
 	if unsanitizedLabel != "" {
 		unsanitizedLabel += "_"
 	}
@@ -153,9 +158,53 @@ func (state *State) alloyLabelForComponent(c groupedInstanceID) string {
 	return common.SanitizeIdentifierPanics(unsanitizedLabel)
 }
 
+func (plan *pipelinePlan) connectorInstance(id component.ID) groupedInstanceID {
+	return groupedInstanceID{*componentstatus.NewInstanceID(id, component.KindConnector), plan.receiverGroups[id]}
+}
+
+// A label is local to its Alloy component type. Reserve all natural labels
+// before adding suffixes so an explicit name such as foo_2 stays unchanged.
+func (plan *pipelinePlan) assignConnectorLabels(active []component.ID) map[component.ID]string {
+	labels := make(map[component.ID]string, len(active))
+	used := make(map[string]labelSet)
+	var collisions []component.ID
+	for _, id := range active {
+		name := plan.converterLookup[converterKey{component.KindConnector, id.Type()}].InputComponentName()
+		if used[name] == nil {
+			used[name] = make(labelSet)
+		}
+		label := plan.connectorInstance(id).label(plan.labelPrefix)
+		if used[name][label] {
+			collisions = append(collisions, id)
+		}
+		used[name][label] = true
+		labels[id] = label
+	}
+	for _, id := range collisions {
+		name := plan.converterLookup[converterKey{component.KindConnector, id.Type()}].InputComponentName()
+		labels[id] = used[name].unique(labels[id])
+	}
+	return labels
+}
+
+type labelSet map[string]bool
+
+func (used labelSet) unique(base string) string {
+	label := base
+	for i := 1; used[label]; i++ {
+		label = common.LabelWithIndex(i, base)
+	}
+	used[label] = true
+	return label
+}
+
 // Next returns the set of Alloy component IDs for a given data type that the
 // current component being converted should forward data to.
 func (state *State) Next(c componentstatus.InstanceID, signal pipeline.Signal) []componentID {
+	// A split processor must only forward its own signal.
+	if state.processorSignal != (pipeline.Signal{}) && state.processorSignal != signal {
+		return nil
+	}
 	instances := state.nextInstances(c, signal)
 
 	var ids []componentID
@@ -168,7 +217,7 @@ func (state *State) Next(c componentstatus.InstanceID, signal pipeline.Signal) [
 
 		// Look up the converter associated with the instance and retrieve the name
 		// of the Alloy component expected to receive data.
-		converter, found := state.converterLookup[key]
+		converter, found := state.plan.converterLookup[key]
 		if !found {
 			panic(fmt.Sprintf("otelcolconvert: no component name found for converter key %v", key))
 		}
@@ -177,7 +226,7 @@ func (state *State) Next(c componentstatus.InstanceID, signal pipeline.Signal) [
 			panic(fmt.Sprintf("otelcolconvert: converter %T returned empty component name", converter))
 		}
 
-		componentLabel := state.alloyLabelForComponent(instance)
+		componentLabel := state.alloyLabelForComponent(instance, signal)
 
 		ids = append(ids, componentID{
 			Name:  strings.Split(componentName, "."),
@@ -194,32 +243,14 @@ func (state *State) Next(c componentstatus.InstanceID, signal pipeline.Signal) [
 func (state *State) nextInstances(c componentstatus.InstanceID, signal pipeline.Signal) []groupedInstanceID {
 	ids := []groupedInstanceID{}
 
-	groups := make([]*pipelineGroup, 0)
-
-	if c.Kind() == component.KindReceiver {
-		// For receivers we need to check all groups because the same receiver might be used in multiple groups.
-		// TODO: should we also dedup exporters and connectors?
-		for _, group := range state.groups {
-			groups = append(groups, &group)
-		}
-	} else {
-		groups = append(groups, state.group)
+	// Shared receivers and connectors feed every pipeline that lists them.
+	groups := state.plan.groups
+	if c.Kind() != component.KindReceiver && c.Kind() != component.KindConnector {
+		groups = []pipelineGroup{*state.group}
 	}
 
 	for _, g := range groups {
-		var nextIDs []componentstatus.InstanceID
-		switch signal {
-		case pipeline.SignalMetrics:
-			nextIDs = g.NextMetrics(c)
-		case pipeline.SignalLogs:
-			nextIDs = g.NextLogs(c)
-		case pipeline.SignalTraces:
-			nextIDs = g.NextTraces(c)
-		default:
-			panic(fmt.Sprintf("otelcolconvert: unknown data type %q", signal))
-		}
-
-		for _, id := range nextIDs {
+		for _, id := range nextInPipeline(g.pipeline(signal), c) {
 			ids = append(ids, groupedInstanceID{
 				InstanceID: id,
 				groupName:  g.Name,

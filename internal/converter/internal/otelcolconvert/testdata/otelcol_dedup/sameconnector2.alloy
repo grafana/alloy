@@ -1,0 +1,47 @@
+otelcol.receiver.otlp "backend_backend" {
+	grpc {
+		endpoint = "localhost:4317"
+	}
+
+	output {
+		traces = [otelcol.processor.batch.backend_default.input]
+	}
+}
+
+otelcol.processor.batch "backend_default" {
+	send_batch_size     = 8192
+	send_batch_max_size = 0
+
+	output {
+		traces = [otelcol.connector.exceptions.events_errors.input]
+	}
+}
+
+otelcol.exporter.debug "events_default" {
+	verbosity = "Basic"
+}
+
+otelcol.connector.exceptions "events_errors" {
+	disable_default_dimensions = true
+
+	output {
+		metrics = [otelcol.exporter.debug.stats_default.input]
+		logs    = [otelcol.exporter.debug.events_default.input]
+	}
+}
+
+otelcol.receiver.otlp "frontend_frontend" {
+	http {
+		endpoint            = "localhost:4318"
+		write_timeout       = "0s"
+		read_header_timeout = "0s"
+	}
+
+	output {
+		traces = [otelcol.connector.exceptions.events_errors.input]
+	}
+}
+
+otelcol.exporter.debug "stats_default" {
+	verbosity = "Basic"
+}

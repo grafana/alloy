@@ -1,0 +1,80 @@
+otelcol.receiver.otlp "a_default" {
+	grpc {
+		endpoint = "localhost:4317"
+	}
+
+	output {
+		traces = [otelcol.processor.batch.a_default_traces.input]
+	}
+}
+
+otelcol.processor.batch "a_default_metrics" {
+	send_batch_size     = 8192
+	send_batch_max_size = 0
+
+	output {
+		metrics = [otelcol.exporter.debug.a_default.input]
+	}
+}
+
+otelcol.processor.batch "a_default_traces" {
+	send_batch_size     = 8192
+	send_batch_max_size = 0
+
+	output {
+		traces = [otelcol.connector.exceptions.a_default.input]
+	}
+}
+
+otelcol.exporter.debug "a_default" {
+	verbosity = "Basic"
+}
+
+otelcol.connector.count "a_default" {
+	spans {
+		name        = "trace.span.count"
+		description = "The number of spans observed."
+	}
+
+	spanevents {
+		name        = "trace.span.event.count"
+		description = "The number of span events observed."
+	}
+
+	metrics {
+		name        = "metric.count"
+		description = "The number of metrics observed."
+	}
+
+	datapoints {
+		name        = "metric.datapoint.count"
+		description = "The number of data points observed."
+	}
+
+	logs {
+		name        = "log.record.count"
+		description = "The number of log records observed."
+	}
+
+	output {
+		metrics = [otelcol.processor.batch.a_default_metrics.input, otelcol.exporter.debug.b_default.input]
+	}
+}
+
+otelcol.connector.exceptions "a_default" {
+	dimension {
+		name = "exception.type"
+	}
+
+	dimension {
+		name = "exception.message"
+	}
+
+	output {
+		logs = [otelcol.exporter.debug.a_default.input, otelcol.connector.count.a_default.input]
+	}
+}
+
+otelcol.exporter.debug "b_default" {
+	verbosity = "Basic"
+}

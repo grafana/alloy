@@ -1,0 +1,2 @@
+(Critical) pipeline "traces/a" exports to connector "spanmetrics" but no pipeline receives from it
+(Critical) pipeline "traces/b" exports to connector "spanmetrics/lost" but no pipeline receives from it
