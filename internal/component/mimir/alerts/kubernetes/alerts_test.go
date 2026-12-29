@@ -40,6 +40,22 @@ func TestAlloyConfigs(t *testing.T) {
 	bearer_token_file = "/path/to/file.token"`,
 			expectedErrorContains: `at most one of basic_auth, authorization, oauth2, bearer_token & bearer_token_file must be configured`,
 		},
+		{
+			name: "zero sync_interval",
+			config: `
+	address = "GRAFANA_CLOUD_METRICS_URL"
+	global_config = ""
+	sync_interval = "0s"`,
+			expectedErrorContains: "sync_interval must be greater than 0",
+		},
+		{
+			name: "negative sync_interval",
+			config: `
+	address = "GRAFANA_CLOUD_METRICS_URL"
+	global_config = ""
+	sync_interval = "-1s"`,
+			expectedErrorContains: "sync_interval must be greater than 0",
+		},
 	}
 
 	for _, tc := range testCases {
