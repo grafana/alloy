@@ -260,8 +260,12 @@ The `query_details` collector throttles repeated emissions for the same database
 |---------------------------|------------|---------------------------------------------------------------|---------|----------|
 | `collect_interval`        | `duration` | How frequently to collect information from database.          | `"10s"` | no       |
 | `disable_query_redaction` | `bool`     | Collect unredacted SQL query text (might include parameters). | `false` | no       |
+| `max_samples_per_query`   | `int`      | Maximum completed samples emitted per query in one collection cycle. | `5`     | no       |
+| `max_samples_per_collect` | `int`      | Maximum completed samples emitted in one collection cycle.           | `50`    | no       |
 | `exclude_current_user`    | `bool`     | Deprecated. Use the top-level `exclude_current_user` argument instead. This setting takes precedence over the top-level setting. | (unset) | no       |
 | `enable_pre_classified_wait_events`   | `boolean`  | When `true`, emits telemetry data with pre-classified wait event information. | `true` | no       |
+
+The `query_samples` collector ranks completed statements by query time and then CPU time and then applies `max_samples_per_query` and `max_samples_per_collect` limits. The collector emits a sample's wait-event entries only when the sample passes both limits. Set either limit to `0` to disable that limit.
 
 ### `schema_details`
 

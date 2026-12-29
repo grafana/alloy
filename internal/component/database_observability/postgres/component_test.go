@@ -470,6 +470,75 @@ func TestQuerySamples_EnablePreClassifiedWaitEvents_ConfigParsing(t *testing.T) 
 	})
 }
 
+func TestQuerySamples_SampleCaps_ConfigParsing(t *testing.T) {
+	t.Run("defaults to five per query and fifty per collection", func(t *testing.T) {
+		cfg := `
+		data_source_name = "postgresql://db"
+		forward_to = []
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		assert.Equal(t, 5, args.QuerySampleArguments.MaxSamplesPerQuery)
+		assert.Equal(t, 50, args.QuerySampleArguments.MaxSamplesPerCollect)
+	})
+
+	t.Run("accepts configured caps", func(t *testing.T) {
+		cfg := `
+		data_source_name = "postgresql://db"
+		forward_to = []
+		query_samples {
+			max_samples_per_query   = 12
+			max_samples_per_collect = 80
+		}
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		assert.Equal(t, 12, args.QuerySampleArguments.MaxSamplesPerQuery)
+		assert.Equal(t, 80, args.QuerySampleArguments.MaxSamplesPerCollect)
+	})
+
+	t.Run("zero disables both caps", func(t *testing.T) {
+		cfg := `
+		data_source_name = "postgresql://db"
+		forward_to = []
+		query_samples {
+			max_samples_per_query   = 0
+			max_samples_per_collect = 0
+		}
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		assert.Zero(t, args.QuerySampleArguments.MaxSamplesPerQuery)
+		assert.Zero(t, args.QuerySampleArguments.MaxSamplesPerCollect)
+	})
+
+	t.Run("rejects negative per-query cap", func(t *testing.T) {
+		cfg := `
+		data_source_name = "postgresql://db"
+		forward_to = []
+		query_samples {
+			max_samples_per_query = -1
+		}
+		`
+		var args Arguments
+		err := syntax.Unmarshal([]byte(cfg), &args)
+		require.EqualError(t, err, "query_samples.max_samples_per_query must be non-negative")
+	})
+
+	t.Run("rejects negative per-collection cap", func(t *testing.T) {
+		cfg := `
+		data_source_name = "postgresql://db"
+		forward_to = []
+		query_samples {
+			max_samples_per_collect = -1
+		}
+		`
+		var args Arguments
+		err := syntax.Unmarshal([]byte(cfg), &args)
+		require.EqualError(t, err, "query_samples.max_samples_per_collect must be non-negative")
+	})
+}
+
 func TestPostgres_ExcludeCurrentUser_Runtime(t *testing.T) {
 	t.Run("when true, queries current_user and merges it into effective exclude list", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true), sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
