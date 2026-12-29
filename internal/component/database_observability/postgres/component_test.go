@@ -497,7 +497,7 @@ func TestQuerySamples_SampleCaps_ConfigParsing(t *testing.T) {
 		assert.Equal(t, 80, args.QuerySampleArguments.MaxSamplesPerCollect)
 	})
 
-	t.Run("zero disables both caps", func(t *testing.T) {
+	t.Run("zero is an acceptable cap", func(t *testing.T) {
 		cfg := `
 		data_source_name = "postgresql://db"
 		forward_to = []
