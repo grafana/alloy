@@ -2051,7 +2051,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		defer goleak.VerifyNone(t)
 
 		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
 			EntryHandler:                  handler,
 			Logger:                        util.TestAlloyLogger(t).Slog(),
@@ -2069,8 +2068,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 		collector.emitSamplesWithLimits(samples)
 
-		require.Eventually(t, func() bool { return len(handler.Received()) == 6 }, 5*time.Second, 20*time.Millisecond)
+		handler.Stop()
 		entries := handler.Received()
+		require.Len(t, entries, 6)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
 		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="long_high_cpu" end_event_id="" digest="digest_a" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="80.000000ms" elapsed_time="300.000000ms" elapsed_time_ms="300.000000ms"`, entries[0].Line)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, entries[1].Labels)
@@ -2089,7 +2089,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		defer goleak.VerifyNone(t)
 
 		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
 			EntryHandler:         handler,
 			Logger:               util.TestAlloyLogger(t).Slog(),
@@ -2105,8 +2104,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 		collector.emitSamplesWithLimits(samples)
 
-		require.Eventually(t, func() bool { return len(handler.Received()) == 4 }, 5*time.Second, 20*time.Millisecond)
+		handler.Stop()
 		entries := handler.Received()
+		require.Len(t, entries, 4)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
 		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="longest" end_event_id="" digest="digest_c" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="30.000000ms" elapsed_time="300.000000ms" elapsed_time_ms="300.000000ms"`, entries[0].Line)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[1].Labels)
@@ -2121,7 +2121,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		defer goleak.VerifyNone(t)
 
 		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
 		registry := prometheus.NewRegistry()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
 			EntryHandler:                  handler,
@@ -2141,8 +2140,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 		collector.emitSamplesWithLimits(samples)
 
-		require.Eventually(t, func() bool { return len(handler.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+		handler.Stop()
 		entries := handler.Received()
+		require.Len(t, entries, 2)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
 		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="long_execution" end_event_id="" digest="digest_a" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="0.000000ms" elapsed_time="500.000000ms" elapsed_time_ms="500.000000ms"`, entries[0].Line)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT_V2}, entries[1].Labels)
@@ -2162,7 +2162,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		defer goleak.VerifyNone(t)
 
 		handler := loki.NewCollectingHandler()
-		defer handler.Stop()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
 			EntryHandler:         handler,
 			Logger:               util.TestAlloyLogger(t).Slog(),
@@ -2179,8 +2178,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 			makeSample("app", "digest_b", "b_over_collect_cap", 200, 0, 0), // expected to be dropped by collect cap
 		})
 
-		require.Eventually(t, func() bool { return len(handler.Received()) == 6 }, 5*time.Second, 20*time.Millisecond)
+		handler.Stop()
 		entries := handler.Received()
+		require.Len(t, entries, 6)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
 		require.Equal(t, `level="info" schema="app" user="" client_host="" thread_id="" event_id="a_first" end_event_id="" digest="digest_a" rows_examined="0" rows_sent="0" rows_affected="0" errors="0" mysql_errno="0" returned_sqlstate="" max_controlled_memory="0b" max_total_memory="0b" cpu_time="0.000000ms" elapsed_time="500.000000ms" elapsed_time_ms="500.000000ms"`, entries[0].Line)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[1].Labels)
