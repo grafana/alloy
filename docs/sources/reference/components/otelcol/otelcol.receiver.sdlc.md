@@ -539,8 +539,8 @@ Send events to an ingest endpoint that is specific to your Grafana Cloud stack.
 | `change.summary` | A human-readable description of the change. It doesn't include the resource name. |
 | `change.version.before` | The previous workload revision, or the previous ConfigMap or Secret resource version. Omitted when unknown. |
 | `change.version.after` | The workload revision of this rollout, the workload generation for a workload `created` event, or the ConfigMap or Secret resource version. |
-| `change.context` | A map of change details, described in the following sections. Omitted when it has no entries. |
-| `change.diff` | The object [snapshots](#snapshots): `before_known`, `before`, and `after`. Omitted when it has no entries. |
+| `change.context` | Ordered tables in `tables`, each with an `id`, `title`, `columns`, and `rows`. Omitted when it has no entries. |
+| `change.diff` | A named JSON comparison in `documents` with [snapshots](#snapshots). Omitted when it has no entries. |
 | `labels` | A map of metadata fields, labels, and annotations of the object, and values set by statements, configured by the [`extract`][extract] block. Omitted when it has no entries. |
 
 The component doesn't set `service.ids`, `environment.id`, `owners`, `actor`, `tracing.enabled`, `logging.enabled`, `change.url`, or `change.git.*`.
@@ -551,7 +551,7 @@ Each rollout event is a span in the rollout's trace.
 
 When the watcher observes a Deployment, StatefulSet, or DaemonSet that didn't exist in its baseline, it emits an event with `provider.resource.change.type` set to `created` and `change.summary` set to `Created`.
 The event is a point in time.
-It has no `change.context`. Its `change.diff` contains only `after`, a [snapshot](#snapshots) of the workload it was created as.
+The `containers` context table lists the requested containers. The [snapshot](#snapshots) after creation contains the workload.
 Its first rollout is reported separately by a `rollout_started` event.
 The `event.id` is a deterministic hash of the cluster UID, workload UID, and event type.
 
@@ -585,9 +585,9 @@ The `start_time_unix_nano` attribute equals `timeUnixNano`.
 To measure rollout duration, compare the timestamps of `rollout_started` and the outcome event for the same `rollout_id`.
 A rollout already in progress when the watcher starts can have an outcome without a start event.
 
-Every rollout event's `change.context` contains `revision`, `rollout_id`, `namespace`, and `containers`.
+Every rollout event has a single-row `rollout` table in `change.context.tables` with `revision`, `rollout_id`, and `namespace`.
 When configured, it also contains `cluster_name`.
-Container entries contain `name`, `init`, and the configured `image` from that rollout's template.
+Rows in the `containers` table contain `name`, `init`, and the configured `image` from that rollout's template.
 Runtime image identities are reported separately by the image collection event.
 A `rollout_superseded` event also contains `superseded_by`, the replacement rollout ID.
 StatefulSet and DaemonSet events also contain `update_strategy`.
@@ -608,9 +608,10 @@ A template change while paused starts a rollout only after the controller applie
 
 ### Change details
 
-The `rollout_started` `change.diff` contains `before_known`, `before`, and `after`, as described in [Snapshots](#snapshots).
+The `rollout_started` event compares [snapshots](#snapshots) in `change.diff.documents`.
 The baseline is the previously observed rollout template; templates aren't reconstructed from historical ReplicaSets.
-The event doesn't list the changed fields; compare `before` and `after` to find them.
+The optional `resource_changes` context table summarizes CPU and memory request and limit changes for matching containers.
+A missing request or limit has no numeric delta.
 
 Every field of the pod template keeps its value in snapshots, including container `command` and `args`, environment variable values, probes, lifecycle hooks, and volume options.
 
@@ -629,19 +630,70 @@ For example, an image update and a CPU request increase produce this `change.dif
 
 ```json
 {
-  "before_known": true,
-  "before": {
-    "apiVersion": "apps/v1",
-    "kind": "Deployment",
-    "metadata": {"name": "api", "namespace": "shop", "uid": "<uid>"},
-    "spec": {"template": {"spec": {"containers": [{"name": "api", "image": "api:v1", "resources": {"requests": {"cpu": "250m"}}}]}}}
-  },
-  "after": {
-    "apiVersion": "apps/v1",
-    "kind": "Deployment",
-    "metadata": {"name": "api", "namespace": "shop", "uid": "<uid>"},
-    "spec": {"template": {"spec": {"containers": [{"name": "api", "image": "api:v2", "resources": {"requests": {"cpu": "500m"}}}]}}}
-  }
+  "documents": [
+    {
+      "name": "shop/api",
+      "format": "json",
+      "before": {
+        "state": "present",
+        "value": {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "name": "api",
+            "namespace": "shop",
+            "uid": "<uid>"
+          },
+          "spec": {
+            "template": {
+              "spec": {
+                "containers": [
+                  {
+                    "name": "api",
+                    "image": "api:v1",
+                    "resources": {
+                      "requests": {
+                        "cpu": "250m"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "state": "present",
+        "value": {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "metadata": {
+            "name": "api",
+            "namespace": "shop",
+            "uid": "<uid>"
+          },
+          "spec": {
+            "template": {
+              "spec": {
+                "containers": [
+                  {
+                    "name": "api",
+                    "image": "api:v2",
+                    "resources": {
+                      "requests": {
+                        "cpu": "500m"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }
 ```
 
@@ -649,12 +701,11 @@ For example, an image update and a CPU request increase produce this `change.dif
 
 Events that describe a change of an object include snapshots of the object in `change.diff`:
 
-| Event | `before_known` | `before` | `after` |
-| --- | --- | --- | --- |
-| Workload `created` | Omitted | Omitted | The workload. |
-| `rollout_started` | Whether a previous rollout is available. | The workload at the previous rollout, when known. | The workload at this rollout. |
-| ConfigMap or Secret `created` | Omitted | Omitted | The object. |
-| ConfigMap or Secret `updated` | `true` | The previous object. | The object. |
+| Event | Before state | After state |
+| --- | --- | --- |
+| Workload, ConfigMap, or Secret `created` | `absent` | `present` |
+| `rollout_started` | `present` if known, otherwise `unknown` | `present` |
+| ConfigMap or Secret `updated` | `present` | `present` |
 
 Every snapshot contains `apiVersion` and `kind`.
 A workload snapshot contains the workload's `metadata`, such as `name`, `namespace`, `uid`, `creationTimestamp`, `labels`, and `annotations`, and its pod template as `spec.template`.
@@ -672,7 +723,7 @@ Delivery retries resend the same record, so a retried event keeps its placeholde
 Ignored annotations, `metadata.managedFields`, and empty values are left out.
 
 A snapshot is omitted when the object has no fields to include.
-When an event with its snapshots would exceed 2 MiB, the component omits `before` and `after` and sets `snapshots_omitted` to `size` in `change.diff`.
+When an event with its snapshots would exceed 2 MiB, the component marks each available side as `omitted` with reason `size`.
 An event that still exceeds 2 MiB, for example because of many large extracted labels, is dropped and logged.
 
 ### ConfigMap and Secret events
@@ -707,19 +758,50 @@ For example, a label change and a data change with `content` set to `keys` produ
 
 ```json
 {
-  "before_known": true,
-  "before": {
-    "apiVersion": "v1",
-    "kind": "ConfigMap",
-    "metadata": {"name": "app", "namespace": "shop", "uid": "<uid>", "resourceVersion": "41", "labels": {"team": "payments"}},
-    "data": {"LOG_LEVEL": "[redacted:5e0f12aa]"}
-  },
-  "after": {
-    "apiVersion": "v1",
-    "kind": "ConfigMap",
-    "metadata": {"name": "app", "namespace": "shop", "uid": "<uid>", "resourceVersion": "42", "labels": {"team": "checkout"}},
-    "data": {"LOG_LEVEL": "[redacted:c41b7d03]"}
-  }
+  "documents": [
+    {
+      "name": "shop/app",
+      "format": "json",
+      "before": {
+        "state": "present",
+        "value": {
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "metadata": {
+            "name": "app",
+            "namespace": "shop",
+            "uid": "<uid>",
+            "resourceVersion": "41",
+            "labels": {
+              "team": "payments"
+            }
+          },
+          "data": {
+            "LOG_LEVEL": "[redacted:5e0f12aa]"
+          }
+        }
+      },
+      "after": {
+        "state": "present",
+        "value": {
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "metadata": {
+            "name": "app",
+            "namespace": "shop",
+            "uid": "<uid>",
+            "resourceVersion": "42",
+            "labels": {
+              "team": "checkout"
+            }
+          },
+          "data": {
+            "LOG_LEVEL": "[redacted:c41b7d03]"
+          }
+        }
+      }
+    }
+  ]
 }
 ```
 
@@ -748,7 +830,7 @@ and init container. At closure, bounded API reads collect available identities
 that may not yet have reached the watches. Lifecycle events don't wait for these
 reads. Pods created after the closing observation are excluded.
 
-The `change.context` contains the common rollout fields, `complete`, and `resolved_containers`.
+The `rollout` row includes `complete`. The `resolved_containers` table lists runtime images.
 Each resolved container has `name`, `init`, `image` (the requested image),
 and `runtime_image_ids` (a sorted array of distinct Kubernetes image IDs).
 `complete` is false on supersession, failed final reads, missing identities,

@@ -5,12 +5,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/grafana/alloy/internal/build"
@@ -103,6 +105,12 @@ func (c *controller) enqueueStarted(w workload, state rolloutState, previous *ro
 	event.snapshots = snapshots{beforeKnown: &known, after: workloadSnapshot(w.kind(), &state.metadata, &state.template)}
 	if known {
 		event.snapshots.before = workloadSnapshot(w.kind(), &previous.metadata, &previous.template)
+		base := event.context
+		event.context = func(ctx pcommon.Map) {
+			base(ctx)
+			putResourceChanges(ctx, previous.template.Spec.Containers, state.template.Spec.Containers, false)
+			putResourceChanges(ctx, previous.template.Spec.InitContainers, state.template.Spec.InitContainers, true)
+		}
 	}
 	c.enqueueChange(event)
 }
@@ -163,6 +171,7 @@ func (c *controller) enqueueCreated(w workload) {
 		resourceChangeType: changeCreated,
 		summary:            "Created",
 		object:             w,
+		context:            func(ctx pcommon.Map) { putContainers(ctx, template) },
 		snapshots:          snapshots{after: workloadSnapshot(w.kind(), &metadata, &template)},
 	})
 }
@@ -174,6 +183,11 @@ func (c *controller) putRolloutContext(ctx pcommon.Map, w workload, state rollou
 	if c.opts.clusterName != "" {
 		ctx.PutStr("cluster_name", c.opts.clusterName)
 	}
+	putContainers(ctx, state.template)
+	w.putContext(ctx)
+}
+
+func putContainers(ctx pcommon.Map, template corev1.PodTemplateSpec) {
 	containers := ctx.PutEmptySlice("containers")
 	add := func(name, image string, init bool) {
 		m := containers.AppendEmpty().SetEmptyMap()
@@ -181,29 +195,130 @@ func (c *controller) putRolloutContext(ctx pcommon.Map, w workload, state rollou
 		m.PutBool("init", init)
 		m.PutStr("image", image)
 	}
-	for _, container := range state.template.Spec.Containers {
+	for _, container := range template.Spec.Containers {
 		add(container.Name, container.Image, false)
 	}
-	for _, container := range state.template.Spec.InitContainers {
+	for _, container := range template.Spec.InitContainers {
 		add(container.Name, container.Image, true)
 	}
-	w.putContext(ctx)
 }
 
-// putSnapshots adds the before_known, before and after keys of s to diff.
-func (c *controller) putSnapshots(diff pcommon.Map, s snapshots, eventID string) {
-	if s.beforeKnown != nil {
-		diff.PutBool("before_known", *s.beforeKnown)
+// Compare matching containers only. Missing limits are not zero quantities.
+func putResourceChanges(ctx pcommon.Map, before, after []corev1.Container, init bool) {
+	old := make(map[string]corev1.ResourceRequirements, len(before))
+	for i := range before {
+		old[before[i].Name] = before[i].Resources
+	}
+	for i := range after {
+		c := &after[i]
+		prior, ok := old[c.Name]
+		if !ok {
+			continue
+		}
+		for _, pair := range []struct {
+			name     string
+			from, to corev1.ResourceList
+		}{
+			{"requests", prior.Requests, c.Resources.Requests}, {"limits", prior.Limits, c.Resources.Limits},
+		} {
+			for _, key := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+				left, hasLeft := pair.from[key]
+				right, hasRight := pair.to[key]
+				if hasLeft == hasRight && left.Equal(right) {
+					continue
+				}
+				rows, ok := ctx.Get("resource_changes")
+				if !ok {
+					ctx.PutEmptySlice("resource_changes")
+					rows, _ = ctx.Get("resource_changes")
+				}
+				row := rows.Slice().AppendEmpty().SetEmptyMap()
+				row.PutStr("container", c.Name)
+				row.PutBool("init", init)
+				row.PutStr("field", pair.name+"."+string(key))
+				if hasLeft {
+					row.PutStr("before", left.String())
+				}
+				if hasRight {
+					row.PutStr("after", right.String())
+				}
+				if hasLeft && hasRight {
+					delta := right.DeepCopy()
+					delta.Sub(left)
+					row.PutStr("delta", delta.String())
+				}
+			}
+		}
+	}
+}
+
+func putTables(context, fields pcommon.Map) {
+	tables := context.PutEmptySlice("tables")
+	add := func(id, title string, keys []string) pcommon.Slice {
+		table := tables.AppendEmpty().SetEmptyMap()
+		table.PutStr("id", id)
+		table.PutStr("title", title)
+		columns := table.PutEmptySlice("columns")
+		for _, key := range keys {
+			columns.AppendEmpty().SetStr(key)
+		}
+		return table.PutEmptySlice("rows")
+	}
+	var keys []string
+	fields.Range(func(key string, _ pcommon.Value) bool {
+		if key != "containers" && key != "resolved_containers" && key != "resource_changes" {
+			keys = append(keys, key)
+		}
+		return true
+	})
+	sort.Strings(keys)
+	if len(keys) > 0 {
+		row := add("rollout", "Rollout", keys).AppendEmpty().SetEmptyMap()
+		for _, key := range keys {
+			v, _ := fields.Get(key)
+			v.CopyTo(row.PutEmpty(key))
+		}
+	}
+	if v, ok := fields.Get("containers"); ok {
+		v.Slice().CopyTo(add("containers", "Requested containers", []string{"name", "init", "image"}))
+	}
+	if v, ok := fields.Get("resource_changes"); ok {
+		v.Slice().CopyTo(add("resource_changes", "Resource changes", []string{"container", "init", "field", "before", "after", "delta"}))
+	}
+	if v, ok := fields.Get("resolved_containers"); ok {
+		v.Slice().CopyTo(add("resolved_containers", "Runtime images", []string{"name", "init", "image", "runtime_image_ids"}))
+	}
+}
+
+func (c *controller) putSnapshots(diff pcommon.Map, e changeEvent) {
+	s := e.snapshots
+	if s.beforeKnown == nil && s.before == nil && s.after == nil {
+		return
+	}
+	doc := diff.PutEmptySlice("documents").AppendEmpty().SetEmptyMap()
+	doc.PutStr("name", e.resourceID)
+	doc.PutStr("format", "json")
+	if e.resourceType == "secret" {
+		doc.PutEmptySlice("notices").AppendEmpty().SetStr("Only metadata is available. Secret values were not read.")
 	}
 	put := func(key string, value map[string]any) {
+		side := doc.PutEmptyMap(key)
 		if value == nil {
+			state := "unknown"
+			if key == "before" && e.resourceChangeType == changeCreated {
+				state = "absent"
+			}
+			side.PutStr("state", state)
 			return
 		}
-		// Unstructured objects hold only types FromRaw accepts.
-		if err := diff.PutEmptyMap(key).FromRaw(value); err != nil {
-			diff.Remove(key)
-			c.opts.logger.Debug("Unable to encode snapshot", "event_id", eventID, "snapshot", key, "err", err)
+		if err := side.PutEmptyMap("value").FromRaw(value); err != nil {
+			side.Remove("value")
+			side.PutStr("state", "omitted")
+			side.PutStr("reason", "encoding")
+			c.opts.logger.Debug("Unable to encode snapshot", "event_id", e.id, "snapshot", key, "err", err)
+			return
 		}
+		side.PutStr("state", "present")
 	}
 	put("before", s.before)
 	put("after", s.after)
@@ -211,7 +326,7 @@ func (c *controller) putSnapshots(diff pcommon.Map, s snapshots, eventID string)
 
 // enqueueChange encodes e and queues it for delivery. Exporters reject
 // oversized records, which would otherwise retry forever: an event that would
-// exceed maxEventBytes drops its snapshots and sets snapshots_omitted, and one
+// exceed maxEventBytes drops its snapshots and records the reason, and one
 // that's still too large is dropped.
 func (c *controller) enqueueChange(e changeEvent) {
 	logs := c.changeLogs(e)
@@ -230,13 +345,23 @@ func omitSnapshots(logs plog.Logs) bool {
 	if !ok {
 		return false
 	}
-	diff := value.Map()
-	removedBefore, removedAfter := diff.Remove("before"), diff.Remove("after")
-	if !removedBefore && !removedAfter {
+	docs, ok := value.Map().Get("documents")
+	if !ok {
 		return false
 	}
-	diff.PutStr("snapshots_omitted", "size")
-	return true
+	removed := false
+	for i := 0; i < docs.Slice().Len(); i++ {
+		doc := docs.Slice().At(i).Map()
+		for _, key := range []string{"before", "after"} {
+			side, ok := doc.Get(key)
+			if ok && side.Map().Remove("value") {
+				side.Map().PutStr("state", "omitted")
+				side.Map().PutStr("reason", "size")
+				removed = true
+			}
+		}
+	}
+	return removed
 }
 
 func workloadURL(cluster string, e changeEvent) string {
@@ -308,9 +433,9 @@ func (c *controller) changeLogs(e changeEvent) plog.Logs {
 	if e.context != nil {
 		e.context(ctx)
 	}
-	c.putSnapshots(diff, e.snapshots, e.id)
+	c.putSnapshots(diff, e)
 	if ctx.Len() > 0 {
-		ctx.MoveTo(attrs.PutEmptyMap(attrPrefix + "change.context"))
+		putTables(attrs.PutEmptyMap(attrPrefix+"change.context"), ctx)
 	}
 	if diff.Len() > 0 {
 		diff.MoveTo(attrs.PutEmptyMap(attrPrefix + "change.diff"))

@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/plog"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -74,10 +75,47 @@ func decode(t *testing.T, logs plog.Logs) decoded {
 	record := rl.ScopeLogs().At(0).LogRecords().At(0)
 	require.Equal(t, eventName, record.EventName())
 	out := decoded{record: record, resource: rl.Resource().Attributes().AsRaw(), attrs: record.Attributes().AsRaw()}
-	out.diff, _ = out.attrs["grafana.sdlc.change.diff"].(map[string]any)
-	out.context, _ = out.attrs["grafana.sdlc.change.context"].(map[string]any)
-	for key := range out.diff {
-		require.Contains(t, []string{"before_known", "before", "after", "snapshots_omitted"}, key, "change.diff holds only snapshots")
+	if diff, ok := out.attrs["grafana.sdlc.change.diff"].(map[string]any); ok {
+		require.Len(t, diff, 1)
+		docs := diff["documents"].([]any)
+		require.Len(t, docs, 1)
+		doc := docs[0].(map[string]any)
+		require.Equal(t, "json", doc["format"])
+		require.NotEmpty(t, doc["name"])
+		out.diff = map[string]any{}
+		for _, key := range []string{"before", "after"} {
+			side := doc[key].(map[string]any)
+			switch side["state"] {
+			case "present":
+				out.diff[key] = side["value"]
+			case "omitted":
+				require.NotContains(t, side, "value")
+				out.diff["snapshots_omitted"] = side["reason"]
+			case "absent", "unknown":
+				require.NotContains(t, side, "value")
+			default:
+				t.Fatalf("unexpected side %v", side)
+			}
+			if key == "before" && side["state"] != "absent" {
+				out.diff["before_known"] = side["state"] != "unknown"
+			}
+		}
+	}
+	if ctx, ok := out.attrs["grafana.sdlc.change.context"].(map[string]any); ok {
+		out.context = map[string]any{}
+		for _, entry := range ctx["tables"].([]any) {
+			table := entry.(map[string]any)
+			id := table["id"].(string)
+			rows := table["rows"].([]any)
+			require.NotEmpty(t, table["columns"])
+			require.NotEmpty(t, table["title"])
+			if id == "rollout" {
+				require.Len(t, rows, 1)
+				maps.Copy(out.context, rows[0].(map[string]any))
+			} else {
+				out.context[id] = rows
+			}
+		}
 	}
 	out.summary, _ = out.attrs["grafana.sdlc.change.summary"].(string)
 	out.rolloutID, _ = out.context["rollout_id"].(string)
@@ -235,6 +273,7 @@ func succeed(d *appsv1.Deployment) {
 }
 func TestRolloutLifecycle(t *testing.T) {
 	d := deploymentFixture()
+	d.Spec.Template.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}
 	c := testController(t)
 	c.observe(d, observedInitial)
 	c.observe(d, observedUpdated)
@@ -248,8 +287,12 @@ func TestRolloutLifecycle(t *testing.T) {
 	require.Zero(t, c.queue.Len())
 	revision(d, 2)
 	d.Spec.Template.Spec.Containers[0].Image = "nginx:1.28"
+	d.Spec.Template.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}
 	c.observe(d, observedUpdated)
 	_, started := take(t, c, "started")
+	changes := started.context["resource_changes"].([]any)
+	require.Len(t, changes, 1)
+	require.Equal(t, "250m", changes[0].(map[string]any)["delta"])
 	require.Equal(t, int64(2), started.revision)
 	require.Equal(t, "intent", started.attrs["grafana.sdlc.type"])
 	require.Equal(t, "1", started.attrs["grafana.sdlc.change.version.before"])

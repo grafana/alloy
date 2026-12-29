@@ -271,8 +271,27 @@ func readEvents() ([]rolloutEvent, error) {
 						}
 						attrs := r.Attributes().AsRaw()
 						attrs["grafana.sdlc.provider.type"] = resource["grafana.sdlc.provider.type"]
-						changeContext, _ := attrs["grafana.sdlc.change.context"].(map[string]any)
-						diff, _ := attrs["grafana.sdlc.change.diff"].(map[string]any)
+						changeContext, diff := map[string]any{}, map[string]any{}
+						if ctx, ok := attrs["grafana.sdlc.change.context"].(map[string]any); ok {
+							for _, entry := range ctx["tables"].([]any) {
+								table := entry.(map[string]any)
+								id := table["id"].(string)
+								rows := table["rows"].([]any)
+								if id == "rollout" {
+									for key, value := range rows[0].(map[string]any) {
+										changeContext[key] = value
+									}
+								} else {
+									changeContext[id] = rows
+								}
+							}
+						}
+						if data, ok := attrs["grafana.sdlc.change.diff"].(map[string]any); ok {
+							doc := data["documents"].([]any)[0].(map[string]any)
+							for _, key := range []string{"before", "after"} {
+								diff[key] = doc[key].(map[string]any)["value"]
+							}
+						}
 						events = append(events, rolloutEvent{name: changeType, namespace: namespace, resourceType: resourceType, resourceID: resourceID, pod: pod, timestamp: uint64(r.Timestamp()), context: changeContext, diff: diff, attrs: attrs})
 					}
 				}
