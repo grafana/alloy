@@ -20,8 +20,8 @@ The following arguments are supported:
 | `insecure`                       | `boolean`      | Disables TLS when connecting to the configured server.                                       |             | no       |
 | `key_file`                       | `string`       | Path to the TLS certificate key.                                                             |             | no       |
 | `key_pem`                        | `secret`       | Key PEM-encoded text for client authentication.                                              |             | no       |
-| `max_version`                    | `string`       | Maximum acceptable TLS version for connections.                                              | `"TLS 1.3"` | no       |
-| `min_version`                    | `string`       | Minimum acceptable TLS version for connections.                                              | `"TLS 1.2"` | no       |
+| `max_version`                    | `string`       | Maximum acceptable TLS version for connections.                                              | `"1.3"`     | no       |
+| `min_version`                    | `string`       | Minimum acceptable TLS version for connections.                                              | `"1.2"`     | no       |
 | `reload_interval`                | `duration`     | The duration after which the certificate is reloaded.                                        | `"0s"`      | no       |
 | `server_name`                    | `string`       | Verifies the hostname of server certificates when set.                                       |             | no       |
 
@@ -36,6 +36,13 @@ The following pairs of arguments are mutually exclusive and can't both be set si
 * `ca_pem` and `ca_file`
 * `cert_pem` and `cert_file`
 * `key_pem` and `key_file`
+
+If you set `max_version` or `min_version`, use one of the following strings:
+
+* `"1.0"` (TLS 1.0)
+* `"1.1"` (TLS 1.1)
+* `"1.2"` (TLS 1.2)
+* `"1.3"` (TLS 1.3)
 
 If `cipher_suites` is left blank, a safe default list is used.
 Set `include_insecure_cipher_suites` to `true` to allow `cipher_suites` to select suites that Go considers insecure.
