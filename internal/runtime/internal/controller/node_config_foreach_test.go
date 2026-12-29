@@ -391,6 +391,40 @@ func TestCollectionNonArrayValue(t *testing.T) {
 	require.ErrorContains(t, foreachConfigNode.Evaluate(vm.NewScope(make(map[string]any))), `"aaa" should be array, got string`)
 }
 
+func TestForeachTemplateDisallowedBlocks(t *testing.T) {
+	tests := []struct {
+		name    string
+		block   string
+		wantErr string
+	}{
+		{name: "argument", block: `argument "arg" { }`, wantErr: `block "argument" is not allowed in a foreach template`},
+		{name: "export", block: `export "exp" { value = 1 }`, wantErr: `block "export" is not allowed in a foreach template`},
+		{name: "argument and export in nested declare", block: `declare "mod" {
+			argument "arg" { }
+			export "exp" { value = 1 }
+		}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := `foreach "default" {
+				collection = [1]
+				var = "num"
+				template {
+					` + tt.block + `
+				}
+			}`
+			foreachConfigNode := NewForeachConfigNode(getBlockFromConfig(t, config), getComponentGlobals(t), nil)
+			err := foreachConfigNode.Evaluate(vm.NewScope(make(map[string]any)))
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
 func TestModuleControllerUpdate(t *testing.T) {
 	config := `foreach "default" {
 		collection = [1, 2, 3]

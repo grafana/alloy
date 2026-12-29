@@ -222,7 +222,9 @@ func (v *validator) validateConfigs(s *state) {
 			v.validateForeach(node, s)
 		case argument.BlockName:
 			node.args = &argument.Arguments{}
-			if s.root {
+			if s.foreach {
+				node.diags.Add(blockDisallowedInForeach(node.block))
+			} else if s.root {
 				node.diags.Add(diag.Diagnostic{
 					Severity: diag.SeverityLevelError,
 					Message:  "argument blocks only allowed inside a module",
@@ -240,7 +242,9 @@ func (v *validator) validateConfigs(s *state) {
 			s.graph.Add(node)
 		case export.BlockName:
 			node.args = &export.Arguments{}
-			if s.root {
+			if s.foreach {
+				node.diags.Add(blockDisallowedInForeach(node.block))
+			} else if s.root {
 				node.diags.Add(diag.Diagnostic{
 					Severity: diag.SeverityLevelError,
 					Message:  "export blocks only allowed inside a module",
@@ -520,15 +524,20 @@ func blockDisallowed(s *state, b *ast.BlockStmt) (diag.Diagnostic, bool) {
 	}
 
 	if s.foreach {
-		return diag.Diagnostic{
-			Severity: diag.SeverityLevelError,
-			Message:  fmt.Sprintf("%s not allowed in foreach", id),
-			StartPos: b.NamePos.Position(),
-			EndPos:   b.NamePos.Add(len(id) - 1).Position(),
-		}, true
+		return blockDisallowedInForeach(b), true
 	}
 
 	return diag.Diagnostic{}, false
+}
+
+func blockDisallowedInForeach(b *ast.BlockStmt) diag.Diagnostic {
+	name := b.GetBlockName()
+	return diag.Diagnostic{
+		Severity: diag.SeverityLevelError,
+		Message:  fmt.Sprintf("%s not allowed in foreach", name),
+		StartPos: b.NamePos.Position(),
+		EndPos:   b.NamePos.Add(len(name) - 1).Position(),
+	}
 }
 
 func blockMissingLabel(b *ast.BlockStmt) (diag.Diagnostic, bool) {
