@@ -1728,6 +1728,7 @@ func TestQuerySamples_WaitEventBoundedByPriorScrape(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(columns))
 
 	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
 
 	sampleCollector, err := NewQuerySamples(QuerySamplesArguments{
 		DB:                 db,
@@ -1739,12 +1740,7 @@ func TestQuerySamples_WaitEventBoundedByPriorScrape(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, sampleCollector.Start(t.Context()))
-	require.Eventually(t, func() bool { return len(lokiClient.Received()) >= 2 }, 5*time.Second, 100*time.Millisecond)
-
-	sampleCollector.Stop()
-	require.True(t, sampleCollector.Stopped())
-	require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 100*time.Millisecond)
-	lokiClient.Stop()
+	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 100*time.Millisecond)
 
 	entries := lokiClient.Received()
 	require.Len(t, entries, 2)
@@ -1755,6 +1751,10 @@ func TestQuerySamples_WaitEventBoundedByPriorScrape(t *testing.T) {
 	expectedTs := time.Unix(0, queryStart.UnixNano())
 	require.True(t, entries[0].Timestamp.Equal(expectedTs))
 	require.True(t, entries[1].Timestamp.Equal(expectedTs))
+
+	sampleCollector.Stop()
+	require.Eventually(t, func() bool { return sampleCollector.Stopped() }, 5*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 100*time.Millisecond)
 }
 
 func TestQuerySamples_applies_MaxSamplesPerQuery_to_rows_result(t *testing.T) {
