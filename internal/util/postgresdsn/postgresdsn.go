@@ -20,8 +20,8 @@ var (
 // Parse returns the connection parameters of a postgres:// URL, keyed the way
 // lib/pq names them.
 func Parse(dsn string) (map[string]string, error) {
-	scheme, _, _ := strings.Cut(dsn, "://")
-	if !strings.EqualFold(scheme, "postgres") && !strings.EqualFold(scheme, "postgresql") {
+	scheme, _, found := strings.Cut(dsn, "://")
+	if !found || (!strings.EqualFold(scheme, "postgres") && !strings.EqualFold(scheme, "postgresql")) {
 		return nil, ErrInvalidScheme
 	}
 
