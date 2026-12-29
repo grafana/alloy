@@ -612,7 +612,6 @@ func (c *QuerySamples) emitSample(state *SampleState) {
 			ts,
 		)
 	}
-
 }
 
 func (c *QuerySamples) buildQuerySampleLabelsWithEnd(state *SampleState, endAt sql.NullTime) string {
