@@ -40,6 +40,8 @@ func GetAlloyTypesOverrideHook() builder.ValueOverrideHook {
 	return func(val any) any {
 		switch value := val.(type) {
 		case alloytypes.Secret:
+			// Required secrets must be unwrapped even when empty. The builder
+			// compares optional string values before applying redaction.
 			return string(value)
 		case []alloytypes.Secret:
 			secrets := make([]string, 0, len(value))
@@ -57,6 +59,9 @@ func GetAlloyTypesOverrideHook() builder.ValueOverrideHook {
 			}
 			return secrets
 		case alloy_regexp.Regexp:
+			if value.Regexp == nil {
+				return val
+			}
 			return value.String()
 		case alloy_relabel.Regexp:
 			return value.String()

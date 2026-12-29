@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/grafana/alloy/syntax/internal/reflectutil"
@@ -195,6 +196,24 @@ func (b *Body) encodeFields(rv reflect.Value) {
 		isZero := fieldValDefault.IsZero() && fieldVal.IsZero()
 
 		if field.IsOptional() && (matchesDefault || isZero) {
+			if !field.IsAttr() || b.valueOverrideHook == nil {
+				continue
+			}
+
+			// A hook can change the Go type without changing the encoded default.
+			override := b.valueOverrideHook(defaultHookInput(derefField(fieldVal)))
+			def := derefField(fieldValDefault)
+			// A named string (such as a secret) may redact its tokens even
+			// when the hook simply unwraps the same string.
+			if str, ok := override.(string); ok && def.Kind() == reflect.String && str == def.String() {
+				continue
+			}
+			if reflect.DeepEqual(override, def.Interface()) {
+				continue
+			}
+			if tokens := tokenEncode(override); len(tokens) > 0 && !slices.Equal(tokens, tokenEncode(def.Interface())) {
+				b.SetAttributeTokens(strings.Join(field.Name, "."), tokens)
+			}
 			continue
 		}
 
@@ -202,15 +221,39 @@ func (b *Body) encodeFields(rv reflect.Value) {
 	}
 }
 
+// SetToDefault may share a slice or map with the input. Give a mutating
+// hook its own container so it cannot change the default used for comparison.
+func defaultHookInput(v reflect.Value) any {
+	switch v.Kind() {
+	case reflect.Slice:
+		if !v.IsNil() {
+			clone := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+			reflect.Copy(clone, v)
+			return clone.Interface()
+		}
+	case reflect.Map:
+		if !v.IsNil() {
+			clone := reflect.MakeMapWithSize(v.Type(), v.Len())
+			for iter := v.MapRange(); iter.Next(); {
+				clone.SetMapIndex(iter.Key(), iter.Value())
+			}
+			return clone.Interface()
+		}
+	}
+	return v.Interface()
+}
+
+func derefField(fieldValue reflect.Value) reflect.Value {
+	for fieldValue.Kind() == reflect.Pointer && !fieldValue.IsNil() {
+		fieldValue = fieldValue.Elem()
+	}
+	return fieldValue
+}
+
 func (b *Body) encodeField(prefix []string, field syntaxtags.Field, fieldValue reflect.Value) {
 	fieldName := strings.Join(field.Name, ".")
 
-	for fieldValue.Kind() == reflect.Pointer {
-		if fieldValue.IsNil() {
-			break
-		}
-		fieldValue = fieldValue.Elem()
-	}
+	fieldValue = derefField(fieldValue)
 
 	switch {
 	case field.IsAttr():

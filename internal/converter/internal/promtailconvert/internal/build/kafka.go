@@ -27,11 +27,11 @@ func (s *ScrapeConfigBuilder) AppendKafka() {
 		RelabelRules:         relabel.Rules{},
 	}
 	override := func(val any) any {
-		switch value := val.(type) {
+		switch val.(type) {
 		case relabel.Rules:
 			return common.CustomTokenizer{Expr: s.getOrNewDiscoveryRelabelRules()}
 		case alloytypes.Secret:
-			return string(value)
+			return common.GetAlloyTypesOverrideHook()(val)
 		default:
 			return val
 		}

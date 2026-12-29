@@ -41,7 +41,7 @@ func valueTokens(v value.Value) []Token {
 		toks = append(toks, Token{token.STRING, fmt.Sprintf("%q", v.Text())})
 
 	case value.TypeBool:
-		toks = append(toks, Token{token.STRING, fmt.Sprintf("%v", v.Bool())})
+		toks = append(toks, Token{token.BOOL, fmt.Sprintf("%v", v.Bool())})
 
 	case value.TypeArray:
 		toks = append(toks, Token{token.LBRACK, ""})

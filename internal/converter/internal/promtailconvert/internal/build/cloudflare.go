@@ -25,11 +25,11 @@ func (s *ScrapeConfigBuilder) AppendCloudFlareConfig() {
 		FieldsType: cloudflare.FieldsType(s.cfg.CloudflareConfig.FieldsType),
 	}
 	override := func(val any) any {
-		switch conv := val.(type) {
+		switch val.(type) {
 		case []loki.LogsReceiver:
 			return common.CustomTokenizer{Expr: s.getOrNewLokiRelabel()}
 		case alloytypes.Secret:
-			return string(conv)
+			return common.GetAlloyTypesOverrideHook()(val)
 		default:
 			return val
 		}
