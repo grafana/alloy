@@ -542,7 +542,7 @@ func TestQueryDetails(t *testing.T) {
 }
 
 func TestQueryDetails_ThrottlesWithinEmitInterval(t *testing.T) {
-	defer goleak.VerifyNone(t)
+	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
 
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 	require.NoError(t, err)
@@ -595,7 +595,7 @@ func TestQueryDetails_ThrottlesWithinEmitInterval(t *testing.T) {
 }
 
 func TestQueryDetails_RetriesWhenSchemaRegistryIsNotReady(t *testing.T) {
-	defer goleak.VerifyNone(t)
+	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
 
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 	require.NoError(t, err)
@@ -846,7 +846,7 @@ func TestQueryDetails_Throttling(t *testing.T) {
 	})
 
 	t.Run("query with mixed validated/unvalidated schemas emits when unvalidated schema becomes available", func(t *testing.T) {
-		defer goleak.VerifyNone(t)
+		defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
 
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)

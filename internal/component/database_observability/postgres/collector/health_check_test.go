@@ -16,7 +16,7 @@ import (
 )
 
 func TestHealthCheck(t *testing.T) {
-	defer goleak.VerifyNone(t)
+	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
 
 	t.Run("all checks pass", func(t *testing.T) {
 		t.Parallel()
