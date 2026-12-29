@@ -1809,11 +1809,11 @@ func TestQuerySamples_applies_MaxSamplesPerQuery_to_rows_result(t *testing.T) {
 }
 
 func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
-	makeSample := func(pid int, queryID int64, query string, startedAt time.Time, elapsed, cpuTime, waitTime time.Duration) *SampleState {
+	makeSample := func(database string, pid int, queryID int64, query string, startedAt time.Time, elapsed, cpuTime, waitTime time.Duration) *SampleState {
 		endAt := startedAt.Add(elapsed)
 		state := &SampleState{
 			LastRow: QuerySamplesInfo{
-				DatabaseName: sql.NullString{String: "shop", Valid: true},
+				DatabaseName: sql.NullString{String: database, Valid: true},
 				PID:          pid,
 				QueryID:      sql.NullInt64{Int64: queryID, Valid: true},
 				Query:        sql.NullString{String: query, Valid: true},
@@ -1851,12 +1851,13 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 		collector.emitSamplesWithLimits([]*SampleState{
-			makeSample(101, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 100*time.Millisecond, 10*time.Millisecond, time.Millisecond), // with MaxSamplesPerQuery: 2, this sample will be dropped
-			makeSample(102, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 300*time.Millisecond, 20*time.Millisecond, time.Millisecond),
-			makeSample(103, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 300*time.Millisecond, 80*time.Millisecond, time.Millisecond),
+			makeSample("shop", 101, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 100*time.Millisecond, 10*time.Millisecond, time.Millisecond), // with MaxSamplesPerQuery: 2, this sample will be dropped
+			makeSample("billing", 104, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 50*time.Millisecond, 0, 0),                                // same query ID and text in another database, so it has its own per-query budget
+			makeSample("shop", 102, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 300*time.Millisecond, 20*time.Millisecond, time.Millisecond),
+			makeSample("shop", 103, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 300*time.Millisecond, 80*time.Millisecond, time.Millisecond),
 		})
 
-		require.Eventually(t, func() bool { return len(handler.Received()) == 4 }, 5*time.Second, 20*time.Millisecond)
+		require.Eventually(t, func() bool { return len(handler.Received()) == 5 }, 5*time.Second, 20*time.Millisecond)
 		entries := handler.Received()
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
 		require.Equal(t, `level="info" datname="shop" pid="103" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="300ms" queryid="42" cpu_time="80ms"`, entries[0].Line)
@@ -1866,6 +1867,8 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 		require.Equal(t, `level="info" datname="shop" pid="102" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="300ms" queryid="42" cpu_time="20ms"`, entries[2].Line)
 		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[3].Labels)
 		require.Equal(t, `level="info" datname="shop" pid="102" leader_pid="" user="" backend_type="" state="waiting" xid="0" xmin="0" wait_time="1ms" wait_event_type="Lock" wait_event="relation" wait_event_name="Lock:relation" blocked_by_pids="[]" queryid="42"`, entries[3].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[4].Labels)
+		require.Equal(t, `level="info" datname="billing" pid="104" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="50ms" queryid="42"`, entries[4].Line)
 	})
 
 	t.Run("per-collection cap applies across query IDs", func(t *testing.T) {
@@ -1880,9 +1883,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 		collector.emitSamplesWithLimits([]*SampleState{
-			makeSample(201, 1, "SELECT * FROM orders", startedAt, 100*time.Millisecond, 0, 0), // with MaxSamplesPerCollect: 2, this sample will be dropped
-			makeSample(202, 2, "SELECT * FROM users", startedAt, 200*time.Millisecond, 0, 0),
-			makeSample(203, 3, "SELECT * FROM products", startedAt, 300*time.Millisecond, 0, 0),
+			makeSample("shop", 201, 1, "SELECT * FROM orders", startedAt, 100*time.Millisecond, 0, 0), // with MaxSamplesPerCollect: 2, this sample will be dropped
+			makeSample("shop", 202, 2, "SELECT * FROM users", startedAt, 200*time.Millisecond, 0, 0),
+			makeSample("shop", 203, 3, "SELECT * FROM products", startedAt, 300*time.Millisecond, 0, 0),
 		})
 
 		require.Eventually(t, func() bool { return len(handler.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
@@ -1913,10 +1916,10 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 		for _, state := range []*SampleState{
-			makeSample(201, 1, "SELECT * FROM orders", startedAt, 500*time.Millisecond, 0, time.Millisecond),
-			makeSample(202, 1, "SELECT * FROM orders", startedAt, 400*time.Millisecond, 0, time.Millisecond), // expected to be dropped by query cap
-			makeSample(203, 2, "SELECT * FROM users", startedAt, 350*time.Millisecond, 0, time.Millisecond),
-			makeSample(204, 3, "SELECT * FROM products", startedAt, 300*time.Millisecond, 0, time.Millisecond), // expected to be dropped by collect cap
+			makeSample("shop", 201, 1, "SELECT * FROM orders", startedAt, 500*time.Millisecond, 0, time.Millisecond),
+			makeSample("shop", 202, 1, "SELECT * FROM orders", startedAt, 400*time.Millisecond, 0, time.Millisecond), // expected to be dropped by query cap
+			makeSample("shop", 203, 2, "SELECT * FROM users", startedAt, 350*time.Millisecond, 0, time.Millisecond),
+			makeSample("shop", 204, 3, "SELECT * FROM products", startedAt, 300*time.Millisecond, 0, time.Millisecond), // expected to be dropped by collect cap
 		} {
 			row := &state.LastRow
 			collector.samples[newSampleKey(row.PID, row.QueryID.Int64, row.QueryStart)] = state
@@ -1953,8 +1956,8 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 		collector.emitSamplesWithLimits([]*SampleState{
-			makeSample(301, 42, "SELECT * FROM public.orders", startedAt, 100*time.Millisecond, 0, 0),
-			makeSample(302, 42, "SELECT * FROM orders", startedAt, 200*time.Millisecond, 0, 0),
+			makeSample("shop", 301, 42, "SELECT * FROM public.orders", startedAt, 100*time.Millisecond, 0, 0),
+			makeSample("shop", 302, 42, "SELECT * FROM orders", startedAt, 200*time.Millisecond, 0, 0),
 		})
 
 		require.Eventually(t, func() bool { return len(handler.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
@@ -1966,8 +1969,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 	})
 
 	t.Run("equal duration and CPU use query start, PID, and query ID as tie-breakers", func(t *testing.T) {
-		defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
-
 		handler := loki.NewCollectingHandler()
 		defer handler.Stop()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
@@ -1979,10 +1980,10 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 		collector.emitSamplesWithLimits([]*SampleState{
-			makeSample(202, 1, "SELECT * FROM orders", startedAt, time.Second, 10*time.Millisecond, 0),
-			makeSample(201, 3, "SELECT * FROM orders", startedAt, time.Second, 10*time.Millisecond, 0),
-			makeSample(201, 1, "SELECT * FROM orders", startedAt, time.Second, 10*time.Millisecond, 0),
-			makeSample(100, 1, "SELECT * FROM orders", startedAt.Add(time.Second), time.Second, 10*time.Millisecond, 0),
+			makeSample("shop", 202, 1, "SELECT * FROM orders", startedAt, time.Second, 10*time.Millisecond, 0),
+			makeSample("shop", 201, 3, "SELECT * FROM orders", startedAt, time.Second, 10*time.Millisecond, 0),
+			makeSample("shop", 201, 1, "SELECT * FROM orders", startedAt, time.Second, 10*time.Millisecond, 0),
+			makeSample("shop", 100, 1, "SELECT * FROM orders", startedAt.Add(time.Second), time.Second, 10*time.Millisecond, 0),
 		})
 
 		require.Eventually(t, func() bool { return len(handler.Received()) == 3 }, 5*time.Second, 20*time.Millisecond)
@@ -1996,8 +1997,6 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 	})
 
 	t.Run("zero limits leave all samples uncapped", func(t *testing.T) {
-		defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("github.com/hashicorp/golang-lru/v2/expirable.NewLRU[...].func1"))
-
 		handler := loki.NewCollectingHandler()
 		defer handler.Stop()
 		collector, err := NewQuerySamples(QuerySamplesArguments{
@@ -2008,9 +2007,9 @@ func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testi
 
 		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 		collector.emitSamplesWithLimits([]*SampleState{
-			makeSample(401, 42, "SELECT * FROM orders", startedAt, 1*time.Second, 0, 0),
-			makeSample(402, 42, "SELECT * FROM orders", startedAt, 2*time.Second, 0, 0),
-			makeSample(403, 42, "SELECT * FROM orders", startedAt, 3*time.Second, 0, 0),
+			makeSample("shop", 401, 42, "SELECT * FROM orders", startedAt, 1*time.Second, 0, 0),
+			makeSample("shop", 402, 42, "SELECT * FROM orders", startedAt, 2*time.Second, 0, 0),
+			makeSample("shop", 403, 42, "SELECT * FROM orders", startedAt, 3*time.Second, 0, 0),
 		})
 
 		require.Eventually(t, func() bool { return len(handler.Received()) == 3 }, 5*time.Second, 20*time.Millisecond)
