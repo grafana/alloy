@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/util/strutil"
@@ -264,6 +265,85 @@ func TestReconcilePodLogs_DefaultLabels(t *testing.T) {
 	assert(discoveryLabelsMap, kubetail.LabelPodUID, string(pod.UID))
 	assert(discoveryLabelsMap, kubetail.LabelPodNamespace, pod.Namespace)
 	assert(discoveryLabelsMap, kubetail.LabelPodContainerName, container.Name)
+}
+
+func TestReconcilePodLogs_Relabeling(t *testing.T) {
+	const (
+		instance = "default/mypod:container1"
+		job      = "default/testlogs"
+	)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "mypod", UID: "12345"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "container1"}}},
+	}
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, monitoringv1alpha2.AddToScheme(scheme))
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, pod).Build()
+
+	tests := []struct {
+		name              string
+		rules             []*promv1.RelabelConfig
+		expectedContainer string // Empty if no target is expected.
+		expectedLabels    map[string]string
+	}{
+		{
+			name: "labelkeep removes the labels needed for tailing",
+			rules: []*promv1.RelabelConfig{
+				{SourceLabels: []promv1.LabelName{kubePodName}, TargetLabel: "pod"},
+				{Action: "labelkeep", Regex: "pod|instance|job"},
+			},
+			expectedContainer: "container1",
+			expectedLabels:    map[string]string{"pod": "mypod", "instance": instance, "job": job},
+		},
+		{
+			name:              "labeldrop removes the labels needed for tailing",
+			rules:             []*promv1.RelabelConfig{{Action: "labeldrop", Regex: "__.+"}},
+			expectedContainer: "container1",
+			expectedLabels:    map[string]string{"instance": instance, "job": job},
+		},
+		{
+			name: "relabeled tailing labels are not overwritten",
+			rules: []*promv1.RelabelConfig{
+				{TargetLabel: kubetail.LabelPodContainerName, Replacement: new("other")},
+			},
+			expectedContainer: "other",
+			expectedLabels:    map[string]string{"instance": instance, "job": job},
+		},
+		{
+			name: "dropped containers are not tailed",
+			rules: []*promv1.RelabelConfig{
+				{Action: "drop", SourceLabels: []promv1.LabelName{kubePodName}, Regex: "mypod"},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			podLogs := &monitoringv1alpha2.PodLogs{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "testlogs"},
+				Spec:       monitoringv1alpha2.PodLogsSpec{RelabelConfigs: tc.rules},
+			}
+
+			// The tailer and cluster are not used by reconcilePodLogs.
+			r := newReconciler(logging.NewSlogNop(), nil, nil)
+			targets, _ := r.reconcilePodLogs(t.Context(), cl, podLogs)
+
+			if tc.expectedContainer == "" {
+				require.Empty(t, targets)
+				return
+			}
+
+			require.Len(t, targets, 1)
+			require.Equal(t, "default/mypod", targets[0].NamespacedName().String())
+			require.Equal(t, tc.expectedContainer, targets[0].ContainerName())
+			require.Equal(t, "12345", targets[0].UID())
+			require.Equal(t, tc.expectedLabels, targets[0].Labels().Map())
+		})
+	}
 }
 
 func TestReconcilePodLogs_NodeFiltering(t *testing.T) {
