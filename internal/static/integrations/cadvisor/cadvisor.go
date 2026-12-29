@@ -200,11 +200,23 @@ func New(l *slog.Logger, c *Config) (integrations.Integration, error) {
 		Count:     1,
 		Recursive: true,
 	}
-	contCol := metrics.NewPrometheusCollector(rm, containerLabelFunc, includedMetrics, clock.RealClock{}, reqOpts)
+	var tracker *oomTracker
+	if includedMetrics.Has(container.OOMMetrics) {
+		tracker = newOOMTracker()
+	}
+	contCol := metrics.NewPrometheusCollector(wrapForOOM(rm, tracker), containerLabelFunc, includedMetrics, clock.RealClock{}, reqOpts)
 
 	start := func(ctx context.Context) error {
+		var stopOOM func()
+		if tracker != nil {
+			stopOOM = startOOMWatcher(l, tracker)
+		}
+
 		<-ctx.Done()
 
+		if stopOOM != nil {
+			stopOOM()
+		}
 		if err := rm.Stop(); err != nil {
 			return fmt.Errorf("failed to stop manager: %w", err)
 		}
