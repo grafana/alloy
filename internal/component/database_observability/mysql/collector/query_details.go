@@ -165,7 +165,7 @@ func (c *QueryDetails) tablesFromEventsStatements(ctx context.Context) error {
 
 		key := queryDetailsKey{schema: schema, digest: digest}
 		if last, ok := c.lastEmittedAt[key]; ok && now.Sub(last) < database_observability.EmitInterval {
-			if missingSchemas, pending := c.unvalidated[key]; !pending || !c.tableRegistryContains(missingSchemas) {
+			if missingSchemas, pending := c.unvalidated[key]; !pending || !c.tableRegistryContainsAny(missingSchemas) {
 				continue
 			}
 		}
@@ -189,7 +189,7 @@ func (c *QueryDetails) tablesFromEventsStatements(ctx context.Context) error {
 
 // emit logs the query association and any table names parsed from the query.
 // It returns schemas that were unavailable during validation, so the query can
-// be re-emitted once schema collection populates tableRegistry.
+// be re-emitted when any of those schemas becomes available.
 func (c *QueryDetails) emit(schema, digest, digestText, sampleText string) map[string]struct{} {
 	tables, parserErr := c.tryParseTableNames(sampleText, digestText)
 	c.entryHandler.Chan() <- database_observability.BuildLokiEntry(
@@ -242,16 +242,16 @@ func (c *QueryDetails) emit(schema, digest, digestText, sampleText string) map[s
 	return missingSchemas
 }
 
-func (c *QueryDetails) tableRegistryContains(schemas map[string]struct{}) bool {
+func (c *QueryDetails) tableRegistryContainsAny(schemas map[string]struct{}) bool {
 	if c.tableRegistry == nil {
 		return false
 	}
 	for schema := range schemas {
-		if !c.tableRegistry.HasSchema(schema) {
-			return false
+		if c.tableRegistry.HasSchema(schema) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // pruneThrottle drops entries whose last emission was at least EmitInterval ago
