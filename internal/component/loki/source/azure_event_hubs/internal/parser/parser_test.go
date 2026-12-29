@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/relabel"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func Test_parseMessage_function_app(t *testing.T) {
@@ -213,6 +214,206 @@ func Test_parseMessage_relable_config(t *testing.T) {
 
 	assert.Equal(t, model.LabelSet{"category": "FunctionAppLogs"}, entries[0].Labels)
 	assert.Equal(t, model.LabelSet{"category": "FunctionAppLogs"}, entries[1].Labels)
+}
+
+func replaceRule(target, separator string, sources ...model.LabelName) *relabel.Config {
+	rule := relabel.DefaultRelabelConfig
+	rule.SourceLabels = sources
+	rule.Separator = separator
+	rule.TargetLabel = target
+	rule.NameValidationScheme = model.LegacyValidation
+	return &rule
+}
+
+func TestParseRelabelTopicAndCategory(t *testing.T) {
+	const topic = "__meta_kafka_topic"
+	const category = "__azure_event_hubs_category"
+	reported := replaceRule("_msg", " - ", topic, category)
+	payload := readFile(t, "testdata/custom_message_and_logic_app_logs.json")
+
+	for _, tc := range []struct {
+		name, hub string
+		rules     []*relabel.Config
+		want      model.LabelValue
+	}{
+		{"first hub", "hub-a", []*relabel.Config{reported}, "hub-a - WorkflowRuntime"},
+		{"second hub", "hub-b", []*relabel.Config{reported}, "hub-b - WorkflowRuntime"},
+		{"empty topic", "", []*relabel.Config{reported}, " - WorkflowRuntime"},
+		{"category first", "hub-a", []*relabel.Config{replaceRule("_msg", "/", category, topic)}, "WorkflowRuntime/hub-a"},
+		{"temporary label", "hub-a", []*relabel.Config{
+			replaceRule("__tmp_hub", "", topic),
+			replaceRule("_msg", "+", "__tmp_hub", category),
+		}, "hub-a+WorkflowRuntime"},
+		{"public label", "hub-a", []*relabel.Config{
+			replaceRule("hub", "", topic),
+			replaceRule("_msg", " - ", "hub", category),
+		}, "hub-a - WorkflowRuntime"},
+		{"reuse temporary label", "hub-a", []*relabel.Config{
+			replaceRule("__tmp_hub", "", topic),
+			replaceRule("__tmp_hub", "/", category, "__tmp_hub"),
+			replaceRule("_msg", "", "__tmp_hub"),
+		}, "WorkflowRuntime/hub-a"},
+		{"drop topic", "hub-a", []*relabel.Config{
+			{Action: relabel.LabelDrop, Regex: relabel.MustNewRegexp(topic)},
+			reported,
+		}, " - WorkflowRuntime"},
+		{"keep category", "hub-a", []*relabel.Config{
+			{Action: relabel.LabelKeep, Regex: relabel.MustNewRegexp("job|" + category)},
+			reported,
+		}, " - WorkflowRuntime"},
+		{"drop temporary label", "hub-a", []*relabel.Config{
+			replaceRule("__tmp_hub", "", topic),
+			{Action: relabel.LabelDrop, Regex: relabel.MustNewRegexp("__tmp_hub")},
+			replaceRule("_msg", " - ", "__tmp_hub", category),
+		}, " - WorkflowRuntime"},
+		{"map topic", "hub-a", []*relabel.Config{
+			{Action: relabel.LabelMap, Regex: relabel.MustNewRegexp(topic), Replacement: "__tmp_hub"},
+			replaceRule("_msg", " - ", "__tmp_hub", category),
+		}, "hub-a - WorkflowRuntime"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := &sarama.ConsumerMessage{Topic: tc.hub, Value: payload}
+			base := model.LabelSet{"job": "azure", "_msg": "original"}
+			entries, err := (&AzureEventHubsTargetMessageParser{}).Parse(message, base, tc.rules, true)
+			require.NoError(t, err)
+			require.Len(t, entries, 2)
+			assert.Equal(t, model.LabelSet{"job": "azure", "_msg": tc.want}, entries[0].Labels)
+			// The custom record has no Azure resource log metadata.
+			assert.Equal(t, model.LabelSet{"job": "azure", "_msg": "original"}, entries[1].Labels)
+		})
+	}
+}
+
+func TestParseRelabelMappedCategory(t *testing.T) {
+	rules := []*relabel.Config{
+		{Action: relabel.LabelMap, Regex: relabel.MustNewRegexp("__azure_event_hubs_(.*)"), Replacement: "$1"},
+		replaceRule("kind", "", "category"),
+	}
+	message := &sarama.ConsumerMessage{Topic: "hub-a", Value: readFile(t, "testdata/custom_message_and_logic_app_logs.json")}
+	entries, err := (&AzureEventHubsTargetMessageParser{}).Parse(message, nil, rules, true)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	assert.Equal(t, model.LabelSet{"category": "WorkflowRuntime", "kind": "WorkflowRuntime"}, entries[0].Labels)
+	assert.Empty(t, entries[1].Labels)
+}
+
+func TestParseRelabelCategoryEqualsTopic(t *testing.T) {
+	rules := []*relabel.Config{
+		replaceRule("kind", "", "__meta_kafka_topic"),
+		replaceRule("kind", "", "__azure_event_hubs_category"),
+	}
+	message := &sarama.ConsumerMessage{
+		Topic: "WorkflowRuntime",
+		Value: readFile(t, "testdata/custom_message_and_logic_app_logs.json"),
+	}
+	entries, err := (&AzureEventHubsTargetMessageParser{}).Parse(message, nil, rules, true)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	assert.Equal(t, model.LabelSet{"kind": "WorkflowRuntime"}, entries[0].Labels)
+	assert.Empty(t, entries[1].Labels)
+}
+
+func TestParseRelabelClearTopic(t *testing.T) {
+	const topic = "__meta_kafka_topic"
+	const category = "__azure_event_hubs_category"
+	for _, target := range []string{topic, "__tmp_hub"} {
+		t.Run(target, func(t *testing.T) {
+			var rules []*relabel.Config
+			if target != topic {
+				rules = append(rules, replaceRule(target, "", topic))
+			}
+			clearTopic := replaceRule(target, "", category)
+			clearTopic.Regex = relabel.MustNewRegexp("WorkflowRuntime")
+			clearTopic.Replacement = ""
+			rules = append(rules, clearTopic, replaceRule("_msg", " - ", model.LabelName(target), category))
+
+			message := &sarama.ConsumerMessage{Topic: "hub-a", Value: []byte(`{"records":[
+				{"time":"2023-03-08T12:06:46Z","resourceId":"r","operationName":"op","category":"WorkflowRuntime"},
+				{"time":"2023-03-08T12:06:47Z","resourceId":"r","operationName":"op","category":"FunctionAppLogs"}
+			]}`)}
+			entries, err := (&AzureEventHubsTargetMessageParser{}).Parse(message, nil, rules, true)
+			require.NoError(t, err)
+			require.Len(t, entries, 2)
+			assert.Equal(t, model.LabelSet{"_msg": " - WorkflowRuntime"}, entries[0].Labels)
+			assert.Equal(t, model.LabelSet{"_msg": "hub-a - FunctionAppLogs"}, entries[1].Labels)
+		})
+	}
+}
+
+func TestParseRelabelMissingSource(t *testing.T) {
+	const category = "__azure_event_hubs_category"
+	function := replaceRule("__tmp_function", "", category)
+	function.Regex = relabel.MustNewRegexp("(FunctionAppLogs)")
+	fallback := replaceRule("kind", "", "__tmp_function")
+	fallback.Regex = relabel.MustNewRegexp("^$")
+	fallback.Replacement = "other"
+	rules := []*relabel.Config{replaceRule("kind", "", category), function, fallback}
+
+	for _, tc := range []struct {
+		file string
+		want model.LabelValue
+	}{
+		{"logic_app_logs_message.json", "other"},
+		{"function_app_logs_message.txt", "FunctionAppLogs"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			message := &sarama.ConsumerMessage{Topic: "hub-a", Value: readFile(t, "testdata/"+tc.file)}
+			entries, err := (&AzureEventHubsTargetMessageParser{}).Parse(message, nil, rules, true)
+			require.NoError(t, err)
+			require.Len(t, entries, 2)
+			for _, entry := range entries {
+				assert.Equal(t, model.LabelSet{"kind": tc.want}, entry.Labels)
+			}
+		})
+	}
+}
+
+func TestParsePreservesKafkaLabels(t *testing.T) {
+	const topic = "__meta_kafka_topic"
+	const partition = "__meta_kafka_partition"
+	stream := replaceRule("stream", ";", topic, partition)
+	stream.Regex = relabel.MustNewRegexp("(.+);(.*)")
+	stream.Replacement = "$1:$2"
+	nonEmpty := func(source model.LabelName) *relabel.Config {
+		rule := replaceRule("stream", "", source)
+		rule.Regex = relabel.MustNewRegexp("(.+)")
+		return rule
+	}
+	combined := replaceRule("_msg", " - ", topic, "__azure_event_hubs_category")
+	mapTopic := &relabel.Config{Action: relabel.LabelMap, Regex: relabel.MustNewRegexp(topic), Replacement: "stream"}
+	message := &sarama.ConsumerMessage{
+		Topic:     "hub-a",
+		Partition: 7,
+		Key:       []byte("tenant-42"),
+		Offset:    11,
+		Value:     readFile(t, "testdata/custom_message_and_logic_app_logs.json"),
+	}
+
+	for _, tc := range []struct {
+		name   string
+		rules  []*relabel.Config
+		stream model.LabelValue
+		extra  model.LabelSet
+	}{
+		{"partition", []*relabel.Config{stream}, "hub-a:7", nil},
+		{"empty separator", []*relabel.Config{replaceRule("stream", "", topic, partition)}, "hub-a7", nil},
+		{"message key overrides topic", []*relabel.Config{nonEmpty(topic), nonEmpty("__meta_kafka_message_key")}, "tenant-42", nil},
+		{"message key overrides mapped topic", []*relabel.Config{mapTopic, nonEmpty("__meta_kafka_message_key")}, "tenant-42", nil},
+		{"offset overrides topic", []*relabel.Config{nonEmpty(topic), nonEmpty("__meta_kafka_message_offset")}, "11", nil},
+		{"partition and category", []*relabel.Config{combined, stream}, "hub-a:7", model.LabelSet{"_msg": "hub-a - WorkflowRuntime"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The Kafka target has already applied the discovery and message rules.
+			base := model.LabelSet{"job": "azure", "stream": tc.stream}
+			before := base.Clone()
+			entries, err := (&AzureEventHubsTargetMessageParser{}).Parse(message, base, tc.rules, true)
+			require.NoError(t, err)
+			require.Len(t, entries, 2)
+			assert.Equal(t, before.Merge(tc.extra), entries[0].Labels)
+			assert.Equal(t, before, entries[1].Labels)
+			assert.Equal(t, before, base)
+		})
+	}
 }
 
 func Test_parseMessage_custom_message_and_logic_app_logs(t *testing.T) {
