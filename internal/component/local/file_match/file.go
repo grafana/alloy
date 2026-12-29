@@ -80,7 +80,6 @@ func (a *Arguments) SetToDefault() {
 
 // Validate implements syntax.Validator.
 func (a *Arguments) Validate() error {
-	// time.NewTicker and time.Ticker.Reset panic on non-positive durations.
 	if a.SyncPeriod <= 0 {
 		return errors.New("sync_period must be greater than 0")
 	}
