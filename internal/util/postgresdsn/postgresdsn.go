@@ -47,6 +47,17 @@ func Parse(dsn string) (map[string]string, error) {
 			return nil, ErrSpaceInValue
 		}
 
+		// The text after a space inside a value can itself look like a
+		// parameter. ParseURL quotes every value on both ends, so reject a
+		// host, port or database name that is not, rather than let it replace
+		// the real one.
+		switch key {
+		case "host", "port", "dbname":
+			if len(value) < 2 || !strings.HasPrefix(value, "'") || !strings.HasSuffix(value, "'") {
+				return nil, ErrSpaceInValue
+			}
+		}
+
 		// Undo all the transformations ParseURL did: remove wrapping
 		// quotes and then unescape the escaped characters.
 		value = strings.TrimPrefix(value, "'")
