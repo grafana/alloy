@@ -840,7 +840,12 @@ func TestSyslogTarget_CEFRawMessages(t *testing.T) {
 		Metrics: metrics,
 		Logger:  logging.NewSlogNop(),
 		Handler: handler,
-		Relabel: []*relabel.Config{},
+		Relabel: unmarshalRelabelCfg(t, `
+- source_labels: ['__syslog_connection_port']
+  target_label: 'source_port'
+- source_labels: ['__syslog_connection_protocol']
+  target_label: 'protocol'
+`),
 		Config: &scrapeconfig.SyslogTargetConfig{
 			ListenAddress:       "127.0.0.1:0",
 			ListenProtocol:      "udp",
@@ -861,6 +866,8 @@ func TestSyslogTarget_CEFRawMessages(t *testing.T) {
 	addr := tgt.ListenAddress().String()
 	c, err := net.Dial("udp", addr)
 	require.NoError(t, err)
+	_, sourcePort, err := net.SplitHostPort(c.LocalAddr().String())
+	require.NoError(t, err)
 
 	err = writeMessagesToStream(c, messages, fmtNewline)
 	require.NoError(t, err)
@@ -873,8 +880,15 @@ func TestSyslogTarget_CEFRawMessages(t *testing.T) {
 		return len(handler.Received()) == len(messages)
 	}, time.Second, 10*time.Millisecond, "Expected to receive %d messages, got %d.", len(messages), len(handler.Received()))
 
+	for _, entry := range handler.Received() {
+		require.Equal(t, model.LabelSet{
+			"test":        "syslog_target",
+			"source_port": model.LabelValue(sourcePort),
+			"protocol":    "udp",
+		}, entry.Labels)
+	}
+
 	// Sort received messages as UDP doesn't guarantee order of messages.
-	// Also we don't care about labels as they're not parsed in the raw mode.
 	wantLines := parseCefLogLines(t, slices.Values(messages))
 	gotLines := parseCefLogLines(t, iterLokiLines(handler.Received()))
 

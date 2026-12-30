@@ -62,6 +62,11 @@ It applies the rules to log entries before `loki.source.syslog` forwards them to
 
 - `__syslog_connection_ip_address`
 - `__syslog_connection_hostname`
+- `__syslog_connection_port`
+- `__syslog_connection_protocol`
+
+`__syslog_connection_port` contains the client's source port as seen by the listener.
+`__syslog_connection_protocol` contains `tcp` or `udp`.
 
 `loki.source.syslog` applies the following labels to log entries when the syslog message contains them.
 
@@ -83,12 +88,18 @@ The following relabel example keeps all `__syslog_` labels when `loki.source.sys
 
 ```alloy
 loki.relabel "syslog" {
+  forward_to = []
+
   rule {
     action = "labelmap"
-    regex = "__syslog_(.+)"
+    regex  = "__syslog_(.+)"
   }
 }
 ```
+
+To apply this rule, set `relabel_rules = loki.relabel.syslog.rules` in your `loki.source.syslog` block.
+The rule keeps the source port as `connection_port`.
+Clients can use a different source port for each connection, so keeping this label can increase the number of log streams in Loki.
 
 [loki.relabel]: ../loki.relabel/
 
