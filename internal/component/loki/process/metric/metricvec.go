@@ -51,7 +51,6 @@ func (c *metricVec) Collect(ch chan<- prometheus.Metric) {
 func (c *metricVec) With(labels model.LabelSet) prometheus.Metric {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
-	// Key on the exported labels, so two series never end up with the same ones.
 	labels = cleanLabels(labels)
 	fp := labels.Fingerprint()
 	var ok bool
@@ -64,7 +63,6 @@ func (c *metricVec) With(labels model.LabelSet) prometheus.Metric {
 }
 
 // cleanLabels removes labels whose label name is not a valid prometheus one, or has the reserved `__` prefix.
-// The given set is returned as is if there is nothing to remove.
 func cleanLabels(set model.LabelSet) model.LabelSet {
 	out := set
 	for k := range set {
