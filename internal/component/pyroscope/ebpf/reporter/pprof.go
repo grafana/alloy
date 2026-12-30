@@ -53,6 +53,8 @@ type PPROFReporter struct {
 
 	traceEvents xsync.RWMutex[samples.TraceEventsTree]
 	// Protected by traceEvents; marks the start of the current collection window.
+	// Set by Start, not NewPPROF: waiting for targets and loading eBPF programs
+	// can delay profiling long after construction.
 	intervalStart time.Time
 
 	sd discovery.TargetProducer
@@ -70,13 +72,12 @@ func NewPPROF(log *slog.Logger,
 
 	tree := make(samples.TraceEventsTree)
 	return &PPROFReporter{
-		cfg:           cfg,
-		log:           log,
-		traceEvents:   xsync.NewRWMutex(tree),
-		intervalStart: time.Now(),
-		sd:            sd,
-		consumer:      consumer,
-		symbols:       symbols,
+		cfg:         cfg,
+		log:         log,
+		traceEvents: xsync.NewRWMutex(tree),
+		sd:          sd,
+		consumer:    consumer,
+		symbols:     symbols,
 	}
 }
 
@@ -135,6 +136,11 @@ func (p *PPROFReporter) SetSnapshotSource(samples.SnapshotSource) {}
 func (p *PPROFReporter) Start(ctx context.Context) error {
 	ctx, cancelReporting := context.WithCancel(ctx)
 	p.cancelReporting = cancelReporting
+
+	traceEventsPtr := p.traceEvents.WLock()
+	p.intervalStart = time.Now()
+	p.traceEvents.WUnlock(&traceEventsPtr)
+
 	p.wg.Add(1)
 
 	go func() {

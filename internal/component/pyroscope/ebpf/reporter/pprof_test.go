@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/pprof/profile"
@@ -867,40 +868,42 @@ func (s symbolizer) Cleanup() {
 }
 
 func TestPPROFReporter_CollectionInterval(t *testing.T) {
-	rep := newReporter()
-	rep.cfg.ReportInterval = 15 * time.Second
-	rep.intervalStart = time.Now().Add(-23 * time.Second)
-	var reported []PPROF
-	rep.consumer = func(_ context.Context, profiles []PPROF) {
-		reported = profiles
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 15 * time.Second
+		rep := newReporter()
+		rep.cfg.ReportInterval = interval
+		reports := make(chan []PPROF)
+		rep.consumer = func(_ context.Context, profiles []PPROF) {
+			reports <- profiles
+		}
 
-	// An empty collection window must also advance the interval boundary.
-	for _, empty := range []bool{false, true, false} {
-		start := rep.intervalStart
-		if !empty {
-			for _, profileType := range []*samples.TypeMetadata{profileTypeSampling, profileTypeOffCPU, profileTypeProbe} {
-				require.NoError(t, rep.ReportTraceEvent(&libpf.Trace{}, &samples.TraceEventMeta{
-					PID: 123, ProfileType: profileType, ContextValues: []uint64{1},
-				}))
+		// The delay between construction and Start must not count as profiling time.
+		time.Sleep(time.Minute)
+		require.NoError(t, rep.Start(t.Context()))
+		defer rep.Stop()
+
+		// An empty collection window must also advance the interval boundary.
+		for _, empty := range []bool{false, true, false} {
+			start := time.Now()
+			if !empty {
+				for _, profileType := range []*samples.TypeMetadata{profileTypeSampling, profileTypeOffCPU, profileTypeProbe} {
+					require.NoError(t, rep.ReportTraceEvent(&libpf.Trace{}, &samples.TraceEventMeta{
+						PID: 123, ProfileType: profileType, ContextValues: []uint64{1},
+					}))
+				}
+			}
+			reported := <-reports
+			if empty {
+				require.Empty(t, reported)
+				continue
+			}
+			require.Len(t, reported, 3)
+			for _, raw := range reported {
+				parsed, err := profile.ParseData(raw.Raw)
+				require.NoError(t, err)
+				assert.Equal(t, start.UnixNano(), parsed.TimeNanos)
+				assert.Equal(t, interval.Nanoseconds(), parsed.DurationNanos)
 			}
 		}
-		beforeReport := time.Now()
-		rep.reportProfile(context.Background())
-		end := rep.intervalStart
-		require.False(t, end.Before(beforeReport))
-		require.False(t, end.After(time.Now()))
-		if empty {
-			require.Empty(t, reported)
-			continue
-		}
-		require.Len(t, reported, 3)
-		for _, raw := range reported {
-			parsed, err := profile.ParseData(raw.Raw)
-			require.NoError(t, err)
-			assert.Equal(t, start.UnixNano(), parsed.TimeNanos)
-			assert.Equal(t, end.Sub(start).Nanoseconds(), parsed.DurationNanos)
-			assert.Positive(t, parsed.DurationNanos)
-		}
-	}
+	})
 }
