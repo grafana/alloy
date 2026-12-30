@@ -141,7 +141,8 @@ Mappings
 	}
 	reporter := newReporter()
 	reporter.cfg.CommMode = args.CommModeLabel
-	profiles := reporter.createProfile(samples.ResourceKey{PID: 123}, profileTypeSampling, events)
+	now := time.Now()
+	profiles := reporter.createProfile(now, now, samples.ResourceKey{PID: 123}, profileTypeSampling, events)
 	require.Len(t, profiles, 1)
 	err = writeReceiver.Appender().Append(ctx, profiles[0].Labels, []*pyroscope.RawSample{{RawProfile: profiles[0].Raw}})
 	require.NoError(t, err)

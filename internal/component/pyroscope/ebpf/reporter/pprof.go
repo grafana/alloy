@@ -52,6 +52,10 @@ type PPROFReporter struct {
 	symbols  irsymcache.NativeSymbolResolver
 
 	traceEvents xsync.RWMutex[samples.TraceEventsTree]
+	// Protected by traceEvents; marks the start of the current collection window.
+	// Set by Start, not NewPPROF: waiting for targets and loading eBPF programs
+	// can delay profiling long after construction.
+	intervalStart time.Time
 
 	sd discovery.TargetProducer
 
@@ -132,6 +136,11 @@ func (p *PPROFReporter) SetSnapshotSource(samples.SnapshotSource) {}
 func (p *PPROFReporter) Start(ctx context.Context) error {
 	ctx, cancelReporting := context.WithCancel(ctx)
 	p.cancelReporting = cancelReporting
+
+	traceEventsPtr := p.traceEvents.WLock()
+	p.intervalStart = time.Now()
+	p.traceEvents.WUnlock(&traceEventsPtr)
+
 	p.wg.Add(1)
 
 	go func() {
@@ -160,6 +169,9 @@ func (p *PPROFReporter) Stop() {
 
 func (p *PPROFReporter) reportProfile(ctx context.Context) {
 	traceEventsPtr := p.traceEvents.WLock()
+	intervalEnd := time.Now()
+	intervalStart := p.intervalStart
+	p.intervalStart = intervalEnd
 	reportedEvents := *traceEventsPtr
 	newEvents := make(samples.TraceEventsTree)
 	*traceEventsPtr = newEvents
@@ -167,7 +179,7 @@ func (p *PPROFReporter) reportProfile(ctx context.Context) {
 	var profiles []PPROF
 	for resourceKey, rtp := range reportedEvents {
 		for profileType, events := range rtp.Events {
-			pp := p.createProfile(resourceKey, profileType, events)
+			pp := p.createProfile(intervalStart, intervalEnd, resourceKey, profileType, events)
 			profiles = append(profiles, pp...)
 		}
 	}
@@ -180,7 +192,7 @@ func (p *PPROFReporter) reportProfile(ctx context.Context) {
 	p.log.Debug("pprof report successful", "count", len(profiles), "total-size", sz)
 }
 
-func (p *PPROFReporter) createProfile(resourceKey samples.ResourceKey, profileType *samples.TypeMetadata, events map[samples.SampleKey]*samples.TraceEvents) []PPROF {
+func (p *PPROFReporter) createProfile(intervalStart, intervalEnd time.Time, resourceKey samples.ResourceKey, profileType *samples.TypeMetadata, events map[samples.SampleKey]*samples.TraceEvents) []PPROF {
 	defer func() {
 		if p.symbols != nil {
 			p.symbols.Cleanup()
@@ -191,6 +203,8 @@ func (p *PPROFReporter) createProfile(resourceKey samples.ResourceKey, profileTy
 		SampleRate:    p.cfg.SamplesPerSecond,
 		PerPIDProfile: true,
 		ProfileType:   profileType,
+		TimeNanos:     intervalStart.UnixNano(),
+		DurationNanos: intervalEnd.Sub(intervalStart).Nanoseconds(),
 	})
 
 	for sampleKey, traceInfo := range events {
