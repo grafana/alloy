@@ -161,7 +161,7 @@ func (t *tailer) tail(ctx, stop context.Context) {
 		deliveredOffset    = t.file.Offset()
 	)
 
-	defer func() { t.finish(stop, deliveredOffset) }()
+	defer func() { t.finish(ctx, stop, deliveredOffset) }()
 
 	var (
 		// stopped reports whether we should return right away.
@@ -252,7 +252,7 @@ func (t *tailer) flush(stop context.Context, readOffset, deliveredOffset int64) 
 
 // finish closes the file, stores or removes the position and cleans up metrics
 // when the tailer returns.
-func (t *tailer) finish(stop context.Context, deliveredOffset int64) {
+func (t *tailer) finish(ctx, stop context.Context, deliveredOffset int64) {
 	t.running.Store(false)
 
 	if err := t.file.Close(); err != nil {
@@ -266,7 +266,7 @@ func (t *tailer) finish(stop context.Context, deliveredOffset int64) {
 		}
 	}
 
-	if t.shouldKeepPosition(stop) {
+	if t.shouldKeepPosition(ctx, stop) {
 		t.positions.Put(t.key.Path, t.key.Labels, deliveredOffset)
 	} else {
 		t.positions.Remove(t.key.Path, t.key.Labels)
@@ -282,10 +282,11 @@ func (t *tailer) Key() positions.Entry {
 }
 
 // shouldKeepPosition reports whether the position is kept when the tailer returns.
-// It is kept if stop is canceled so we continue from it on restart, and for a file
-// that is read once so it is not ingested again.
-func (t *tailer) shouldKeepPosition(stop context.Context) bool {
-	return stop.Err() != nil || t.readOnce()
+// It is kept if stop is canceled so we continue from it on restart, for a file
+// that is read once so it is not ingested again, and when ctx is not canceled
+// (e.g. a read error) so SourceWithRetry resumes from the delivered offset.
+func (t *tailer) shouldKeepPosition(ctx, stop context.Context) bool {
+	return stop.Err() != nil || ctx.Err() == nil || t.readOnce()
 }
 
 // readOnce reports whether the file is read to the end once and then the tailer exits.
