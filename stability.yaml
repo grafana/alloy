@@ -212,6 +212,12 @@ components:
       #3925). About 4.4k instances used it over 7 days (2026-11-25 to
       2026-12-02).
     expires: 2027-03-11
+  - name: otelcol.receiver.netflow
+    stability: experimental
+    reason: |-
+      Upstream OpenTelemetry Collector component netflowreceiver is alpha
+      for logs.
+    expires: 2027-06-17
   - name: otelcol.receiver.nginx
     stability: public-preview
     reason: |-

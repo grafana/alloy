@@ -130,6 +130,7 @@ import (
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/jaeger"                  // Import otelcol.receiver.jaeger
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/kafka"                   // Import otelcol.receiver.kafka
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/loki"                    // Import otelcol.receiver.loki
+	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/netflow"                 // Import otelcol.receiver.netflow
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/nginx"                   // Import otelcol.receiver.nginx
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/otlp"                    // Import otelcol.receiver.otlp
 	_ "github.com/grafana/alloy/internal/component/otelcol/receiver/prometheus"              // Import otelcol.receiver.prometheus

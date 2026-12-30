@@ -127,6 +127,7 @@
 - otelcol.receiver.jaeger
 - otelcol.receiver.kafka
 - otelcol.receiver.loki
+- otelcol.receiver.netflow
 - otelcol.receiver.nginx
 - otelcol.receiver.otlp
 - otelcol.receiver.prometheus
