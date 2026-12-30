@@ -158,6 +158,10 @@ func TestVM_Evaluate(t *testing.T) {
 		{`(-2) ^ 4`, int(16)},
 		{`2 ^ -1`, int(0)},                     // negative exponent truncates to 0
 		{`(-1) ^ 9223372036854775806`, int(1)}, // huge exponent must not hang (#8072)
+		{`(-1) ^ -1`, int(-1)},               // negative odd exponent of -1
+		{`(-1) ^ -2`, int(1)},                // negative even exponent of -1
+		{`(-1) ^ -3`, int(-1)},               // negative odd exponent of -1
+		{`2 ^ -1`, int(0)},                   // negative exponent truncates to 0
 		{`3 + 5 * 2`, int(13)},                 // Chain multiple binops
 		{`42.0^-2`, float64(0.0005668934240362812)},
 

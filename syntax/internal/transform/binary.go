@@ -481,7 +481,15 @@ func intPow[Number int64 | uint64](n, m Number) Number {
 		// Negative exponents have no integer result in general; truncate to 0
 		// like integer division does. Returning a float here would change the
 		// type of the whole expression (e.g. `sample_limit = 2 ^ -1`).
-		return 0
+		if ni, ok := any(n).(int64); ok && ni == -1 {
+			// Negative power of -1 depends on exponent parity:
+			// (-1)^even = 1, (-1)^odd = -1.
+			if m%2 == 0 {
+				return Number(1)
+			}
+			return n
+		}
+		return Number(0)
 	}
 	// Exponentiation by squaring: the naive multiply loop hangs on huge
 	// exponents such as `(-1) ^ 9223372036854775806` (see #8072).
