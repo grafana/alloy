@@ -1,0 +1,4 @@
+# Test case for rbac.namespaced using the release namespace automatically
+rbac:
+  create: true
+  namespaced: true
