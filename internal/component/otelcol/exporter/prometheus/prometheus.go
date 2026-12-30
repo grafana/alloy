@@ -156,13 +156,6 @@ func (c *Component) Update(newConfig component.Arguments) error {
 
 	c.fanout.UpdateChildren(cfg.ForwardTo)
 	c.converter.UpdateOptions(convertArgumentsToConvertOptions(cfg))
-
-	// If our forward_to argument changed, we need to flush the metadata cache to
-	// ensure the new children have all the metadata they need.
-	//
-	// For now, we always flush whenever we update, but we could do something
-	// more intelligent here in the future.
-	c.converter.FlushMetadata()
 	return nil
 }
 

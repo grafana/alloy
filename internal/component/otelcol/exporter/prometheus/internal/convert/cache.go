@@ -1,10 +1,10 @@
 package convert
 
 import (
+	"errors"
 	"sync"
 	"time"
 
-	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/exemplar"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
@@ -24,7 +24,7 @@ type memorySeries struct {
 	labels   labels.Labels     // Labels used for writing.
 	metadata map[string]string // Extra (optional) metadata used for conversion.
 
-	id storage.SeriesRef // id returned by storage.Appender.
+	id storage.SeriesRef // id returned by storage.AppenderV2.
 
 	timestamp time.Time // Timestamp used for out-of-order detection.
 	lastSeen  time.Time // Timestamp used for garbage collection.
@@ -107,147 +107,78 @@ func (series *memorySeries) SetValue(newValue float64) {
 	series.value = newValue
 }
 
-func (series *memorySeries) WriteTo(app storage.Appender, ts time.Time) error {
-	series.Lock()
-	defer series.Unlock()
-
-	newID, err := app.Append(series.id, series.labels, timestamp.FromTime(ts), series.value)
-	if err != nil {
-		return err
-	}
-
-	if newID != series.id {
-		series.id = newID
-	}
-
-	return nil
+// writeOptions carries what is appended together with a series' sample.
+type writeOptions struct {
+	// st is the start timestamp of the sample. 0 means unknown. The appender
+	// decides how to store it, for example by injecting a zero sample.
+	st int64
+	// h and fh are set instead of the series' float value for native histograms.
+	h  *histogram.Histogram
+	fh *histogram.FloatHistogram
+	// exemplars of the sample.
+	exemplars []exemplar.Exemplar
+	// md is attached to the sample, together with the name of its metric family.
+	// It is nil if metadata is disabled.
+	md *memoryMetadata
 }
 
-func (series *memorySeries) WriteExemplarsTo(app storage.Appender, e exemplar.Exemplar) error {
-	series.Lock()
-	defer series.Unlock()
-
-	if _, err := app.AppendExemplar(series.id, series.labels, e); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (series *memorySeries) WriteNativeHistogramTo(app storage.Appender, ts time.Time, h *histogram.Histogram, fh *histogram.FloatHistogram) error {
-	series.Lock()
-	defer series.Unlock()
-
-	if _, err := app.AppendHistogram(series.id, series.labels, timestamp.FromTime(ts), h, fh); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-// WriteSTZeroSampleTo appends a synthetic zero sample at the start timestamp st
-// ahead of the sample at t. The appender rejects start timestamps that are not
-// strictly older than the sample or that would be out of order; the caller is
-// expected to tolerate those errors.
-func (series *memorySeries) WriteSTZeroSampleTo(app storage.Appender, t, st int64) error {
+// WriteTo appends the sample of the series to app, together with the start
+// timestamp, exemplars and metadata of o. This is one AppenderV2 call.
+func (series *memorySeries) WriteTo(app storage.AppenderV2, ts time.Time, o writeOptions) error {
 	series.Lock()
 	defer series.Unlock()
 
 	// Inject the zero sample at most once per start timestamp, so multiple data
 	// points of the same series in one batch don't each emit a duplicate zero.
-	if st <= series.lastZeroST {
-		return nil
+	st := o.st
+	if st != 0 && st <= series.lastZeroST {
+		st = 0
 	}
 
-	newID, err := app.AppendSTZeroSample(series.id, series.labels, t, st)
-	if err != nil {
+	opts := storage.AppendV2Options{Exemplars: o.exemplars}
+	if o.md != nil {
+		// AppenderV2 wants the metadata with every sample, even if it did not change.
+		opts.MetricFamilyName = o.md.Name
+		opts.Metadata = o.md.Get()
+	}
+
+	newID, err := app.Append(series.id, series.labels, st, timestamp.FromTime(ts), series.value, o.h, o.fh, opts)
+	// A partial error means the sample was written but some exemplars were not.
+	if err != nil && !errors.Is(err, &storage.AppendPartialError{}) {
 		return err
 	}
 
 	if newID != series.id {
 		series.id = newID
 	}
-	series.lastZeroST = st
-
-	return nil
-}
-
-// WriteHistogramSTZeroSampleTo appends a synthetic empty histogram at the start
-// timestamp st ahead of the histogram at t. See WriteSTZeroSampleTo.
-func (series *memorySeries) WriteHistogramSTZeroSampleTo(app storage.Appender, t, st int64, h *histogram.Histogram, fh *histogram.FloatHistogram) error {
-	series.Lock()
-	defer series.Unlock()
-
-	// Inject the zero sample at most once per start timestamp, so multiple data
-	// points of the same series in one batch don't each emit a duplicate zero.
-	if st <= series.lastZeroST {
-		return nil
+	if st != 0 {
+		series.lastZeroST = st
 	}
 
-	newID, err := app.AppendHistogramSTZeroSample(series.id, series.labels, t, st, h, fh)
-	if err != nil {
-		return err
-	}
-
-	if newID != series.id {
-		series.id = newID
-	}
-	series.lastZeroST = st
-
-	return nil
+	return err
 }
 
 type memoryMetadata struct {
 	sync.Mutex
 
-	// ID returned by the underlying storage.Appender.
-	ID   storage.SeriesRef
 	Name string
 
 	lastSeen time.Time
 	metadata metadata.Metadata
-
-	// Used for determining when a write needs to occur.
-	lastWrite, lastUpdate time.Time
 }
 
-// WriteTo writes the metadata to app if the metadata has changed since the
-// last update, otherwise WriteTo is a no-op.
-func (md *memoryMetadata) WriteTo(app storage.Appender, ts time.Time) error {
+// Get returns the metadata.
+func (md *memoryMetadata) Get() metadata.Metadata {
 	md.Lock()
 	defer md.Unlock()
-
-	if !md.lastWrite.Before(md.lastUpdate) {
-		return nil
-	}
-
-	labels := labels.FromStrings(model.MetricNameLabel, md.Name)
-
-	ref, err := app.UpdateMetadata(md.ID, labels, md.metadata)
-	if err != nil {
-		return err
-	}
-	if ref != md.ID {
-		md.ID = ref
-	}
-
-	md.lastWrite = md.lastUpdate
-	return nil
+	return md.metadata
 }
 
-// Update updates the metadata used by md. The next call to WriteTo will write
-// the new metadata only if m is different from the last metadata stored.
+// Update updates the metadata used by md.
 func (md *memoryMetadata) Update(m metadata.Metadata) {
 	md.Lock()
 	defer md.Unlock()
 
 	md.lastSeen = time.Now()
-
-	// Metadata hasn't changed; don't do anything.
-	if m == md.metadata {
-		return
-	}
-
 	md.metadata = m
-	md.lastUpdate = time.Now()
 }
