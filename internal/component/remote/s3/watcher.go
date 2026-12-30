@@ -99,10 +99,8 @@ func (w *watcher) getObject(ctx context.Context) ([]byte, error) {
 	}
 	defer output.Body.Close()
 
-	buf := make([]byte, *output.ContentLength)
-
-	_, err = io.ReadFull(output.Body, buf)
-
+	// ContentLength is nil when the server sends a chunked response, so don't rely on it.
+	buf, err := io.ReadAll(output.Body)
 	if err != nil {
 		return []byte{}, err
 	}
