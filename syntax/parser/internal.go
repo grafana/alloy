@@ -694,8 +694,9 @@ func (p *parser) parseField() *ast.ObjectField {
 
 	if p.tok == token.STRING || p.tok == token.IDENT {
 		field.Name = &ast.Ident{
-			Name:    p.lit,
-			NamePos: p.pos,
+			Name:      p.lit,
+			NamePos:   p.pos,
+			SourceLen: len(p.lit),
 		}
 		if p.tok == token.STRING {
 			// The field name is a string literal; decode it the same way string

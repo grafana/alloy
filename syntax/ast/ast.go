@@ -78,6 +78,11 @@ type BlockStmt struct {
 type Ident struct {
 	Name    string
 	NamePos token.Pos
+	// SourceLen is the length in bytes of the source token that produced the
+	// identifier. It differs from len(Name) when a quoted identifier is decoded
+	// (for example escaped or empty keys). When zero, EndPos falls back to
+	// len(Name).
+	SourceLen int
 }
 
 // IdentifierExpr refers to a named value.
@@ -340,7 +345,11 @@ func EndPos(n Node) token.Pos {
 	case *BlockStmt:
 		return n.RCurlyPos
 	case *Ident:
-		return n.NamePos.Add(len(n.Name) - 1)
+		length := len(n.Name)
+		if n.SourceLen != 0 {
+			length = n.SourceLen
+		}
+		return n.NamePos.Add(length - 1)
 	case *IdentifierExpr:
 		return EndPos(n.Ident)
 	case *LiteralExpr:
