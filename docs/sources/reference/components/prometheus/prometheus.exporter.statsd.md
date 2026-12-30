@@ -7,12 +7,17 @@ labels:
   stage: general-availability
   products:
     - oss
+review_date: 2026-11-27
 title: prometheus.exporter.statsd
 ---
 
 # `prometheus.exporter.statsd`
 
-The `prometheus.exporter.statsd` component embeds the [`statsd_exporter`](https://github.com/prometheus/statsd_exporter) for collecting StatsD-style metrics and exporting them as Prometheus metrics.
+The `prometheus.exporter.statsd` component embeds the [`statsd_exporter`][statsd_exporter] to collect StatsD metrics and expose them as Prometheus metrics.
+
+You can specify multiple `prometheus.exporter.statsd` components by giving them different labels.
+
+[statsd_exporter]: https://github.com/prometheus/statsd_exporter
 
 ## Usage
 
@@ -25,31 +30,40 @@ prometheus.exporter.statsd "<LABEL>" {
 
 You can use the following arguments with `prometheus.exporter.statsd`:
 
-| Name                    | Type     | Description                                                                                                              | Default   | Required |
-| ----------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------ | --------- | -------- |
-| `cache_size`            | `int`    | Maximum size of your metric mapping cache. Relies on least recently used replacement policy if max size is reached.      | `1000`    | no       |
-| `cache_type`            | `string` | Metric mapping cache type. Valid options are "lru" and "random".                                                         | `"lru"`   | no       |
-| `event_flush_interval`  | `string` | Maximum time between event queue flushes.                                                                                | `"200ms"` | no       |
-| `event_flush_threshold` | `int`    | Number of events to hold in queue before flushing.                                                                       | `1000`    | no       |
-| `event_queue_size`      | `int`    | Size of internal queue for processing events.                                                                            | `10000`   | no       |
-| `listen_tcp`            | `string` | The TCP address on which to receive statsd metric lines. Use `""` to disable it.                                         | `":9125"` | no       |
-| `listen_udp`            | `string` | The UDP address on which to receive statsd metric lines. Use `""` to disable it.                                         | `":9125"` | no       |
-| `listen_unixgram`       | `string` | The Unixgram socket path to receive statsd metric lines in datagram. Use `""` to disable it.                             |           | no       |
-| `mapping_config_path`   | `string` | The path to a YAML mapping file used to translate specific dot-separated StatsD metrics into labeled Prometheus metrics. |           | no       |
-| `parse_dogstatsd_tags`  | `bool`   | Parse DogStatsd style tags.                                                                                              | `true`    | no       |
-| `parse_influxdb_tags`   | `bool`   | Parse InfluxDB style tags.                                                                                               | `true`    | no       |
-| `parse_librato_tags`    | `bool`   | Parse Librato style tags.                                                                                                | `true`    | no       |
-| `parse_signalfx_tags`   | `bool`   | Parse SignalFX style tags.                                                                                               | `true`    | no       |
-| `read_buffer`           | `int`    | Size (in bytes) of the operating system's transmit read buffer associated with the UDP or Unixgram connection.           |           | no       |
-| `relay_addr`            | `string` | Relay address configuration (UDP endpoint in the format 'host:port').                                                    |           | no       |
-| `relay_packet_length`   | `int`    | Maximum relay output packet length to avoid fragmentation.                                                               | `1400`    | no       |
-| `unix_socket_mode`      | `string` | The permission mode of the Unix socket.                                                                                  | `"755"`   | no       |
+| Name                    | Type       | Description                                                                                                                                     | Default   | Required |
+| ----------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------- | -------- |
+| `cache_size`            | `int`      | Maximum number of entries in the metric mapping cache. Set to `0` to disable the cache.                                                         | `1000`    | no       |
+| `cache_type`            | `string`   | Replacement policy for the metric mapping cache. Must be `lru` or `random`.                                                                     | `"lru"`   | no       |
+| `event_flush_interval`  | `duration` | Maximum time between event queue flushes.                                                                                                       | `"200ms"` | no       |
+| `event_flush_threshold` | `int`      | Number of events to hold in queue before flushing.                                                                                              | `1000`    | no       |
+| `event_queue_size`      | `int`      | Size of internal queue for processing events.                                                                                                   | `10000`   | no       |
+| `listen_tcp`            | `string`   | The TCP address on which to receive StatsD metric lines. Use `""` to disable it.                                                                | `":9125"` | no       |
+| `listen_udp`            | `string`   | The UDP address on which to receive StatsD metric lines. Use `""` to disable it.                                                                | `":9125"` | no       |
+| `listen_unixgram`       | `string`   | The path of a Unix datagram socket on which to receive StatsD metric lines. Use `""` to disable it.                                             |           | no       |
+| `mapping_config_path`   | `string`   | The path to a YAML mapping file used to translate specific dot-separated StatsD metrics into labeled Prometheus metrics.                        |           | no       |
+| `parse_dogstatsd_tags`  | `bool`     | Parse DogStatsD-style tags.                                                                                                                     | `true`    | no       |
+| `parse_influxdb_tags`   | `bool`     | Parse InfluxDB-style tags.                                                                                                                      | `true`    | no       |
+| `parse_librato_tags`    | `bool`     | Parse Librato-style tags.                                                                                                                       | `true`    | no       |
+| `parse_signalfx_tags`   | `bool`     | Parse SignalFx-style tags.                                                                                                                      | `true`    | no       |
+| `read_buffer`           | `int`      | Size, in bytes, of the operating system receive buffer for the UDP and Unix datagram listeners. Set to `0` to use the operating system default. |           | no       |
+| `relay_addr`            | `string`   | The UDP address, in `host:port` format, to forward each received StatsD line to.                                                                |           | no       |
+| `relay_packet_length`   | `int`      | Maximum relay output packet length to avoid fragmentation.                                                                                      | `1400`    | no       |
+| `unix_socket_mode`      | `string`   | The permission mode of the `listen_unixgram` socket file.                                                                                       | `"755"`   | no       |
 
-At least one of `listen_udp`, `listen_tcp`, or `listen_unixgram` should be enabled.
-Refer to the [`statsd_exporter` documentation](https://github.com/prometheus/statsd_exporter#metric-mapping-and-configuration) more information about the mapping `config file`.
-Make sure the kernel parameter `net.core.rmem_max` is set to a value greater than the value specified in `read_buffer`.
+Set at least one of `listen_udp`, `listen_tcp`, or `listen_unixgram`.
+If all three are `""`, the component fails with an invalid configuration error.
 
-### Blocks
+Refer to [Metric Mapping and Configuration][statsd-mapping] in the `statsd_exporter` documentation for the mapping file format.
+The component reads the file at `mapping_config_path` when the component starts or its arguments change.
+A configuration reload doesn't reread the file if the arguments are unchanged.
+
+Set the kernel parameter `net.core.rmem_max` to a value greater than `read_buffer`.
+
+The component sets the `instance` label on its exported targets to the component ID, for example, `prometheus.exporter.statsd.example`.
+
+[statsd-mapping]: https://github.com/prometheus/statsd_exporter#metric-mapping-and-configuration
+
+## Blocks
 
 The `prometheus.exporter.statsd` component doesn't support any blocks. You can configure this component with arguments.
 
@@ -113,9 +127,9 @@ prometheus.remote_write "demo" {
 
 Replace the following:
 
-* _`<PROMETHEUS_REMOTE_WRITE_URL>`_: The URL of the Prometheus `remote_write` compatible server to send metrics to.
-* _`<USERNAME>`_: The username to use for authentication to the `remote_write` API.
-* _`<PASSWORD>`_: The password to use for authentication to the `remote_write` API.
+- _`<PROMETHEUS_REMOTE_WRITE_URL>`_: The URL of the Prometheus `remote_write` compatible server to send metrics to.
+- _`<USERNAME>`_: The username to use for authentication to the `remote_write` API.
+- _`<PASSWORD>`_: The password to use for authentication to the `remote_write` API.
 
 [scrape]: ../prometheus.scrape/
 
