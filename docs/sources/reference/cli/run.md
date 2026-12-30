@@ -62,6 +62,8 @@ The following flags are supported:
 * `--cluster.tls-server-name`: Server name used for peer communication over TLS.
 * `--cluster.wait-for-size`: Wait for the cluster to reach the specified number of instances before allowing components that use clustering to begin processing. After the cluster reaches this size, processing continues even if the cluster shrinks below it. Zero means disabled (default `0`).
 * `--cluster.wait-timeout`: Maximum duration to wait for minimum cluster size before proceeding with available nodes. Zero means wait forever, no timeout (default `0`).
+* `--config.auto-reload`: Automatically reload the configuration when files change (default `false`).
+* `--config.auto-reload-interval`: How often to check for changes when automatic reloading is enabled (default `30s`). Specify a positive duration. Values below `1s` are rounded up to `1s`.
 * `--config.base64.from-env`: Read the base64-encoded {{< param "PRODUCT_NAME" >}} configuration from the `ALLOY_CONFIG_BASE64` environment variable instead of the _`<PATH_NAME>`_ argument (default `false`). Refer to [Pass the configuration as base64][base64] for details.
 * `--config.format`: Specifies the source file format. Supported formats: `alloy`, `otelcol`, `prometheus`, `promtail`, and `static` (default `"alloy"`).
 * `--config.bypass-conversion-errors`: Enable bypassing errors during conversion (default `false`).
@@ -96,7 +98,13 @@ The `--windows.priority` flag is in [Public preview][] and is not covered by {{<
 
 ## Update the configuration file
 
-The configuration file can be reloaded from disk by either:
+To reload the configuration automatically, run `alloy run --config.auto-reload <PATH_NAME>`.
+{{< param "PRODUCT_NAME" >}} checks file contents every 30 seconds by default.
+For a directory, it also detects added, removed, and renamed top-level `*.alloy` files.
+Update files atomically to avoid loading partial changes.
+You can't combine `--config.auto-reload` with `--config.base64.from-env`.
+
+You can also reload the configuration manually at any time:
 
 * Sending an HTTP POST request to the `/-/reload` endpoint.
 * Sending a `SIGHUP` signal to the {{< param "PRODUCT_NAME" >}} process.

@@ -122,6 +122,8 @@ depending on the nature of the reload error.
 }
 
 func mountConfigSourceFlags(r *alloyRun, fset *pflag.FlagSet) {
+	fset.BoolVar(&r.configAutoReload, "config.auto-reload", false, "Automatically reload the configuration when files change")
+	fset.DurationVar(&r.configAutoReloadInterval, "config.auto-reload-interval", 30*time.Second, "How often to check for configuration changes when automatic reloading is enabled. Positive values below 1s are rounded up to 1s.")
 	fset.BoolVar(&r.configBase64FromEnv, "config.base64.from-env", r.configBase64FromEnv, fmt.Sprintf("Read the base64-encoded Alloy configuration from the %s environment variable instead of a path argument. Mutually exclusive with the path argument", configBase64EnvVar))
 }
 
@@ -161,7 +163,7 @@ func NewRunAsExtensionCommand(params ExtensionModeParams) *cobra.Command {
 					// Otel uses OpAMP, thus remote config management is disabled.
 					return remotecfgservice.NewStub(reg), nil
 				},
-				reloadConfig: func(*alloy_runtime.Runtime, *httpservice.Service) error {
+				reloadConfig: func(*alloy_runtime.Runtime, *httpservice.Service, bool) error {
 					return errors.New("config reload is not supported when Alloy is running in extension mode")
 				},
 				getConfig: func(rt *alloy_runtime.Runtime, httpSvc *httpservice.Service) (map[string][]byte, error) {
@@ -290,6 +292,8 @@ type alloyRun struct {
 	configBypassConversionErrors bool
 	configExtraArgs              string
 	configBase64FromEnv          bool
+	configAutoReload             bool
+	configAutoReloadInterval     time.Duration
 	disableSupportBundle         bool
 	windowsPriority              string
 	// Feature flags
@@ -355,6 +359,10 @@ type configSource struct {
 // --config.base64.from-env is used, and returns the matching source.
 func (fr *alloyRun) configSource(args []string) (configSource, error) {
 	switch {
+	case fr.configAutoReload && fr.configBase64FromEnv:
+		return configSource{}, errors.New("--config.auto-reload requires a configuration file or directory")
+	case fr.configAutoReload && fr.configAutoReloadInterval <= 0:
+		return configSource{}, errors.New("--config.auto-reload-interval must be positive")
 	case len(args) > 0 && fr.configBase64FromEnv:
 		return configSource{}, errors.New("only one config source can be used at a time, but got the path argument and --config.base64.from-env")
 
@@ -403,6 +411,49 @@ func loadInlineSource(encoded string) (map[string][]byte, error) {
 	return map[string][]byte{inlineConfigName: decoded}, nil
 }
 
+// configLoader serializes polling with manual reloads so an older snapshot
+// can't overwrite a configuration loaded by a concurrent HTTP request.
+type configLoader struct {
+	clusterName string
+	autoReload  bool
+	mu          sync.Mutex
+	last        map[string][sha256.Size]byte
+}
+
+func (l *configLoader) load(src configSource, poll bool, apply func(map[string][]byte) error) (map[string][]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	sources, err := src.read()
+	if err != nil {
+		l.last = nil
+		instrumentation.InstrumentConfig(false, [sha256.Size]byte{}, l.clusterName)
+		return nil, fmt.Errorf("reading %s: %w", src.description, err)
+	}
+
+	var checksums map[string][sha256.Size]byte
+	if l.autoReload {
+		// Include filenames so renames and changes to file boundaries are visible.
+		checksums = make(map[string][sha256.Size]byte, len(sources))
+		for name, content := range sources {
+			checksums[name] = sha256.Sum256(content)
+		}
+		if poll && l.last != nil && maps.Equal(l.last, checksums) {
+			return sources, nil
+		}
+	}
+
+	err = apply(sources)
+	instrumentation.InstrumentConfig(err == nil, hashSourceFiles(sources), l.clusterName)
+	if err != nil {
+		// Reapply even a rollback to the previous files after a partial failure.
+		l.last = nil
+		return sources, err
+	}
+	l.last = checksums
+	return sources, nil
+}
+
 func (fr *alloyRun) runCommand(cmd *cobra.Command, args []string) error {
 	src, err := fr.configSource(args)
 	if err != nil {
@@ -410,25 +461,21 @@ func (fr *alloyRun) runCommand(cmd *cobra.Command, args []string) error {
 	}
 	configPath := src.path
 
-	loadConfig := func(rt *alloy_runtime.Runtime, httpSvc *httpservice.Service) (map[string][]byte, error) {
-		sources, err := src.read()
-		if err != nil {
-			instrumentation.InstrumentConfig(false, [32]byte{}, fr.clusterName)
-			return nil, fmt.Errorf("reading %s: %w", src.description, err)
-		}
+	loader := configLoader{autoReload: fr.configAutoReload, clusterName: fr.clusterName}
+	loadConfig := func(rt *alloy_runtime.Runtime, httpSvc *httpservice.Service, poll bool) (map[string][]byte, error) {
+		return loader.load(src, poll, func(sources map[string][]byte) error {
+			alloySource, err := alloy_runtime.ParseSources(sources)
+			if err != nil {
+				return fmt.Errorf("reading %s: %w", src.description, err)
+			}
 
-		alloySource, err := alloy_runtime.ParseSources(sources)
-		defer instrumentation.InstrumentConfig(err == nil, hashSourceFiles(sources), fr.clusterName)
-		if err != nil {
-			return sources, fmt.Errorf("reading %s: %w", src.description, err)
-		}
+			httpSvc.SetSources(alloySource.SourceFiles())
+			if err := rt.LoadSource(alloySource, nil, configPath); err != nil {
+				return fmt.Errorf("error loading configuration: %w", err)
+			}
 
-		httpSvc.SetSources(alloySource.SourceFiles())
-		if err := rt.LoadSource(alloySource, nil, configPath); err != nil {
-			return sources, fmt.Errorf("error during the initial load: %w", err)
-		}
-
-		return sources, nil
+			return nil
+		})
 	}
 
 	rp := runParams{
@@ -445,9 +492,11 @@ func (fr *alloyRun) runCommand(cmd *cobra.Command, args []string) error {
 				Metrics:     reg,
 			})
 		},
-		getConfig: loadConfig,
-		reloadConfig: func(rt *alloy_runtime.Runtime, httpSvc *httpservice.Service) error {
-			_, err := loadConfig(rt, httpSvc)
+		getConfig: func(rt *alloy_runtime.Runtime, httpSvc *httpservice.Service) (map[string][]byte, error) {
+			return loadConfig(rt, httpSvc, false)
+		},
+		reloadConfig: func(rt *alloy_runtime.Runtime, httpSvc *httpservice.Service, poll bool) error {
+			_, err := loadConfig(rt, httpSvc, poll)
 			return err
 		},
 	}
@@ -479,7 +528,7 @@ type runParams struct {
 	newRemoteConfigService func(l *logging.Logger, regs prometheus.Registerer) (service.Service, error)
 
 	// reloadConfig is callback called on config reload.
-	reloadConfig func(rt *alloy_runtime.Runtime, httpSvc *httpservice.Service) error
+	reloadConfig func(rt *alloy_runtime.Runtime, httpSvc *httpservice.Service, poll bool) error
 
 	// getConfig callback provides initial alloy config.
 	getConfig func(rt *alloy_runtime.Runtime, httpSvc *httpservice.Service) (map[string][]byte, error)
@@ -684,7 +733,7 @@ func (fr *alloyRun) run(ctx context.Context, fset *pflag.FlagSet, params runPara
 
 	ready = f.Ready
 	reload = func() error {
-		return params.reloadConfig(f, httpService)
+		return params.reloadConfig(f, httpService, false)
 	}
 
 	// Alloy controller
@@ -748,6 +797,15 @@ func (fr *alloyRun) run(ctx context.Context, fset *pflag.FlagSet, params runPara
 
 	slogger.Info("{^_^} Alloy is running")
 
+	var ticks <-chan time.Time
+	if fr.configAutoReload {
+		interval := max(time.Second, fr.configAutoReloadInterval)
+		slogger.Info("automatic configuration reloading enabled", "interval", interval)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
+
 	reloadSignal := params.newReloadSignal()
 	if reloadSignal != nil {
 		defer signal.Stop(reloadSignal)
@@ -757,6 +815,10 @@ func (fr *alloyRun) run(ctx context.Context, fset *pflag.FlagSet, params runPara
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-ticks:
+			if err := params.reloadConfig(f, httpService, true); err != nil {
+				slogger.Error("failed to automatically reload config", "err", err)
+			}
 		case <-reloadSignal:
 			if err := reload(); err != nil {
 				slogger.Error("failed to reload config", "err", err)

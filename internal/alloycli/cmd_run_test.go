@@ -2,6 +2,7 @@ package alloycli
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,6 +37,17 @@ func TestConfigSource(t *testing.T) {
 		wantConfigErr string
 		wantReadErr   string
 	}{
+		{
+			name:          "automatic reload of inline config",
+			flags:         []string{"--config.auto-reload", "--config.base64.from-env"},
+			wantConfigErr: "--config.auto-reload requires a configuration file or directory",
+		},
+		{
+			name:          "invalid automatic reload interval",
+			flags:         []string{"--config.auto-reload", "--config.auto-reload-interval=0s"},
+			args:          []string{configFile},
+			wantConfigErr: "--config.auto-reload-interval must be positive",
+		},
 		{
 			name:        "path argument",
 			args:        []string{configFile},
@@ -125,4 +137,47 @@ func TestConfigSource(t *testing.T) {
 			require.Equal(t, tc.wantSources, got)
 		})
 	}
+}
+
+func TestConfigLoader(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.alloy")
+	src, err := newAlloyRun(nil).configSource([]string{dir})
+	require.NoError(t, err)
+	loader := configLoader{autoReload: true}
+	var loads int
+	apply := func(sources map[string][]byte) error {
+		loads++
+		for _, content := range sources {
+			if string(content) == "invalid" {
+				return errors.New("invalid config")
+			}
+		}
+		return nil
+	}
+	load := func(poll bool, want int) {
+		t.Helper()
+		_, err := loader.load(src, poll, apply)
+		require.NoError(t, err)
+		require.Equal(t, want, loads)
+	}
+
+	require.NoError(t, os.WriteFile(file, []byte("// initial"), 0o600))
+	load(false, 1)
+	load(true, 1)
+	load(false, 2) // Manual reloads must re-evaluate unchanged files.
+	require.NoError(t, os.WriteFile(file, []byte("// changed"), 0o600))
+	load(true, 3)
+	load(true, 3)
+	require.NoError(t, os.WriteFile(file, []byte("invalid"), 0o600))
+	_, err = loader.load(src, true, apply)
+	require.ErrorContains(t, err, "invalid config")
+	require.NoError(t, os.WriteFile(file, []byte("// changed"), 0o600))
+	load(true, 5)
+	require.NoError(t, os.Rename(file, filepath.Join(dir, "b.alloy")))
+	load(true, 6)
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	load(true, 7)
+	require.NoError(t, os.Remove(file))
+	load(true, 8)
 }
