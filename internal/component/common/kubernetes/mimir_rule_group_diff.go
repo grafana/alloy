@@ -2,7 +2,9 @@ package kubernetes
 
 import (
 	"bytes"
+	"slices"
 
+	"github.com/prometheus/prometheus/promql/parser"
 	"gopkg.in/yaml.v3" // Used for prometheus rulefmt compatibility instead of gopkg.in/yaml.v2
 
 	"github.com/grafana/alloy/internal/mimir/client"
@@ -93,6 +95,34 @@ desiredGroups:
 }
 
 func equalMimirRuleGroups(a, b client.MimirRuleGroup) bool {
+	if len(a.Rules) != len(b.Rules) {
+		return false
+	}
+
+	promqlParser := parser.NewParser(parser.Options{})
+	copiedRules := false
+	for i, rule := range a.Rules {
+		if rule.Expr == b.Rules[i].Expr {
+			continue
+		}
+		left, err := promqlParser.ParseExpr(rule.Expr)
+		if err != nil {
+			return false
+		}
+		right, err := promqlParser.ParseExpr(b.Rules[i].Expr)
+		if err != nil || left.String() != right.String() {
+			return false
+		}
+
+		// Compare the remaining fields as before, without changing the
+		// expressions in either original rule group.
+		if !copiedRules {
+			b.Rules = slices.Clone(b.Rules)
+			copiedRules = true
+		}
+		b.Rules[i].Expr = rule.Expr
+	}
+
 	aBuf, err := yaml.Marshal(a)
 	if err != nil {
 		return false
