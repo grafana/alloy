@@ -27,6 +27,12 @@ Zig's own glibc headers. That's how the libsystemd headers (used by
 `loki.source.journal`) are found. To use a different Zig target, set
 `ZIGCC_TARGET`. To use a different glibc baseline, set `ZIGCC_GLIBC`.
 
+`zigcc` also accepts the `-Wl,--export-dynamic-symbol=<name>` flags that Go's
+linker passes and drops them. Without this, Go falls back to `-rdynamic`, which
+exports every global symbol of the binary, including the C libraries bundled by
+cgo dependencies. System libraries loaded at runtime could then bind to those
+bundled copies.
+
 The Zig version, the FreeBSD release and their checksums are pinned in the
 [`Dockerfile`](./Dockerfile). Bump them together.
 

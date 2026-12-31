@@ -115,4 +115,17 @@ case "$target" in
     ;;
 esac
 
-exec zig "$mode" -target "$target" "${extra[@]}" "$@" "${post[@]}"
+# Go's linker asks the C compiler whether it accepts -Wl,--export-dynamic-symbol=<name>, and falls back to -rdynamic when it doesn't.
+# zig cc rejects that flag, and -rdynamic exports every global symbol of the binary, including the C libraries that cgo dependencies bundle (zstd, for example).
+# A system library loaded at runtime can then bind its own calls to the bundled copy and crash (see https://github.com/grafana/alloy/issues/8046).
+# Accept the flag and drop it, so Go doesn't pass -rdynamic and nothing extra is exported.
+# The symbols Go lists are only needed by shared libraries that look them up in the binary by name, and Alloy doesn't load any.
+args=()
+for arg in "$@"; do
+  case "$arg" in
+    -Wl,--export-dynamic-symbol=*) ;;
+    *) args+=("$arg") ;;
+  esac
+done
+
+exec zig "$mode" -target "$target" "${extra[@]}" "${args[@]}" "${post[@]}"

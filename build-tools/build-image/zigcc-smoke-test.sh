@@ -6,6 +6,7 @@
 #   - the binary is built for the expected OS and architecture
 #   - ELF binaries are stripped when Go passes -s (see the -Wl,--strip-all workaround in zigcc)
 #   - Linux binaries don't need a newer glibc than the zigcc baseline
+#   - ELF binaries don't export their C symbols in the dynamic symbol table (see the --export-dynamic-symbol workaround in zigcc)
 #
 # Run it inside the build image: `bash build-tools/build-image/zigcc-smoke-test.sh`.
 set -euo pipefail
@@ -41,6 +42,14 @@ check() {
   # PE binaries have no ELF symbol table, so `file` doesn't report them as stripped.
   if [ "$goos" != windows ]; then
     grep -q ', stripped' <<<"$desc" || fail "$target" "binary is not stripped"
+
+    # If Go falls back to -rdynamic, the C function from main.go is listed as a defined dynamic symbol.
+    # The name is the last column, and readelf adds a column before it on ppc64le.
+    local dynsyms
+    dynsyms=$(readelf --dyn-syms -W "$out")
+    if awk '$NF == "hi" && !/ UND / { found = 1 } END { exit !found }' <<<"$dynsyms"; then
+      fail "$target" "C symbols are exported in the dynamic symbol table"
+    fi
   fi
 
   if [ -n "$max_glibc" ]; then
