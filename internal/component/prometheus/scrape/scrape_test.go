@@ -741,104 +741,89 @@ func testScrapingAllMetricTypes(t *testing.T, enableTypeAndUnitLabels bool) {
 
 	go scrapeComponent.Run(ctx)
 
-	// Wait for scraping to occur and commit data
+	// Validate a single snapshot of the appender until it holds a complete, successful scrape. The
+	// appender keeps only the latest sample of each series, so a snapshot can see a scrape that is still
+	// being appended, or the stale markers (NaN) that a failed scrape writes. A later successful scrape
+	// replaces both.
 	require.EventuallyWithT(t, func(collectT *assert.CollectT) {
-		// Check if appender has collected samples, metadata, and histograms
 		actualSamples := appender.CollectedSamples()
 		actualMetadata := appender.CollectedMetadata()
 		actualHistograms := appender.CollectedHistograms()
 
-		// Verify we have captured samples
-		require.Greater(collectT, len(actualSamples), 0, "Should have captured some samples")
+		for _, expected := range expectedSamples {
+			found := false
+			for _, sample := range actualSamples {
+				if sample.Labels.Get("__name__") == expected.name {
+					require.Equal(collectT, expected.value, sample.Value, "Value should match for sample %s", expected.name)
 
-		// Verify we have captured metadata
-		require.Greater(collectT, len(actualMetadata), 0, "Should have captured some metadata")
+					metadata := schema.NewMetadataFromLabels(sample.Labels)
+					if enableTypeAndUnitLabels {
+						require.NotEqual(collectT, model.MetricTypeUnknown, metadata.Type)
+						// Unit is not current exposed to configure in client_golang https://github.com/prometheus/client_golang/pull/1392
+						// require.NotEmpty(t, metadata.Unit)
+					} else {
+						require.Equal(collectT, model.MetricTypeUnknown, metadata.Type)
+						require.Empty(collectT, metadata.Unit)
+					}
 
-		// Verify we have captured native histograms (since we enabled native histogram scraping)
-		require.Greater(collectT, len(actualHistograms), 0, "Should have captured some native histograms")
-	}, 10*time.Second, 100*time.Millisecond, "Should have captured samples, metadata, and histograms")
+					found = true
+					break
+				}
+			}
+			require.True(collectT, found, "Should have found expected sample: %s", expected.name)
+		}
 
-	// Get the collected samples and metadata
-	actualSamples := appender.CollectedSamples()
-	actualMetadata := appender.CollectedMetadata()
-	actualHistograms := appender.CollectedHistograms()
+		// Validate metadata
+		for _, expected := range expectedMetadata {
+			found := false
+			for labelString, meta := range actualMetadata {
+				// Check if this metadata entry is for our expected metric by looking for the metric name in the label string
+				if strings.Contains(labelString, fmt.Sprintf(`__name__="%s"`, expected.name)) {
+					require.Equal(collectT, expected.expectedType, meta.Type, "Metadata type should match for %s", expected.name)
+					require.Equal(collectT, expected.expectedHelp, meta.Help, "Metadata help should match for %s", expected.name)
+					found = true
+					break
+				}
+			}
+			require.True(collectT, found, "Should have found expected metadata: %s", expected.name)
+		}
 
-	// First loop: Validate samples
-	for _, expected := range expectedSamples {
-		found := false
+		// Validate histograms
+		for _, expected := range expectedHistograms {
+			found := false
+			for _, histogram := range actualHistograms {
+				if histogram.Labels.Get("__name__") == expected.name {
+					if histogram.Histogram != nil {
+						require.Equal(collectT, expected.expectedCount, histogram.Histogram.Count, "Histogram count should match for %s", expected.name)
+						require.Equal(collectT, expected.expectedSum, histogram.Histogram.Sum, "Histogram sum should match for %s", expected.name)
+					} else if histogram.FloatHistogram != nil {
+						require.Equal(collectT, float64(expected.expectedCount), histogram.FloatHistogram.Count, "Float histogram count should match for %s", expected.name)
+						require.Equal(collectT, expected.expectedSum, histogram.FloatHistogram.Sum, "Float histogram sum should match for %s", expected.name)
+					}
+
+					metadata := schema.NewMetadataFromLabels(histogram.Labels)
+					if enableTypeAndUnitLabels {
+						require.NotEqual(collectT, model.MetricTypeUnknown, metadata.Type)
+						// Unit is not current exposed to configure in client_golang https://github.com/prometheus/client_golang/pull/1392
+						// require.NotEmpty(collectT, metadata.Unit)
+					} else {
+						require.Equal(collectT, model.MetricTypeUnknown, metadata.Type)
+						require.Empty(collectT, metadata.Unit)
+					}
+
+					found = true
+					break
+				}
+			}
+			require.True(collectT, found, "Should have found expected histogram: %s", expected.name)
+		}
+
+		// Verify job label was added correctly
 		for _, sample := range actualSamples {
-			if sample.Labels.Get("__name__") == expected.name {
-				require.Equal(t, expected.value, sample.Value, "Value should match for sample %s", expected.name)
-
-				metadata := schema.NewMetadataFromLabels(sample.Labels)
-				if enableTypeAndUnitLabels {
-					require.NotEqual(t, model.MetricTypeUnknown, metadata.Type)
-					// Unit is not current exposed to configure in client_golang https://github.com/prometheus/client_golang/pull/1392
-					// require.NotEmpty(t, metadata.Unit)
-				} else {
-					require.Equal(t, model.MetricTypeUnknown, metadata.Type)
-					require.Empty(t, metadata.Unit)
-				}
-
-				found = true
-				break
-			}
+			job := sample.Labels.Get("job")
+			require.Equal(collectT, "test_job", job, "Job label should be added to all metrics")
 		}
-		require.True(t, found, "Should have found expected sample: %s", expected.name)
-	}
-
-	// Second loop: Validate metadata
-	for _, expected := range expectedMetadata {
-		found := false
-		for labelString, meta := range actualMetadata {
-			// Check if this metadata entry is for our expected metric by looking for the metric name in the label string
-			if strings.Contains(labelString, fmt.Sprintf(`__name__="%s"`, expected.name)) {
-				require.Equal(t, expected.expectedType, meta.Type, "Metadata type should match for %s", expected.name)
-				require.Equal(t, expected.expectedHelp, meta.Help, "Metadata help should match for %s", expected.name)
-				found = true
-				break
-			}
-		}
-		require.True(t, found, "Should have found expected metadata: %s", expected.name)
-	}
-
-	// Third loop: Validate histograms
-	for _, expected := range expectedHistograms {
-		found := false
-		for _, histogram := range actualHistograms {
-			if histogram.Labels.Get("__name__") == expected.name {
-				if histogram.Histogram != nil {
-					require.Equal(t, expected.expectedCount, histogram.Histogram.Count, "Histogram count should match for %s", expected.name)
-					require.Equal(t, expected.expectedSum, histogram.Histogram.Sum, "Histogram sum should match for %s", expected.name)
-				} else if histogram.FloatHistogram != nil {
-					require.Equal(t, float64(expected.expectedCount), histogram.FloatHistogram.Count, "Float histogram count should match for %s", expected.name)
-					require.Equal(t, expected.expectedSum, histogram.FloatHistogram.Sum, "Float histogram sum should match for %s", expected.name)
-				}
-
-				metadata := schema.NewMetadataFromLabels(histogram.Labels)
-				if enableTypeAndUnitLabels {
-					require.NotEqual(t, model.MetricTypeUnknown, metadata.Type)
-					// Unit is not current exposed to configure in client_golang https://github.com/prometheus/client_golang/pull/1392
-					// require.NotEmpty(t, metadata.Unit)
-				} else {
-					require.Equal(t, model.MetricTypeUnknown, metadata.Type)
-					require.Empty(t, metadata.Unit)
-				}
-
-				found = true
-				break
-			}
-		}
-		require.True(t, found, "Should have found expected histogram: %s", expected.name)
-	}
-
-	// Verify job label was added correctly
-	for _, sample := range actualSamples {
-		job := sample.Labels.Get("job")
-		require.Equal(t, "test_job", job, "Job label should be added to all metrics")
-	}
-
-	t.Logf("Successfully scraped %d samples with %d metadata entries and %d histograms", len(actualSamples), len(actualMetadata), len(actualHistograms))
+	}, 10*time.Second, 100*time.Millisecond, "Should have collected a complete scrape")
 }
 
 // TestScrapingStartTimestampZeroIngestion verifies that, with
