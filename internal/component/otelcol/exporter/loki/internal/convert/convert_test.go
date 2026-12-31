@@ -359,7 +359,7 @@ func TestConsumeLogsCanceledContextReleasesLock(t *testing.T) {
 			}]
 		}]
 	}`)
-	require.NoError(t, converter.ConsumeLogs(ctx, log))
+	require.ErrorIs(t, converter.ConsumeLogs(ctx, log), context.Canceled)
 
 	done := make(chan struct{})
 	go func() {
