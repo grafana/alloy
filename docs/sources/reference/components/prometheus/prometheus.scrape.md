@@ -360,6 +360,31 @@ http://blackbox-exporter:9115/probe?target=grafana.com&module=http_2xx
 http://blackbox-exporter:9116/probe?target=grafana.com&module=http_2xx
 ```
 
+### Scrape a Prometheus federation endpoint
+
+This example scrapes the `up` and `process_cpu_seconds_total` metrics from a Prometheus server and forwards them to a remote write endpoint.
+
+```alloy
+prometheus.scrape "federation" {
+  targets      = [{"__address__" = "prometheus:9090"}]
+  metrics_path = "/federate"
+  params       = {"match[]" = ["up", "process_cpu_seconds_total"]}
+  honor_labels = true
+  forward_to   = [prometheus.remote_write.destination.receiver]
+}
+
+prometheus.remote_write "destination" {
+  endpoint {
+    url = "http://remote-write:9090/api/v1/write"
+  }
+}
+```
+
+Replace `prometheus:9090` with your source Prometheus server's address and set `url` to your remote write endpoint.
+Alloy sends one `match[]` query parameter for each series selector in the list.
+Prometheus returns series that match any selector.
+Set `honor_labels` to `true` to preserve labels such as `job` and `instance` when they conflict with the scrape target's labels.
+
 ### Authentication with the Kubernetes API server
 
 The following example shows you how to authenticate with the Kubernetes API server.
