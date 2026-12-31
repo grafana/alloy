@@ -1862,6 +1862,78 @@ func TestQuerySamples_WaitEvents(t *testing.T) {
 		assert.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, lokiEntries[1].Labels)
 		assert.Equal(t, "level=\"info\" schema=\"some_schema\" user=\"some_user\" client_host=\"some_host\" thread_id=\"890\" digest=\"some_digest\" event_id=\"123\" wait_event_id=\"200\" wait_end_event_id=\"201\" wait_event_name=\"wait/io/table/sql/handler\" wait_object_name=\"books\" wait_object_type=\"TABLE\" wait_time=\"50.000000ms\"", lokiEntries[1].Line)
 	})
+
+	t.Run("statements with the same event_id on different threads are grouped separately", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer db.Close()
+
+		lokiClient := loki.NewCollectingHandler()
+
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			DB:              db,
+			EngineVersion:   latestCompatibleVersion,
+			CollectInterval: time.Second,
+			EntryHandler:    lokiClient,
+			Logger:          util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+
+		mock.ExpectQuery(selectUptime).WithoutArgs().RowsWillBeClosed().WillReturnRows(sqlmock.NewRows([]string{"uptime"}).AddRow("1"))
+		expectLatestTimerEnd(mock, float64(0), 11e12, 1e12) // the initial timerBookmark
+		mock.ExpectQuery(selectNowAndUptime).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"now", "uptime"}).AddRow(5, 1))
+		expectLatestTimerEnd(mock, 1e12, 11e12, 2e12)
+		mock.ExpectQuery(fmt.Sprintf(selectQuerySamples, cpuTimeField+maxControlledMemoryField+maxTotalMemoryField, "", "", exclusionClause, "", endOfTimeline)).WithArgs(
+			1e12,
+			2e12,
+		).RowsWillBeClosed().
+			WillReturnRows(
+				sqlmock.NewRows([]string{
+					"statements.CURRENT_SCHEMA", "statements.THREAD_ID", "statements.EVENT_ID",
+					"statements.END_EVENT_ID", "statements.DIGEST", "statements.SQL_TEXT", "statements.TIMER_END",
+					"statements.TIMER_WAIT", "statements.ROWS_EXAMINED", "statements.ROWS_SENT",
+					"statements.ROWS_AFFECTED", "statements.ERRORS", "statements.MYSQL_ERRNO", "statements.RETURNED_SQLSTATE", "statements.MESSAGE_TEXT",
+					"waits.event_id", "waits.end_event_id", "waits.event_name",
+					"waits.object_name", "waits.object_type", "waits.timer_wait",
+					"nested_waits.event_id", "nested_waits.end_event_id", "nested_waits.event_name",
+					"nested_waits.object_name", "nested_waits.object_type", "nested_waits.timer_wait",
+					"threads.PROCESSLIST_USER", "threads.PROCESSLIST_HOST",
+					"statements.CPU_TIME", "statements.MAX_CONTROLLED_MEMORY", "statements.MAX_TOTAL_MEMORY",
+				}).
+					// thread 1: one statement with two waits
+					AddRow("some_schema", "1", "123", "234", "some_digest", "select 1", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, "124", "124", "wait/io/file/innodb/innodb_data_file", "obj_a", "FILE", "100000000", nil, nil, nil, nil, nil, nil, "some_user", "some_host", "10000000", "456", "457").
+					AddRow("some_schema", "1", "123", "234", "some_digest", "select 1", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, "125", "125", "wait/io/file/innodb/innodb_log_file", "obj_b", "FILE", "200000000", nil, nil, nil, nil, nil, nil, "some_user", "some_host", "10000000", "456", "457").
+					// thread 2: same event_id and digest, one wait
+					AddRow("some_schema", "2", "123", "234", "some_digest", "select 1", "70000000", "20000000", "5", "5", "0", "0", nil, nil, nil, "126", "126", "wait/io/file/innodb/innodb_data_file", "obj_c", "FILE", "300000000", nil, nil, nil, nil, nil, nil, "some_user", "some_host", "10000000", "456", "457"),
+			)
+
+		require.NoError(t, collector.Start(t.Context()))
+
+		// 2 query samples + 3 wait events
+		require.Eventually(t, func() bool {
+			return len(lokiClient.Received()) == 5
+		}, 5*time.Second, 100*time.Millisecond)
+
+		collector.Stop()
+		lokiClient.Stop()
+		require.Eventually(t, collector.Stopped, 5*time.Second, 100*time.Millisecond)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		lokiEntries := lokiClient.Received()
+		require.Len(t, lokiEntries, 5)
+		wantOps := []string{
+			database_observability.OP_QUERY_SAMPLE,
+			database_observability.OP_WAIT_EVENT,
+			database_observability.OP_WAIT_EVENT,
+			database_observability.OP_QUERY_SAMPLE,
+			database_observability.OP_WAIT_EVENT,
+		}
+		wantThreads := []string{`thread_id="1"`, `thread_id="1"`, `thread_id="1"`, `thread_id="2"`, `thread_id="2"`}
+		for i := range lokiEntries {
+			assert.Equal(t, model.LabelSet{"op": model.LabelValue(wantOps[i])}, lokiEntries[i].Labels, "entry %d", i)
+			assert.Contains(t, lokiEntries[i].Line, wantThreads[i], "entry %d", i)
+		}
+	})
 }
 
 func TestQuerySamples_SampleMinDuration(t *testing.T) {
