@@ -182,7 +182,7 @@ func (t *tailer) tail(ctx, stop context.Context) {
 
 func (t *tailer) Key() positions.Entry {
 	return positions.Entry{
-		Path:   t.containerID,
+		Path:   positions.CursorKey(t.containerID),
 		Labels: t.labelsStr,
 	}
 }

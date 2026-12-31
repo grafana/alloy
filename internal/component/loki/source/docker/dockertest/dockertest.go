@@ -16,7 +16,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 )
 
-// Server is a fake Docker daemon that serves container inspect and logs
+// Server is a fake Docker daemon that serves container list, inspect and logs
 // requests from in-memory container state. A logs request with follow stays
 // open while the container runs and streams lines as they are logged.
 type Server struct {
@@ -26,6 +26,8 @@ type Server struct {
 
 	mu         sync.Mutex
 	containers map[string]*fakeContainer
+	listErr    bool
+	listCalls  int
 }
 
 type fakeContainer struct {
@@ -49,20 +51,64 @@ func NewServer(t testing.TB) *Server {
 	}
 
 	mux := http.NewServeMux()
-	for _, prefix := range []string{"", "/{version}"} {
-		mux.HandleFunc("GET "+prefix+"/_ping", func(http.ResponseWriter, *http.Request) {})
-		mux.HandleFunc("HEAD "+prefix+"/_ping", func(http.ResponseWriter, *http.Request) {})
-		mux.HandleFunc("GET "+prefix+"/containers/{id}/json", s.inspect)
-		mux.HandleFunc("GET "+prefix+"/containers/{id}/logs", s.logs)
-	}
+	mux.HandleFunc("GET /_ping", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("GET /containers/json", s.list)
+	mux.HandleFunc("GET /containers/{id}/json", s.inspect)
+	mux.HandleFunc("GET /containers/{id}/logs", s.logs)
 
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prefix, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		if strings.HasPrefix(prefix, "v") {
+			http.StripPrefix("/"+prefix, mux).ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	s.URL = srv.URL
 	t.Cleanup(func() {
 		close(s.done)
 		srv.Close()
 	})
 	return s
+}
+
+// FailList makes container list requests fail.
+func (s *Server) FailList() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listErr = true
+}
+
+// ListCalls returns the number of completed container list responses.
+func (s *Server) ListCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listCalls
+}
+
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer func() { s.listCalls++ }()
+
+	if s.listErr {
+		http.Error(w, "list failed", http.StatusInternalServerError)
+		return
+	}
+	query := r.URL.Query()
+	if query.Has("filters") || query.Has("limit") {
+		http.Error(w, "expected an unfiltered list", http.StatusBadRequest)
+		return
+	}
+
+	items := make([]container.Summary, 0, len(s.containers))
+	for id, c := range s.containers {
+		if c.running || query.Get("all") == "1" {
+			items = append(items, container.Summary{ID: id})
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(items)
 }
 
 // AddContainer adds a running container without any logs.

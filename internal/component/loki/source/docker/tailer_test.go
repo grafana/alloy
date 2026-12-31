@@ -95,6 +95,29 @@ func TestTailerRestart(t *testing.T) {
 	}, time.Second, 20*time.Millisecond)
 }
 
+func TestTailerRemovesPositionWhenTargetIsRemoved(t *testing.T) {
+	base := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	server := dockertest.NewServer(t)
+	server.AddContainer("flog")
+	server.Log("flog", base, "line")
+
+	handler := loki.NewCollectingHandler()
+	reader := newTestTailer(t, server.URL, handler.Receiver())
+	t.Cleanup(reader.positions.Stop)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var readers sync.WaitGroup
+	readers.Go(func() { reader.Run(ctx, t.Context()) })
+	require.Eventually(t, func() bool {
+		checkpoint, err := reader.positions.Get(positions.CursorKey(reader.containerID), reader.labelsStr)
+		return err == nil && checkpoint == base.Unix()
+	}, time.Second, 10*time.Millisecond)
+
+	cancel()
+	readers.Wait()
+	assert.Empty(t, reader.positions.GetString(positions.CursorKey(reader.containerID), reader.labelsStr))
+}
+
 func TestTailerNeverStarted(t *testing.T) {
 	base := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
