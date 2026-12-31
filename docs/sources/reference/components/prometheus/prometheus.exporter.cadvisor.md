@@ -104,7 +104,7 @@ For detailed guidance, refer to the [Kubernetes DaemonSet example][k8s-daemonset
 When you run {{< param "PRODUCT_NAME" >}} itself as a Docker container to monitor other containers on the host, the {{< param "PRODUCT_NAME" >}} container requires:
 
 - **Privileged mode**: Access to host resources
-- **Volume mounts**: Access to the container runtime socket and system directories
+- **Volume mounts**: Access to the container runtime socket and system directories. Mount all the volumes listed in the Docker deployment example, not only the socket.
 
 For a complete Docker container deployment example, refer to the [Docker deployment example][docker-deployment] section.
 
@@ -318,6 +318,12 @@ The required volume mounts are:
 - `/sys`: Read-only access to host system information for `cgroup` and device metrics
 - `/var/lib/docker/`: Read-only access to the Docker storage directory for container metadata and layer information
 - `/dev/disk/`: Read-only access to disk device information for disk I/O metrics
+
+{{< admonition type="note" >}}
+Mount all of these volumes, not only the Docker socket.
+If you mount only some of them, the component might not report metrics for other containers, including containers on the same Docker Compose network as the {{< param "PRODUCT_NAME" >}} container.
+Running cAdvisor as a standalone container requires the same mounts.
+{{< /admonition >}}
 
 {{< admonition type="caution" >}}
 Running in privileged mode grants the container access to all host devices.
