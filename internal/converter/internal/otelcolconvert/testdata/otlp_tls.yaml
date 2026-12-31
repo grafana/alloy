@@ -1,0 +1,36 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        tls:
+          cert_file: /certs/server.crt
+          key_file: /certs/server.key
+          curve_preferences: [P256]
+          tpm:
+            enabled: true
+            path: /dev/tpmrm0
+      http:
+        tls:
+          cert_file: /certs/server.crt
+          key_file: /certs/server.key
+          curve_preferences: [P384, P256]
+
+exporters:
+  otlp:
+    endpoint: database:4317
+    tls:
+      cert_file: /certs/client.crt
+      key_file: /certs/client.key
+      curve_preferences: [X25519, P256]
+      tpm:
+        enabled: true
+        path: /dev/tpmrm0
+        owner_auth: owner
+        auth: key
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: []
+      exporters: [otlp]

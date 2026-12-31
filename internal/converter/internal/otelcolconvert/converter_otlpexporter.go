@@ -49,7 +49,7 @@ func (otlpExporterConverter) ConvertAndAppend(state *State, id componentstatus.I
 			ext := state.LookupExtension(queue.StorageID.Get().ComponentID())
 			return common.CustomTokenizer{Expr: fmt.Sprintf("%s.%s.handler", strings.Join(ext.Name, "."), ext.Label)}
 		}
-		return val
+		return common.GetAlloyTypesOverrideHook()(val)
 	}
 
 	args := toOtelcolExporterOTLP(cfg.(*otlpexporter.Config))
