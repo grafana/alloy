@@ -133,12 +133,14 @@ components:
       for further details.
     expires: 2027-01-25
   - name: otelcol.processor.deltatocumulative
-    stability: experimental
+    stability: public-preview
     reason: |-
       Upstream OpenTelemetry Collector component deltatocumulativeprocessor is
-      alpha. Added to Alloy in v1.2.0 (2024-06-26). Reason awaiting human review
-      for further details.
-    expires: 2027-01-21
+      alpha, but its config.go has had no user-facing change since 2024-12.
+      Experimental since v1.2.0 (2024-06-26, added in #1044). About 30.6k Alloy
+      instances ran it over 7 days (2026-11). No open bug issues. Promoted to
+      public preview.
+    expires: 2027-03-03
   - name: otelcol.processor.interval
     stability: experimental
     reason: |-
