@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/pyroscope/internalshim/controller"
 
 	reporter2 "go.opentelemetry.io/ebpf-profiler/reporter"
+	"go.opentelemetry.io/ebpf-profiler/tracer"
 	sdkprometheus "go.opentelemetry.io/otel/exporters/prometheus"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
@@ -84,6 +85,15 @@ func New(logger *slog.Logger, reg prometheus.Registerer, id string, args Argumen
 	cfg, err := args.Convert()
 	if err != nil {
 		return nil, err
+	}
+	inode, err := pidNamespaceInode(selfPIDNamespacePath)
+	if err != nil {
+		logger.Warn("failed to detect the PID namespace, PID namespace translation is disabled", "err", err)
+	} else {
+		cfg.PIDNamespaceTranslationMode = pidNamespaceTranslationMode(inode)
+	}
+	if cfg.PIDNamespaceTranslationMode != tracer.PIDNamespaceTranslationModeNone {
+		logger.Info("not running in the initial PID namespace, only processes visible from this namespace are profiled; if Alloy runs in a container, make sure it uses the host PID namespace", "translation_mode", cfg.PIDNamespaceTranslationMode)
 	}
 	dynamicProfilingPolicy := args.PyroscopeDynamicProfilingPolicy
 	discovery := alloydiscovery.NewTargetProducer(args.targetsOptions(dynamicProfilingPolicy))

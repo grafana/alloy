@@ -53,6 +53,23 @@ func TestQueryMarkers(t *testing.T) {
 	}
 }
 
+// OBJECT_NAME(...) in the filter or the ordering is evaluated against every row
+// of the schema for each listed table name, which exceeded the query timeout on
+// schemas with thousands of tables. The statements must filter on o.name.
+func TestSchemaQueriesFilterOnObjectName(t *testing.T) {
+	for name, template := range map[string]string{
+		"columns":      selectColumnsTemplate,
+		"indexes":      selectIndexesTemplate,
+		"foreign keys": selectForeignKeysTemplate,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, afterWhere, found := strings.Cut(template, "WHERE s.name = @p1 AND o.name IN %s")
+			require.True(t, found)
+			require.NotContains(t, afterWhere, "OBJECT_NAME(")
+		})
+	}
+}
+
 func TestQueryBuilderMarkers(t *testing.T) {
 	for _, exclude := range []bool{false, true} {
 		for _, hashes := range [][]string{{testHash}, {testHash, "aabbccddeeff0011"}} {

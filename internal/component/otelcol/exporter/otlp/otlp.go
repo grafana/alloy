@@ -15,6 +15,7 @@ import (
 	otelcolCfg "github.com/grafana/alloy/internal/component/otelcol/config"
 	"github.com/grafana/alloy/internal/component/otelcol/exporter"
 	"github.com/grafana/alloy/internal/featuregate"
+	"github.com/grafana/alloy/syntax/alloytypes"
 )
 
 func init() {
@@ -102,7 +103,7 @@ type GRPCClientArguments otelcol.GRPCClientArguments
 // SetToDefault implements syntax.Defaulter.
 func (args *GRPCClientArguments) SetToDefault() {
 	*args = GRPCClientArguments{
-		Headers:         map[string]string{},
+		Headers:         map[string]alloytypes.OptionalSecret{},
 		Compression:     otelcol.CompressionTypeGzip,
 		WriteBufferSize: 512 * 1024,
 		BalancerName:    otelcol.DefaultBalancerName,

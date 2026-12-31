@@ -224,11 +224,13 @@ func TestResolver_ObserveExecutableFormats(t *testing.T) {
 
 	for _, tc := range []struct {
 		name       string
+		path       string
 		data       []byte
 		wantErr    string
 		wantIOErr  error
 		blockCache bool
 	}{
+		{name: "vDSO", path: process.VdsoPathName},
 		{name: "PE executable", data: pe64},
 		{name: "PE with unavailable cache directory", data: pe64, blockCache: true},
 		{name: "minimum PE32 optional header", data: peImage(0x10b, 96)},
@@ -243,7 +245,9 @@ func TestResolver_ObserveExecutableFormats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := t.TempDir()
-			if tc.data != nil {
+			if tc.path != "" {
+				src = tc.path
+			} else if tc.data != nil {
 				src = filepath.Join(src, "executable")
 				require.NoError(t, os.WriteFile(src, tc.data, 0o600))
 			}

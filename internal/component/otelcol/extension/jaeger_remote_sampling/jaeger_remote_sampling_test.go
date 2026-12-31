@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/alloy/internal/runtime/componenttest"
 	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/alloytypes"
 	"github.com/stretchr/testify/require"
 )
 
@@ -242,7 +243,7 @@ func TestUnmarshalUsesDefaults(t *testing.T) {
 				Source: jaeger_remote_sampling.ArgumentsSource{
 					Remote: &jaeger_remote_sampling.GRPCClientArguments{
 						Endpoint:        "TestRemoteEndpoint",
-						Headers:         map[string]string{},
+						Headers:         map[string]alloytypes.OptionalSecret{},
 						Compression:     otelcol.CompressionTypeGzip,
 						WriteBufferSize: 512 * 1024,
 						BalancerName:    otelcol.DefaultBalancerName,

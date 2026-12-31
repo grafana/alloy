@@ -3,91 +3,58 @@ package stages
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"reflect"
-	"regexp"
 
 	"github.com/jmespath-community/go-jmespath"
 	json "github.com/json-iterator/go"
-)
 
-var (
-	errExpressionsOrRegexRequired = errors.New("JMES expressions or regex is required")
-	errCouldNotCompileJMES        = errors.New("could not compile JMES expression")
-	errEmptyJSONStageConfig       = errors.New("empty json stage configuration")
-	errEmptyJSONStageSource       = errors.New("empty source")
+	"github.com/grafana/alloy/internal/component/common/regexp"
+	"github.com/grafana/alloy/syntax"
 )
 
 // JSONConfig represents a JSON Stage configuration
 type JSONConfig struct {
-	Expressions   map[string]string `alloy:"expressions,attr,optional"`
-	Regex         string            `alloy:"regex,attr,optional"`
-	Source        *string           `alloy:"source,attr,optional"`
-	DropMalformed bool              `alloy:"drop_malformed,attr,optional"`
+	Expressions   JMESExpressions `alloy:"expressions,attr,optional"`
+	Regex         regexp.Regexp   `alloy:"regex,attr,optional"`
+	Source        *string         `alloy:"source,attr,optional"`
+	DropMalformed bool            `alloy:"drop_malformed,attr,optional"`
 }
 
-// validateJSONConfig validates a json config and returns a map of necessary jmespath expressions.
-func validateJSONConfig(c *JSONConfig) (map[string]jmespath.JMESPath, *regexp.Regexp, error) {
-	if c == nil {
-		return nil, nil, errEmptyJSONStageConfig
-	}
+var _ syntax.Validator = (*JSONConfig)(nil)
 
-	if len(c.Expressions) == 0 && len(c.Regex) == 0 {
-		return nil, nil, errExpressionsOrRegexRequired
+func (c *JSONConfig) Validate() error {
+	if len(c.Expressions) == 0 && c.Regex.IsEmpty() {
+		return errors.New("JMES expressions or regex is required")
 	}
 
 	if c.Source != nil && *c.Source == "" {
-		return nil, nil, errEmptyJSONStageSource
+		return errors.New("empty source")
 	}
 
-	expressions := map[string]jmespath.JMESPath{}
-
-	for n, e := range c.Expressions {
-		var err error
-		jmes := e
-		// If there is no expression, use the name as the expression.
-		if e == "" {
-			jmes = n
-		}
-		expressions[n], err = jmespath.Compile(jmes)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%w: %w", errCouldNotCompileJMES, err)
-		}
-	}
-
-	re, err := regexp.Compile(c.Regex)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return expressions, re, nil
+	return nil
 }
 
 var _ entryProcessor = (*jsonStage)(nil)
 
 // newJSONStage creates a new json pipeline stage from a config.
-func newJSONStage(cfg JSONConfig, opts stageOpts) (*jsonStage, error) {
-	expressions, regex, err := validateJSONConfig(&cfg)
-
-	if err != nil {
-		return nil, err
-	}
-
+func newJSONStage(cfg JSONConfig, opts stageOpts) *jsonStage {
+	// Expressions are validated during unmarshal.
+	expressions, _ := cfg.Expressions.compile()
 	return &jsonStage{
 		next:        opts.next,
 		cfg:         &cfg,
-		regex:       *regex,
+		hasRegex:    !cfg.Regex.IsEmpty(),
 		expressions: expressions,
 		logger:      opts.slogger.With("stage", "json"),
-	}, nil
+	}
 }
 
 // jsonStage sets extracted data using JMESPath expressions
 type jsonStage struct {
 	next        nextFn
 	cfg         *JSONConfig
-	regex       regexp.Regexp
+	hasRegex    bool
 	expressions map[string]jmespath.JMESPath
 	logger      *slog.Logger
 }
@@ -157,9 +124,9 @@ func (j *jsonStage) processEntry(e Entry) (Entry, bool) {
 			e.Extracted[name] = value
 		}
 	}
-	if j.regex.String() != "" {
+	if j.hasRegex {
 		for key, rawValue := range data {
-			if j.regex.MatchString(key) {
+			if j.cfg.Regex.MatchString(key) {
 				value, ok := j.simplifyType(rawValue)
 				if ok {
 					e.Extracted[key] = value

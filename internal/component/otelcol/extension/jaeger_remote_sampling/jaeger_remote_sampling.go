@@ -12,6 +12,7 @@ import (
 	"github.com/grafana/alloy/internal/component/otelcol/extension/jaeger_remote_sampling/internal/jaegerremotesampling"
 	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/alloytypes"
 	otelcomponent "go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/pipeline"
 )
@@ -204,7 +205,7 @@ var _ syntax.Defaulter = (*GRPCClientArguments)(nil)
 // SetToDefault implements syntax.Defaulter.
 func (args *GRPCClientArguments) SetToDefault() {
 	*args = GRPCClientArguments{
-		Headers:         map[string]string{},
+		Headers:         map[string]alloytypes.OptionalSecret{},
 		Compression:     otelcol.CompressionTypeGzip,
 		WriteBufferSize: 512 * 1024,
 		BalancerName:    otelcol.DefaultBalancerName,

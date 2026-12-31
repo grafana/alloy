@@ -27,7 +27,7 @@ func TestDecoupledCloudwatchExporterIntegrationProperSetup(t *testing.T) {
 	require.NoError(t, err, "failed to construct cloudwatch exporter")
 
 	require.Equal(t, givenName, e.name, "exporter name should be set correctly")
-	require.Equal(t, givenLabelsSnakeCase, e.labelsSnakeCase, "labelsSnakeCase should be set correctly")
 	require.NotNil(t, e.logger, "logger should be initialized")
 	require.NotNil(t, e.cachingClientFactory, "cachingClientFactory should be initialized")
+	require.NotNil(t, e.scraper, "scraper should be initialized")
 }

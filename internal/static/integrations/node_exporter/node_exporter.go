@@ -31,6 +31,12 @@ type Integration struct {
 
 // New creates a new node_exporter integration.
 func New(log *slog.Logger, c *Config) (*Integration, error) {
+	// The collectors compile these patterns with regexp.MustCompile; validate
+	// first so that a bad pattern is an error instead of a process panic.
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+
 	cfg := c.mapConfigToNodeConfig()
 	nc, err := collector.NewNodeCollector(cfg, log)
 	if err != nil {

@@ -5,7 +5,7 @@ import (
 
 	"github.com/alecthomas/units"
 	"github.com/grafana/alloy/internal/component/otelcol"
-	"github.com/grafana/alloy/internal/component/otelcol/processor/memorylimiter"
+	"github.com/grafana/alloy/internal/component/otelcol/processor/memory_limiter"
 	"github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/converter/internal/common"
 	"go.opentelemetry.io/collector/component"
@@ -45,14 +45,14 @@ func (memoryLimiterProcessorConverter) ConvertAndAppend(state *State, id compone
 	return diags
 }
 
-func toMemoryLimiterProcessor(state *State, id componentstatus.InstanceID, cfg *memorylimiterprocessor.Config) *memorylimiter.Arguments {
+func toMemoryLimiterProcessor(state *State, id componentstatus.InstanceID, cfg *memorylimiterprocessor.Config) *memory_limiter.Arguments {
 	var (
 		nextMetrics = state.Next(id, pipeline.SignalMetrics)
 		nextLogs    = state.Next(id, pipeline.SignalLogs)
 		nextTraces  = state.Next(id, pipeline.SignalTraces)
 	)
 
-	return &memorylimiter.Arguments{
+	return &memory_limiter.Arguments{
 		CheckInterval:         cfg.CheckInterval,
 		MemoryLimit:           units.Base2Bytes(cfg.MemoryLimitMiB) * units.MiB,
 		MemorySpikeLimit:      units.Base2Bytes(cfg.MemorySpikeLimitMiB) * units.MiB,
@@ -68,6 +68,6 @@ func toMemoryLimiterProcessor(state *State, id componentstatus.InstanceID, cfg *
 			Logs:    ToTokenizedConsumers(nextLogs),
 			Traces:  ToTokenizedConsumers(nextTraces),
 		},
-		DebugMetrics: common.DefaultValue[memorylimiter.Arguments]().DebugMetrics,
+		DebugMetrics: common.DefaultValue[memory_limiter.Arguments]().DebugMetrics,
 	}
 }

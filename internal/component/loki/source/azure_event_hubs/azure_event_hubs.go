@@ -109,8 +109,11 @@ func (c *Component) Run(ctx context.Context) error {
 			c.mut.Lock()
 			defer c.mut.Unlock()
 
-			if err := c.target.Stop(); err != nil {
-				c.opts.Logger.Error("error while stopping azure_event_hubs target", "err", err)
+			if c.target != nil {
+				if err := c.target.Stop(); err != nil {
+					c.opts.Logger.Error("error while stopping azure_event_hubs target", "err", err)
+				}
+				c.target = nil
 			}
 		})
 	}()
@@ -135,6 +138,13 @@ func (c *Component) Update(args component.Arguments) error {
 	cfg, err := newArgs.Convert()
 	if err != nil {
 		return err
+	}
+
+	if c.target != nil {
+		if err := c.target.Stop(); err != nil {
+			c.opts.Logger.Error("error while stopping azure_event_hubs target", "err", err)
+		}
+		c.target = nil
 	}
 
 	entryHandler := loki.NewEntryHandler(c.handler.Chan(), func() {})
