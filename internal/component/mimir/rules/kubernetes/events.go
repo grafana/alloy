@@ -155,41 +155,51 @@ func (e *eventProcessor) reconcileState(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	desiredState, err := e.desiredStateFromKubernetes()
-	if err != nil {
-		return err
+	currentState := e.getMimirState()
+	desiredState, conversionErr := e.desiredStateFromKubernetes(currentState)
+	if desiredState == nil {
+		return conversionErr
 	}
 
-	currentState := e.getMimirState()
 	diffs := kubernetes.DiffMimirRuleGroupState(desiredState, currentState)
 
 	var errs error
 	for ns, diff := range diffs {
-		err = e.applyChanges(ctx, ns, diff)
-		if err != nil {
+		if err := e.applyChanges(ctx, ns, diff); err != nil {
 			errs = multierror.Append(errs, err)
-			continue
 		}
 	}
 
+	// Only Mimir errors should determine retryability when both failures occur.
+	if conversionErr != nil {
+		if errs == nil {
+			return fmt.Errorf("%w: %w", client.ErrUnrecoverable, conversionErr)
+		}
+		errs = multierror.Append(errs, conversionErr)
+	}
 	return errs
 }
 
 // desiredStateFromKubernetes loads PrometheusRule resources from Kubernetes and converts
 // them to corresponding Mimir rule groups, indexed by Mimir namespace.
-func (e *eventProcessor) desiredStateFromKubernetes() (kubernetes.MimirRuleGroupsByNamespace, error) {
+// A nil state means listing failed and no changes are safe to apply.
+// Conversion errors return a partial state retaining the affected groups.
+func (e *eventProcessor) desiredStateFromKubernetes(current kubernetes.MimirRuleGroupsByNamespace) (kubernetes.MimirRuleGroupsByNamespace, error) {
 	kubernetesState, err := e.getKubernetesState()
 	if err != nil {
 		return nil, err
 	}
 
+	var errs error
 	desiredState := make(kubernetes.MimirRuleGroupsByNamespace)
 	for _, rules := range kubernetesState {
 		for _, rule := range rules {
 			mimirNs := mimirNamespaceForRuleCRD(e.namespacePrefix, e.namespaceSeparator, rule)
-			groups, err := convertCRDRuleGroupToRuleGroup(rule.Spec)
-			if err != nil {
-				return nil, fmt.Errorf("failed to convert rule group: %w", err)
+			var failed map[string]bool
+			groups, conversionErr := convertCRDRuleGroupToRuleGroup(rule.Spec)
+			if conversionErr != nil {
+				errs = multierror.Append(errs, fmt.Errorf("failed to convert rule group for PrometheusRule %s/%s: %w", rule.Namespace, rule.Name, conversionErr))
+				groups, failed = validRuleGroups(rule.Spec)
 			}
 
 			var sourceTenants []string
@@ -228,11 +238,46 @@ func (e *eventProcessor) desiredStateFromKubernetes() (kubernetes.MimirRuleGroup
 				}
 			}
 
+			// Retain last-known-good groups after transformations so we never
+			// mutate cached labels or expressions.
+			if len(failed) > 0 {
+				for _, group := range current[mimirNs] {
+					if failed[group.Name] {
+						groups = append(groups, group)
+					}
+				}
+			}
 			desiredState[mimirNs] = groups
 		}
 	}
 
-	return desiredState, nil
+	return desiredState, errs
+}
+
+// validRuleGroups retries a failed conversion one group at a time. Single-group
+// parsing cannot detect duplicate names, so exclude every copy of a duplicate.
+func validRuleGroups(spec promv1.PrometheusRuleSpec) ([]client.MimirRuleGroup, map[string]bool) {
+	counts := make(map[string]int)
+	for _, group := range spec.Groups {
+		counts[string(group.Name)]++
+	}
+
+	var valid []client.MimirRuleGroup
+	failed := make(map[string]bool)
+	for _, group := range spec.Groups {
+		name := string(group.Name)
+		if counts[name] > 1 {
+			failed[name] = true
+			continue
+		}
+		groups, err := convertCRDRuleGroupToRuleGroup(promv1.PrometheusRuleSpec{Groups: []promv1.RuleGroup{group}})
+		if err != nil {
+			failed[name] = true
+			continue
+		}
+		valid = append(valid, groups...)
+	}
+	return valid, failed
 }
 
 func addMatchersToQuery(rule *promv1.PrometheusRule, query string, matchers []Matcher) (string, error) {
