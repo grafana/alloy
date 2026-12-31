@@ -537,6 +537,10 @@ service:
   nodePort: 31128
   # -- Cluster IP, can be set to None, empty "" or an IP address
   clusterIP: ''
+  # -- Ordered list of IP families for the Service. The first family is primary.
+  ipFamilies: []
+  # -- IP family policy for the Service. Use `SingleStack`, `PreferDualStack`, or `RequireDualStack`.
+  ipFamilyPolicy: ""
   # -- Value for internal traffic policy. 'Cluster' or 'Local'
   internalTrafficPolicy: Cluster
   # -- Value for external traffic policy. 'Cluster' or 'Local'

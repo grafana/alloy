@@ -1,0 +1,5 @@
+service:
+  ipFamilies:
+    - IPv6
+    - IPv4
+  ipFamilyPolicy: RequireDualStack

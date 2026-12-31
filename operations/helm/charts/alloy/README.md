@@ -190,6 +190,8 @@ useful if just using the default DaemonSet isn't sufficient.
 | service.enabled | bool | `true` | Creates a Service for the controller's pods. |
 | service.externalTrafficPolicy | string | `"Cluster"` | Value for external traffic policy. 'Cluster' or 'Local' |
 | service.internalTrafficPolicy | string | `"Cluster"` | Value for internal traffic policy. 'Cluster' or 'Local' |
+| service.ipFamilies | list | `[]` | Ordered list of IP families for the Service. The first family is primary. |
+| service.ipFamilyPolicy | string | `""` | IP family policy for the Service. Use `SingleStack`, `PreferDualStack`, or `RequireDualStack`. |
 | service.nodePort | int | `31128` | NodePort port. Only takes effect when `service.type: NodePort` |
 | service.trafficDistribution | string | `""` | Value for traffic distribution. 'PreferSameNode' or 'PreferSameZone' (k8s >= 1.34) |
 | service.type | string | `"ClusterIP"` | Service type |
