@@ -420,11 +420,12 @@ func fetchEventHandles(subsHandle EvtHandle) ([]EvtHandle, error) {
 }
 
 type EventFetcher struct {
-	buf []byte
+	logger *slog.Logger
+	buf    []byte
 }
 
-func NewEventFetcher() *EventFetcher {
-	return &EventFetcher{}
+func NewEventFetcher(logger *slog.Logger) *EventFetcher {
+	return &EventFetcher{logger: logger}
 }
 
 func (w *EventFetcher) FetchEvents(subsHandle EvtHandle, lang uint32) ([]Event, []EvtHandle, error) {
@@ -441,9 +442,11 @@ func (w *EventFetcher) FetchEvents(subsHandle EvtHandle, lang uint32) ([]Event, 
 	for _, eventHandle := range eventHandles {
 		if eventHandle != 0 {
 			event, err := w.renderEvent(eventHandle, lang)
-			if err == nil {
-				events = append(events, event)
+			if err != nil {
+				w.logger.Error("error rendering event, dropping it", "err", err)
+				continue
 			}
+			events = append(events, event)
 		}
 	}
 

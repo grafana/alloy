@@ -12,7 +12,6 @@ import (
 	"github.com/grafana/alloy/internal/component"
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/featuregate"
-	"github.com/grafana/alloy/internal/loki/promtail/scrapeconfig"
 	"github.com/grafana/alloy/internal/loki/util"
 )
 
@@ -36,12 +35,11 @@ var (
 type Component struct {
 	opts component.Options
 
-	handle loki.LogsReceiver
 	fanout *loki.Fanout
 
 	mut    sync.Mutex
 	args   Arguments
-	target *Target
+	tailer *tailer
 }
 
 // New creates a new loki.source.windowsevent component.
@@ -49,7 +47,6 @@ func New(o component.Options, args Arguments) (*Component, error) {
 	c := &Component{
 		opts:   o,
 		fanout: loki.NewFanout(args.ForwardTo),
-		handle: loki.NewLogsReceiver(),
 		args:   args,
 	}
 
@@ -63,17 +60,14 @@ func New(o component.Options, args Arguments) (*Component, error) {
 // Run implements component.Component.
 func (c *Component) Run(ctx context.Context) error {
 	defer func() {
-		loki.Drain(c.handle, c.fanout, loki.DefaultDrainTimeout, func() {
-			c.mut.Lock()
-			defer c.mut.Unlock()
-			if c.target != nil {
-				_ = c.target.Stop()
-			}
-
-		})
+		c.mut.Lock()
+		defer c.mut.Unlock()
+		if c.tailer != nil {
+			c.tailer.Stop()
+		}
 	}()
 
-	loki.Consume(ctx, c.handle, c.fanout)
+	<-ctx.Done()
 	return nil
 }
 
@@ -96,23 +90,18 @@ func (c *Component) Update(args component.Arguments) error {
 		return err
 	}
 
-	// Stop the original target.
-	if c.target != nil {
-		err := c.target.Stop()
-		if err != nil {
-			return err
-		}
+	// Stop the original tailer.
+	if c.tailer != nil {
+		c.tailer.Stop()
+		c.tailer = nil
 	}
 
-	// Same as the loki.source.file sync position period
-	bookmarkSyncPeriod := 10 * time.Second
-	winTarget, err := NewTarget(c.opts.Logger, c.handle, nil, convertConfig(newArgs), bookmarkSyncPeriod)
+	tl, err := newTailer(c.opts.Logger, c.fanout, convertConfig(newArgs))
 	if err != nil {
 		return err
 	}
 
-	c.target = winTarget
-
+	c.tailer = tl
 	c.args = newArgs
 	return nil
 }
@@ -146,17 +135,19 @@ func createBookmark(args Arguments) error {
 	return nil
 }
 
-func convertConfig(arg Arguments) *scrapeconfig.WindowsEventsTargetConfig {
-	return &scrapeconfig.WindowsEventsTargetConfig{
-		Locale:               uint32(arg.Locale),
-		EventlogName:         arg.EventLogName,
-		Query:                arg.XPathQuery,
-		UseIncomingTimestamp: arg.UseIncomingTimestamp,
-		BookmarkPath:         arg.BookmarkPath,
-		PollInterval:         arg.PollInterval,
-		ExcludeEventData:     arg.ExcludeEventData,
-		ExcludeEventMessage:  arg.ExcludeEventMessage,
-		ExcludeUserData:      arg.ExcludeUserdata,
-		Labels:               util.MapToModelLabelSet(arg.Labels),
+func convertConfig(arg Arguments) tailerConfig {
+	return tailerConfig{
+		locale:               uint32(arg.Locale),
+		eventlogName:         arg.EventLogName,
+		query:                arg.XPathQuery,
+		useIncomingTimestamp: arg.UseIncomingTimestamp,
+		bookmarkPath:         arg.BookmarkPath,
+		// Same as the loki.source.file sync position period
+		bookmarkSyncPeriod:  10 * time.Second,
+		pollInterval:        arg.PollInterval,
+		excludeEventData:    arg.ExcludeEventData,
+		excludeEventMessage: arg.ExcludeEventMessage,
+		excludeUserData:     arg.ExcludeUserdata,
+		labels:              util.MapToModelLabelSet(arg.Labels),
 	}
 }
