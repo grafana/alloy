@@ -33,15 +33,15 @@ func (c *LogfmtConfig) Validate() error {
 
 // reverseMapping returns an inverse mapping of configured mapping.
 // Mapping inverse is done to make lookup easier. The key would be the key from parsed logfmt and
-// value would be the key with which the data in extracted map would be set.
-func reverseMapping(m map[string]string) map[string]string {
-	inverseMapping := make(map[string]string)
+// value would be the keys with which the data in extracted map would be set.
+func reverseMapping(m map[string]string) map[string][]string {
+	inverseMapping := make(map[string][]string)
 	for k, v := range m {
 		// if value is not set, use the key for setting data in extracted map.
 		if v == "" {
 			v = k
 		}
-		inverseMapping[v] = k
+		inverseMapping[v] = append(inverseMapping[v], k)
 	}
 
 	return inverseMapping
@@ -64,7 +64,7 @@ func newLogfmtStage(config LogfmtConfig, opts stageOpts) *logfmtStage {
 type logfmtStage struct {
 	next           nextFn
 	cfg            LogfmtConfig
-	inverseMapping map[string]string
+	inverseMapping map[string][]string
 	hasRegex       bool
 	logger         *slog.Logger
 }
@@ -103,8 +103,7 @@ func (j *logfmtStage) processEntry(e Entry) Entry {
 		for decoder.ScanKeyval() {
 			key := string(decoder.Key())
 			// handle "mapping"
-			mapKey, ok := j.inverseMapping[key]
-			if ok {
+			for _, mapKey := range j.inverseMapping[key] {
 				e.Extracted[mapKey] = string(decoder.Value())
 				mappingExtractedEntriesCount++
 			}
@@ -122,8 +121,8 @@ func (j *logfmtStage) processEntry(e Entry) Entry {
 	}
 
 	if debugEnabled(j.logger) {
-		if mappingExtractedEntriesCount != len(j.inverseMapping) {
-			j.logger.Debug("found only some configured mappings in logfmt stage", "found", mappingExtractedEntriesCount, "configured", len(j.inverseMapping))
+		if mappingExtractedEntriesCount != len(j.cfg.Mapping) {
+			j.logger.Debug("found only some configured mappings in logfmt stage", "found", mappingExtractedEntriesCount, "configured", len(j.cfg.Mapping))
 		}
 
 		if regexExtractedEntriesCount > 0 {
