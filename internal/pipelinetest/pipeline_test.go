@@ -4,11 +4,18 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
+
+// linuxOnly lists the tests whose fixtures (procfs, sysfs) only work on Linux.
+var linuxOnly = map[string]bool{
+	"prometheus-exporter-unix":        true,
+	"prometheus-exporter-unix-edited": true,
+}
 
 func TestPipelines(t *testing.T) {
 	entries, err := os.ReadDir("tests")
@@ -29,6 +36,10 @@ func TestPipelines(t *testing.T) {
 		require.NoError(t, err)
 
 		t.Run(name, func(t *testing.T) {
+			if linuxOnly[name] && runtime.GOOS != "linux" {
+				t.Skip("test relies on Linux-only fixtures")
+			}
+
 			bb, err := os.ReadFile(path)
 			require.NoError(t, err)
 
