@@ -2,7 +2,7 @@
 {{- $values := (mustMergeOverwrite .Values.alloy (or .Values.agent dict)) -}}
 metadata:
   annotations:
-    kubectl.kubernetes.io/default-container: alloy
+    kubectl.kubernetes.io/default-container: {{ $values.containerName | default "alloy" | toYaml }}
     {{- if and (not .Values.configReloader.enabled) $values.configMap.create $values.configMap.content }}
     checksum/config: {{ (tpl  $values.configMap.content .) | sha256sum | trunc 63 }}
     {{- end }}
