@@ -331,6 +331,10 @@ func New(o component.Options, args Arguments) (*Component, error) {
 	}
 
 	alloyAppendable := prometheus.NewFanout(args.ForwardTo, o.ID, o.Registerer, ls)
+	trackTargets := args.Clustering.Enabled && ls.Enabled()
+	if trackTargets {
+		alloyAppendable.TrackScrapeTargets(args.HonorMetadata)
+	}
 	scrapeOptions := &scrape.Options{
 		HTTPClientOptions: []config_util.HTTPClientOption{
 			config_util.WithDialContextFunc(httpData.DialFunc),
@@ -338,7 +342,7 @@ func New(o component.Options, args Arguments) (*Component, error) {
 		// NOTE: This is not Update()-able.
 		AppendMetadata: args.HonorMetadata,
 		// otelcol.receiver.prometheus gets metadata from context
-		PassMetadataInContext:   args.HonorMetadata,
+		PassMetadataInContext:   args.HonorMetadata || trackTargets,
 		EnableTypeAndUnitLabels: args.EnableTypeAndUnitLabels,
 		// ParseST extracts the start timestamp from the scrape formats;
 		// EnableStartTimestampZeroIngestion injects it as a synthetic zero sample.
