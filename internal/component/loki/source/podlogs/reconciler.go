@@ -333,6 +333,7 @@ func (r *reconciler) reconcilePodLogs(ctx context.Context, cli client.Client, po
 			lb := promlabels.NewBuilder(targetLabels)
 			processedLabels := promlabels.EmptyLabels()
 			if relabel.ProcessBuilder(lb, relabelRules...) {
+				restoreTailLabels(lb, targetLabels)
 				processedLabels = lb.Labels()
 			}
 
@@ -376,6 +377,22 @@ func (r *reconciler) reconcilePodLogs(ctx context.Context, cli client.Client, po
 	}
 
 	return targets, discoveredPodLogs
+}
+
+// restoreTailLabels adds back any labels that are needed to tail a container
+// and that were removed by relabeling, for example by a labelkeep rule. Labels
+// that are still set keep their relabeled value.
+func restoreTailLabels(lb *promlabels.Builder, discovered promlabels.Labels) {
+	for _, name := range []string{
+		kubetail.LabelPodNamespace,
+		kubetail.LabelPodName,
+		kubetail.LabelPodContainerName,
+		kubetail.LabelPodUID,
+	} {
+		if lb.Get(name) == "" {
+			lb.Set(name, discovered.Get(name))
+		}
+	}
 }
 
 // DebugInfo returns the current debug information for the reconciler.

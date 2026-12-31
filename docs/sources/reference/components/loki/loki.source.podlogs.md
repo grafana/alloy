@@ -116,6 +116,8 @@ In addition to the meta labels, the following labels are exposed to tell `loki.s
 * `__pod_namespace__`: The namespace of the Pod.
 * `__pod_uid__`: The UID of the Pod.
 
+If a relabeling rule such as `labelkeep` or `labeldrop` removes one of these labels, its original value is used.
+
 [LabelSelector]: https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.24/#labelselector-v1-meta
 [RelabelConfig]: https://prometheus-operator.dev/docs/api-reference/api/#monitoring.coreos.com/v1.RelabelConfig
 
