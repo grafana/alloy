@@ -15,6 +15,9 @@ scrape_configs:
         authorization:
           type: Token
           credentials_file: /run/secrets/netbox_token
+      - url: http://netbox-no-redirects:8080/targets
+        follow_redirects: false
+        enable_http2: false
     relabel_configs:
       - source_labels: [__meta_netbox_primary_ip]
         target_label: instance
