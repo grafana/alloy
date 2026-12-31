@@ -349,6 +349,24 @@ func TestComponent_detectsWhenUpdateRequiresARestart(t *testing.T) {
 	}
 }
 
+func TestLokiSourceAPI_UpdateAfterServerFailedToStart(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	comp := startTestComponent(t, defaultOptions(), testArgs(), ctx)
+
+	portInUse := testArgsWithPorts(listener.Addr().(*net.TCPAddr).Port, 0)
+	require.Error(t, comp.Update(portInUse))
+	// Applying the same arguments again must not report success.
+	require.Error(t, comp.Update(portInUse))
+
+	require.NoError(t, comp.Update(testArgs()))
+	waitForServerToBeReady(t, comp, false)
+}
+
 func TestLokiSourceAPI_TLS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

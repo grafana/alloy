@@ -3,6 +3,7 @@ package awsfirehose
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -310,4 +311,34 @@ func TestComponent_UpdateWithNewArguments(t *testing.T) {
 	require.NotContains(t, r1.received[0].Labels, model.LabelName("source_arn"), "expected received entry to not contain label")
 	require.JSONEq(t, expectedRecord, r2.received[0].Line)
 	require.NotContains(t, r2.received[0].Labels, model.LabelName("source_arn"), "expected received entry to not contain label")
+}
+
+func TestComponent_UpdateAfterServerFailedToStart(t *testing.T) {
+	listener, err := net.Listen("tcp", "localhost:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	opts := component.Options{
+		ID:            "loki.source.awsfirehose",
+		Logger:        logging.NewSlogNop(),
+		Registerer:    prometheus.NewRegistry(),
+		OnStateChange: func(e component.Exports) {},
+	}
+	argsWithPort := func(port int) Arguments {
+		return Arguments{Server: &fnet.ServerConfig{
+			HTTP: &fnet.HTTPConfig{ListenAddress: "localhost", ListenPort: port},
+			GRPC: &fnet.GRPCConfig{ListenPort: 0},
+		}}
+	}
+
+	c, err := New(opts, argsWithPort(0))
+	require.NoError(t, err)
+	defer func() { c.server.Shutdown() }()
+
+	portInUse := argsWithPort(listener.Addr().(*net.TCPAddr).Port)
+	require.Error(t, c.Update(portInUse))
+	// Applying the same arguments again must not report success.
+	require.Error(t, c.Update(portInUse))
+
+	require.NoError(t, c.Update(argsWithPort(0)))
 }

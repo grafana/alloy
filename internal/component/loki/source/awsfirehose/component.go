@@ -93,7 +93,6 @@ func (c *Component) Run(ctx context.Context) error {
 
 // Update updates the component with a new configuration, restarting the server if needed.
 func (c *Component) Update(args component.Arguments) error {
-	var err error
 	c.mut.Lock()
 	defer c.mut.Unlock()
 
@@ -116,12 +115,14 @@ func (c *Component) Update(args component.Arguments) error {
 	if serverNeedsRestart {
 		if c.server != nil {
 			c.server.Shutdown()
+			// Only keep a server which started, so a failed start is retried.
+			c.server = nil
 		}
 
 		registry := prometheus.NewRegistry()
 		c.serverMetrics.SetCollector(registry)
 
-		c.server, err = source.NewServer(c.opts.Logger, registry, c.handler, source.ServerConfig{
+		server, err := source.NewServer(c.opts.Logger, registry, c.handler, source.ServerConfig{
 			Namespace:      "loki_source_awsfirehose",
 			EntriesWritten: c.metrics.entriesWritten,
 			NetConfig:      newArgs.Server,
@@ -134,9 +135,10 @@ func (c *Component) Update(args component.Arguments) error {
 			return err
 		}
 
-		if err = c.server.Run(newRoutes(c.metrics, string(newArgs.AccessKey)), nil); err != nil {
+		if err = server.Run(newRoutes(c.metrics, string(newArgs.AccessKey)), nil); err != nil {
 			return err
 		}
+		c.server = server
 
 		c.args = newArgs
 		return nil

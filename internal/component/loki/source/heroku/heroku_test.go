@@ -149,6 +149,29 @@ func TestUpdate_detectsWhenTargetRequiresARestart(t *testing.T) {
 	}
 }
 
+func TestUpdate_afterServerFailedToStart(t *testing.T) {
+	listener, err := net.Listen("tcp", "localhost:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	args := testArgsWith(t, func(*Arguments) {})
+	portInUse := testArgsWith(t, func(args *Arguments) {
+		args.Server.HTTP.ListenPort = listener.Addr().(*net.TCPAddr).Port
+	})
+
+	comp, err := New(defaultOptions(), args)
+	require.NoError(t, err)
+	defer func() { comp.server.Shutdown() }()
+	waitForServerToBeReady(t, comp)
+
+	require.Error(t, comp.Update(portInUse))
+	// Applying the same arguments again must not report success.
+	require.Error(t, comp.Update(portInUse))
+
+	require.NoError(t, comp.Update(args))
+	waitForServerToBeReady(t, comp)
+}
+
 const testPayload = `270 <158>1 2022-06-13T14:52:23.622778+00:00 host heroku router - at=info method=GET path="/" host=cryptic-cliffs-27764.herokuapp.com request_id=59da6323-2bc4-4143-8677-cc66ccfb115f fwd="181.167.87.140" dyno=web.1 connect=0ms service=3ms status=200 bytes=6979 protocol=https
 `
 

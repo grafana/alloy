@@ -113,6 +113,8 @@ func (c *Component) Update(args component.Arguments) error {
 	if c.server.NeedsRestart(newArgs.Server) {
 		if c.server != nil {
 			c.server.Shutdown()
+			// Only keep a server which started, so a failed start is retried.
+			c.server = nil
 		}
 
 		// [ht.NewHerokuTarget] registers new metrics every time it is called. To
