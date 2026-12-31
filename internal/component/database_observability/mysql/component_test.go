@@ -147,6 +147,59 @@ func TestQuerySamples_EnablePreClassifiedWaitEvents_ConfigParsing(t *testing.T) 
 	})
 }
 
+func TestQuerySamplesMaxSampleDefaults(t *testing.T) {
+	var args Arguments
+	args.SetToDefault()
+
+	assert.Equal(t, 5, args.QuerySamplesArguments.MaxSamplesPerQuery)
+	assert.Equal(t, 50, args.QuerySamplesArguments.MaxSamplesPerCollect)
+}
+
+func TestValidateQuerySamplesMaxSamples(t *testing.T) {
+	base := func() Arguments {
+		var args Arguments
+		args.SetToDefault()
+		args.DataSourceName = alloytypes.Secret("user:pass@tcp(localhost:3306)/app")
+		return args
+	}
+
+	t.Run("negative max_samples_per_query is rejected", func(t *testing.T) {
+		args := base()
+		args.QuerySamplesArguments.MaxSamplesPerQuery = -1
+		require.ErrorContains(t, args.Validate(), "query_samples.max_samples_per_query")
+	})
+
+	t.Run("negative max_samples_per_collect is rejected", func(t *testing.T) {
+		args := base()
+		args.QuerySamplesArguments.MaxSamplesPerCollect = -1
+		require.ErrorContains(t, args.Validate(), "query_samples.max_samples_per_collect")
+	})
+
+	t.Run("invalid caps are ignored when query_samples is disabled", func(t *testing.T) {
+		args := base()
+		args.DisableCollectors = []string{collector.QuerySamplesCollector}
+		args.QuerySamplesArguments.MaxSamplesPerQuery = -1
+		args.QuerySamplesArguments.MaxSamplesPerCollect = -1
+		require.NoError(t, args.Validate())
+	})
+}
+
+func TestQuerySamplesMaxSamplesConfigParsing(t *testing.T) {
+	cfg := `
+		data_source_name = "user:pass@tcp(localhost:3306)/app"
+		forward_to = []
+		query_samples {
+			max_samples_per_query   = 12
+			max_samples_per_collect = 80
+		}
+	`
+
+	var args Arguments
+	require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+	assert.Equal(t, 12, args.QuerySamplesArguments.MaxSamplesPerQuery)
+	assert.Equal(t, 80, args.QuerySamplesArguments.MaxSamplesPerCollect)
+}
+
 func Test_parseCloudProvider(t *testing.T) {
 	t.Run("parse cloud provider block", func(t *testing.T) {
 		exampleDBO11yAlloyConfig := `

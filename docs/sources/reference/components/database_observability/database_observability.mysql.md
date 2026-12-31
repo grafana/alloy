@@ -274,7 +274,12 @@ When `log_explain_warnings` is `true` and the log level is `debug`, the collecto
 | `setup_consumers_check_interval` | `duration` | How frequently to check if `setup_consumers` are correctly enabled.            | `"1h"`  | no       |
 | `sample_min_duration`            | `duration` | Minimum duration for query samples to be collected. Set to "0s" to disable filtering and collect all samples regardless of their duration.| `"0s"`  | no       |
 | `wait_event_min_duration`        | `duration` | Minimum duration for a wait event to be collected. Set to "0s" to disable filtering and collect all wait events regardless of their duration.  | `"1us"` | no       |
-| `enable_pre_classified_wait_events` | `boolean` | When `true`, emits telemetry data with pre-classified wait event information. | `true` | no       |
+| `max_samples_per_query`           | `int`      | Maximum completed samples emitted per `(schema, digest)` in one collection cycle. Set to `0` for no per-query limit. | `5`  | no       |
+| `max_samples_per_collect`         | `int`      | Maximum completed samples emitted across all statements in one collection cycle. Set to `0` for no per-collection limit. | `50` | no       |
+| `enable_pre_classified_wait_events` | `boolean` | When `true`, emits telemetry data with pre-classified wait event information.                              | `true` | no       |
+
+The `query_samples` collector reads completed statements from Performance Schema each collect interval and ranks completed statements by elapsed duration and then CPU time, and caps them by `max_samples_per_query` and `max_samples_per_collect`. When it drops a statement because of `sample_min_duration` or either sample cap, it emits neither a query-sample log entry nor that statement's wait-event log entries. When `enable_pre_classified_wait_events` is `true`, the `database_observability_wait_event_seconds_total` metric is updated before the sample caps are applied, so it can include qualifying wait time from statements whose log entries the caps drop.
+For emitted samples, only wait event occurrences with a final duration of at least `wait_event_min_duration` are logged.
 
 ### `setup_actors`
 
