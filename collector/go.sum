@@ -1908,8 +1908,8 @@ github.com/grafana/opentelemetry-ebpf-profiler v0.0.202602-0.20261204092139-4351
 github.com/grafana/opentelemetry-ebpf-profiler v0.0.202602-0.20261204092139-43513e219a47/go.mod h1:FdzOxG/3emyyp0d6/OcAJGDqTLaO5j3lj5RVgAeWe5Y=
 github.com/grafana/otel-profiling-go v0.6.0 h1:W7lOZaJj4IJISXMcM1UBk3fJF3tzF2OD6MJBJaQp1H8=
 github.com/grafana/otel-profiling-go v0.6.0/go.mod h1:cqLIDgNXlnzknJ0WLiEe+JPjZk2MZ4ftMdqRJRWj1ZM=
-github.com/grafana/postgres_exporter v0.0.0-20261207094643-ac16afc847ca h1:I3tBUZka504ao9SJ3y/dPbjQ/ebtbuI90/ern3i6Q64=
-github.com/grafana/postgres_exporter v0.0.0-20261207094643-ac16afc847ca/go.mod h1:4zH24t6LEqkdL3ZfBTtp0kGHOBr6komR55CrmL2AAg4=
+github.com/grafana/postgres_exporter v0.20.2-0.20261210172308-db6e9f65f4e6 h1:NZJHIa+ZCCAEijgYJ/Zc4mBgUOp6j4LVmtYTOYPzpYk=
+github.com/grafana/postgres_exporter v0.20.2-0.20261210172308-db6e9f65f4e6/go.mod h1:QWJpmeu+VJZR8+CZPntgnv7qMQmul9OHG3R1geGe+TM=
 github.com/grafana/pyroscope-go/godeltaprof v0.1.12 h1:X6OemT2WcLtxdmNukEQuIp0c+efWVI/tBTd0oeWeDHI=
 github.com/grafana/pyroscope-go/godeltaprof v0.1.12/go.mod h1:aNSXN1bn1VHAd06EiepmwhAabHsMc67gx8itecdF2c8=
 github.com/grafana/pyroscope/api v1.5.0 h1:5vBeCOJ6uAKPN1k/M51/zLvrXYVxP0WJJT7MGbq68wA=

@@ -1,13 +1,16 @@
 package postgres_exporter
 
 import (
+	"bytes"
 	"log/slog"
+	"strings"
 	"testing"
 
 	config_util "github.com/prometheus/common/config"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v2"
 
+	"github.com/grafana/alloy/internal/runtime/logging"
 	"github.com/grafana/alloy/internal/util/postgresdsn"
 )
 
@@ -177,4 +180,62 @@ func Test_getDataSourceNames(t *testing.T) {
 			require.Equal(t, tc.expect, res)
 		})
 	}
+}
+
+func TestNewWithNoSelectedCollectors(t *testing.T) {
+	cfg := &Config{
+		DataSourceNames:       []config_util.Secret{"postgresql://localhost/app"},
+		DisableDefaultMetrics: true, DisableSettingsMetrics: true,
+	}
+	integration, err := New(logging.NewSlogNop(), cfg)
+	require.NoError(t, err)
+	// An empty resolved list must not be sent to upstream: it means "all defaults" there.
+	_, err = integration.MetricsHandler()
+	require.NoError(t, err)
+}
+
+func TestCollectorNameAlias(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		names []string
+		want  []string
+		warn  bool
+	}{
+		{name: "deprecated name", names: []string{"replication_slot"}, want: []string{"replication_slots"}, warn: true},
+		{name: "canonical name", names: []string{"replication_slots"}, want: []string{"replication_slots"}},
+		{name: "alias first", names: []string{"replication_slot", "wal", "replication_slots", "replication_slot"}, want: []string{"replication_slots", "wal"}, warn: true},
+		{name: "canonical first", names: []string{"replication_slots", "replication_slot"}, want: []string{"replication_slots"}, warn: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			before := append([]string(nil), tt.names...)
+			require.Equal(t, tt.want, NormalizeCollectorNames(logger, tt.names))
+			require.Equal(t, before, tt.names)
+			logs.Reset()
+			cfg := &Config{
+				DataSourceNames:   []config_util.Secret{"postgresql://localhost/app"},
+				EnabledCollectors: tt.names,
+			}
+			integration, err := New(logger, cfg)
+			require.NoError(t, err)
+			_, err = integration.MetricsHandler()
+			require.NoError(t, err)
+			require.Equal(t, before, cfg.EnabledCollectors)
+			if tt.warn {
+				require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"))
+				require.Contains(t, logs.String(), "collector replication_slot is deprecated; use replication_slots in enabled_collectors instead")
+			} else {
+				require.NotContains(t, logs.String(), "level=WARN")
+			}
+		})
+	}
+}
+
+func TestUnknownCollectorStillRejected(t *testing.T) {
+	_, err := New(logging.NewSlogNop(), &Config{
+		DataSourceNames:   []config_util.Secret{"postgresql://localhost/app"},
+		EnabledCollectors: []string{"unknown_collector"},
+	})
+	require.ErrorContains(t, err, "requested to enable an unknown collector: unknown_collector")
 }
