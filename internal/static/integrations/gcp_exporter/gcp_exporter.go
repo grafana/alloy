@@ -83,6 +83,13 @@ func (c *Config) NewIntegration(l *slog.Logger) (integrations.Integration, error
 		return nil, err
 	}
 
+	return c.newIntegration(l, svc)
+}
+
+// newIntegration builds the integration on top of an already created monitoring
+// service. It is separate from NewIntegration so tests can inject a service
+// that points at a fake Google Monitoring API.
+func (c *Config) newIntegration(l *slog.Logger, svc *monitoring.Service) (integrations.Integration, error) {
 	var gcpCollectors []prometheus.Collector
 	var counterStores []*SelfPruningDeltaStore[collectors.ConstMetric]
 	var histogramStores []*SelfPruningDeltaStore[collectors.HistogramMetric]
