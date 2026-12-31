@@ -199,16 +199,6 @@ func (t *tailer) tail(ctx context.Context) error {
 		return err
 	}
 
-	// Create a new rolling average calculator to determine the average delta
-	// time between log entries.
-	//
-	// Here, we track the most recent 10,000 delta times to compute a fairly
-	// accurate average. If there are less than 100 deltas stored, the average
-	// time defaults to 1h.
-	//
-	// The computed average will never be less than the minimum of 2s.
-	calc := newRollingAverageCalculator(10000, 100, 2*time.Second, maxTailerLifetime)
-
 	// Versions of Kubernetes which do not contain
 	// kubernetes/kubernetes#115702 (<= v1.29.1) will fail to detect rotated log files
 	// and stop sending logs to us.
@@ -220,7 +210,18 @@ func (t *tailer) tail(ctx context.Context) error {
 	// False positives here are acceptable, but false negatives mean that
 	// we'll have a larger spike of missing logs until we detect a rolled
 	// file.
+	//
+	// calc stays nil on newer versions: nothing reads the average there, and its
+	// window costs 80KB per tailed container.
+	var calc *rollingAverageCalculator
 	if k8sComparableServerVersion.LT(semver.Version{Major: 1, Minor: 29, Patch: 0}) {
+		// Here, we track the most recent 10,000 delta times to compute a fairly
+		// accurate average. If there are less than 100 deltas stored, the average
+		// time defaults to 1h.
+		//
+		// The computed average will never be less than the minimum of 2s.
+		calc = newRollingAverageCalculator(10000, 100, 2*time.Second, maxTailerLifetime)
+
 		go func() {
 			rolledFileTicker := time.NewTicker(1 * time.Second)
 			defer func() {
