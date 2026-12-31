@@ -1,6 +1,8 @@
 package file_match
 
 import (
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -22,9 +24,9 @@ type watch struct {
 func (w *watch) getPaths() ([]discovery.Target, error) {
 	allMatchingPaths := make([]discovery.Target, 0)
 
-	matches, err := w.globber.FilepathGlob(w.getPath())
-	if err != nil {
-		return nil, err
+	matches, globErr := w.globber.FilepathGlob(w.getPath())
+	if globErr != nil && !errors.Is(globErr, fs.ErrPermission) {
+		return nil, globErr
 	}
 	exclude := w.getExcludePath()
 	for _, m := range matches {
@@ -63,7 +65,7 @@ func (w *watch) getPaths() ([]discovery.Target, error) {
 		allMatchingPaths = append(allMatchingPaths, tb.Target())
 	}
 
-	return allMatchingPaths, nil
+	return allMatchingPaths, globErr
 }
 
 func (w *watch) getPath() string {

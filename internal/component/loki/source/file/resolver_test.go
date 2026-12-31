@@ -1,9 +1,13 @@
 package file
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,4 +210,45 @@ func TestGlobResolverIgnoreOlderThan(t *testing.T) {
 	}
 
 	require.Equal(t, []string{recent}, paths)
+}
+
+func TestGlobResolverPermission(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory mode bits do not control access on Windows")
+	}
+
+	dir := t.TempDir()
+	readableDir := filepath.Join(dir, "b-readable")
+	readable := filepath.Join(readableDir, "app.log")
+	blocked := filepath.Join(dir, "a-blocked")
+	require.NoError(t, os.Mkdir(readableDir, 0o700))
+	require.NoError(t, os.WriteFile(readable, nil, 0o644))
+	require.NoError(t, os.Mkdir(blocked, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(blocked, "hidden.log"), nil, 0o644))
+	require.NoError(t, os.Chmod(blocked, 0))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o700)) })
+	if _, err := os.ReadDir(blocked); err == nil {
+		t.Skip("test requires directory permissions to be enforced")
+	} else {
+		require.ErrorIs(t, err, os.ErrPermission)
+	}
+
+	var logs bytes.Buffer
+	r := newGlobResolver(slog.New(slog.NewTextHandler(&logs, nil)), 0)
+	targets := []discovery.Target{
+		discovery.NewTargetFromMap(map[string]string{"__path__": filepath.Join(dir, "missing", "*.log")}),
+		discovery.NewTargetFromMap(map[string]string{"__path__": filepath.Join(dir, "**", "*.log")}),
+	}
+
+	for range 2 {
+		var paths []string
+		for target := range r.Resolve(targets) {
+			paths = append(paths, target.Path)
+		}
+		require.Equal(t, []string{readable}, paths)
+	}
+
+	require.Contains(t, logs.String(), blocked)
+	require.NotContains(t, logs.String(), "missing")
+	require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"))
 }

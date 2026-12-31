@@ -335,9 +335,13 @@ func (c *Component) Update(args component.Arguments) error {
 		c.fanout.UpdateChildren(newArgs.ForwardTo)
 	}
 
-	// Choose resolver on FileMatch.
+	// Keep the glob resolver across target updates to suppress repeated warnings.
 	if newArgs.FileMatch.Enabled {
-		c.resolver = newGlobResolver(c.opts.Logger, newArgs.FileMatch.IgnoreOlderThan)
+		if r, ok := c.resolver.(*globResolver); ok {
+			r.ignoreOlderThan = newArgs.FileMatch.IgnoreOlderThan
+		} else {
+			c.resolver = newGlobResolver(c.opts.Logger, newArgs.FileMatch.IgnoreOlderThan)
+		}
 	} else {
 		c.resolver = newStaticResolver()
 	}
