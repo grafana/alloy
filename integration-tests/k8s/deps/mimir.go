@@ -188,6 +188,30 @@ func (m *Mimir) AssertMetricNamesWithLabels(t *testing.T, testName string, expec
 	}, timeout, retryInterval)
 }
 
+// AssertNoSeries queries Mimir for series matching metricName (scoped to
+// testName and matchLabels) and asserts there are none. Call it after
+// AssertMetricNames has proved the same target reports other series, otherwise
+// it passes before any data has arrived.
+func (m *Mimir) AssertNoSeries(t *testing.T, testName, metricName string, matchLabels map[string]string) {
+	t.Helper()
+
+	selector := metricName + "{" + labelMatchers(testName, matchLabels) + "}"
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		queryURL, err := url.Parse(m.endpoint("/prometheus/api/v1/series"))
+		require.NoError(c, err)
+		values := queryURL.Query()
+		values.Add("match[]", selector)
+		queryURL.RawQuery = values.Encode()
+		resp := curl(c, queryURL.String(), nil)
+
+		var parsed seriesResponse
+		require.NoError(c, json.Unmarshal([]byte(resp), &parsed), "failed to parse series response: %s", resp)
+		require.Equal(c, "success", parsed.Status, "mimir series query failed: %s", resp)
+		require.Emptyf(c, parsed.Data, "expected no series for %s", selector)
+	}, timeout, retryInterval)
+}
+
 // Sample is one float sample returned by an instant query.
 type Sample struct {
 	Labels map[string]string
