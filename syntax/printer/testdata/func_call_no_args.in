@@ -1,0 +1,16 @@
+empty = some_func(
+)
+
+comment = some_func(
+// comment
+)
+
+access = some_func(
+// comment
+).field
+
+nested = some_func(1, other_func(
+// comment
+))
+
+inline = some_func(/* comment */)

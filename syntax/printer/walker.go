@@ -325,8 +325,15 @@ func (w *walker) walkCallExpr(e *ast.CallExpr) {
 
 	// Add a final comma if the final argument is on a different line than the
 	// right parenthesis.
-	if differentLines(prevPos, e.RParenPos) {
+	if len(e.Args) > 0 && differentLines(prevPos, e.RParenPos) {
 		w.p.Write(token.COMMA, wsFormfeed)
+	}
+
+	// Without arguments, nothing has moved the printer past the left
+	// parenthesis. Set the position so that comments between the parentheses
+	// are written inside of them.
+	if len(e.Args) == 0 {
+		w.p.Write(e.RParenPos)
 	}
 
 	w.p.Write(token.RPAREN)
