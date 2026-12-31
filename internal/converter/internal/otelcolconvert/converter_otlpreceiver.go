@@ -122,8 +122,6 @@ func toTLSSetting(cfg configtls.Config) otelcol.TLSSetting {
 	}
 }
 
-// toTPMConfig returns nil when TPM isn't configured, so that the converted
-// configuration doesn't contain an empty tpm block.
 func toTPMConfig(cfg configtls.TPMConfig) *otelcol.TPMConfig {
 	if cfg == (configtls.TPMConfig{}) {
 		return nil
