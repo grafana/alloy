@@ -247,13 +247,6 @@ components:
       to Alloy before v1.0.0 (not recorded in the changelog). Reason awaiting
       human review for further details.
     expires: 2027-01-14
-  - name: otelcol.storage.file
-    stability: public-preview
-    reason: |-
-      Upstream OpenTelemetry Collector component filestorage is beta. Added to
-      Alloy in v1.9.0 (2025-06-02). Reason awaiting human review for further
-      details.
-    expires: 2027-02-22
   - name: prometheus.enrich
     stability: public-preview
     reason: |-
