@@ -367,6 +367,28 @@ loki_process_custom_total_keys{bar="foo",foo="bar"} 8.0
 loki_process_custom_total_keys{baz="fu",fu="baz"} 8.0
 			`,
 		},
+		{
+			name: "labels which are not exported do not create separate series",
+			config: `
+			stage.metrics {
+				metric.counter {
+					name = "lines_total"
+					description = "lines"
+					match_all = true
+					action = "inc"
+				}
+			}
+			`,
+			entries: []Entry{
+				newEntry(nil, model.LabelSet{"app": "loki", "__tenant_id__": "a"}, "line", now),
+				newEntry(nil, model.LabelSet{"app": "loki", "__tenant_id__": "b"}, "line", now),
+			},
+			expectedMetrics: `
+# HELP loki_process_custom_lines_total lines
+# TYPE loki_process_custom_lines_total counter
+loki_process_custom_lines_total{app="loki"} 2
+`,
+		},
 	}
 
 	for _, tt := range tests {
