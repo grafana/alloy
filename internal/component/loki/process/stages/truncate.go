@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/alecthomas/units"
 	"github.com/grafana/alloy/internal/util"
@@ -99,7 +100,7 @@ func (m *truncateStage) processEntry(e Entry) Entry {
 		case SourceTypeLine:
 			limit := r.effectiveLimit()
 			if len(e.Line) > int(limit) {
-				e.Line = e.Line[:limit] + r.Suffix
+				e.Line = cutAtRuneBoundary(e.Line, int(limit)) + r.Suffix
 				markTruncated(m.truncatedCount, truncated, truncateLineField)
 
 				if debugEnabled(m.logger) {
@@ -165,7 +166,7 @@ func (m *truncateStage) processEntry(e Entry) Entry {
 func (m *truncateStage) tryTruncateLabel(rule *RuleConfig, l model.LabelSet, name model.LabelName, val model.LabelValue, truncated map[string]struct{}) {
 	limit := rule.effectiveLimit()
 	if len(val) > int(limit) {
-		l[name] = val[:limit] + model.LabelValue(rule.Suffix)
+		l[name] = model.LabelValue(cutAtRuneBoundary(string(val), int(limit)) + rule.Suffix)
 		markTruncated(m.truncatedCount, truncated, truncateLabelField)
 
 		if debugEnabled(m.logger) {
@@ -177,7 +178,7 @@ func (m *truncateStage) tryTruncateLabel(rule *RuleConfig, l model.LabelSet, nam
 func (m *truncateStage) tryTruncateExtracted(rule *RuleConfig, extracted map[string]any, name string, val any, truncated map[string]struct{}) {
 	limit := rule.effectiveLimit()
 	if strVal, ok := val.(string); ok && len(strVal) > int(limit) {
-		extracted[name] = strVal[:limit] + rule.Suffix
+		extracted[name] = cutAtRuneBoundary(strVal, int(limit)) + rule.Suffix
 		markTruncated(m.truncatedCount, truncated, truncateExtractedField)
 
 		if debugEnabled(m.logger) {
@@ -189,7 +190,7 @@ func (m *truncateStage) tryTruncateExtracted(rule *RuleConfig, extracted map[str
 func (m *truncateStage) tryTruncateStructuredMetadata(rule *RuleConfig, metadata push.LabelAdapter, truncated map[string]struct{}) push.LabelAdapter {
 	limit := rule.effectiveLimit()
 	if len(metadata.Value) > int(limit) {
-		metadata.Value = metadata.Value[:limit] + rule.Suffix
+		metadata.Value = cutAtRuneBoundary(metadata.Value, int(limit)) + rule.Suffix
 		markTruncated(m.truncatedCount, truncated, truncateStructuredMetadataField)
 
 		if debugEnabled(m.logger) {
@@ -197,6 +198,19 @@ func (m *truncateStage) tryTruncateStructuredMetadata(rule *RuleConfig, metadata
 		}
 	}
 	return metadata
+}
+
+// cutAtRuneBoundary returns at most the first limit bytes of s without splitting
+// a multi-byte character. len(s) must be greater than limit.
+func cutAtRuneBoundary(s string, limit int) string {
+	// A character has at most utf8.UTFMax-1 continuation bytes, so don't look
+	// back further than that in input which isn't valid UTF-8.
+	for i := limit; i >= 0 && i > limit-utf8.UTFMax; i-- {
+		if utf8.RuneStart(s[i]) {
+			return s[:i]
+		}
+	}
+	return s[:limit]
 }
 
 func markTruncated(metric *prometheus.CounterVec, set map[string]struct{}, field string) {
