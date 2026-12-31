@@ -40,6 +40,12 @@ func TestValidate(t *testing.T) {
 	var args Arguments
 	err := syntax.Unmarshal([]byte(wrongRole), &args)
 	require.ErrorContains(t, err, "unknown role test, must be one of robot or hcloud")
+
+	zeroRefreshInterval := `
+	role = "robot"
+	refresh_interval = "0s"`
+	err = syntax.Unmarshal([]byte(zeroRefreshInterval), &args)
+	require.ErrorContains(t, err, "refresh_interval must be greater than 0")
 }
 
 func TestConvert(t *testing.T) {

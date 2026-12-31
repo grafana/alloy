@@ -68,6 +68,17 @@ func TestUnmarshal(t *testing.T) {
 			errorMsg: "application_key cannot be empty",
 		},
 		{
+			testName: "zero refresh interval",
+			cfg: `
+				refresh_interval = "0s"
+				application_key = "appkey"
+				application_secret = "appsecret"
+				consumer_key = "consumerkey"
+				service = "vps"
+			`,
+			errorMsg: "refresh_interval must be greater than 0",
+		},
+		{
 			testName: "empty application secret",
 			cfg: `
 				endpoint = "custom-endpoint"

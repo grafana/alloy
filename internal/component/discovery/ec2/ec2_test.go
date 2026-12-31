@@ -9,8 +9,19 @@ import (
 	"gotest.tools/assert"
 
 	"github.com/grafana/alloy/internal/component/common/config"
+	"github.com/grafana/alloy/syntax"
 	"github.com/grafana/alloy/syntax/alloytypes"
 )
+
+func TestValidate(t *testing.T) {
+	zeroRefreshInterval := `
+	region = "us-east-1"
+	refresh_interval = "0s"`
+
+	var args Arguments
+	err := syntax.Unmarshal([]byte(zeroRefreshInterval), &args)
+	require.ErrorContains(t, err, "refresh_interval must be greater than 0")
+}
 
 func TestConvert(t *testing.T) {
 	// parse example proxy

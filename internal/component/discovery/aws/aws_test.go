@@ -175,7 +175,7 @@ func TestAWSPortRefreshDefaults(t *testing.T) {
 
 func TestAWSValidate(t *testing.T) {
 	base := func() AWSArguments {
-		return AWSArguments{Region: "us-east-1", HTTPClientConfig: config.DefaultHTTPClientConfig}
+		return AWSArguments{Region: "us-east-1", RefreshInterval: time.Minute, HTTPClientConfig: config.DefaultHTTPClientConfig}
 	}
 
 	t.Run("unknown role", func(t *testing.T) {
@@ -230,5 +230,12 @@ func TestAWSValidate(t *testing.T) {
 		args.Role = "lightsail"
 		args.RequestConcurrency = 5
 		require.ErrorContains(t, args.Validate(), "request_concurrency is only supported")
+	})
+
+	t.Run("zero refresh_interval", func(t *testing.T) {
+		args := base()
+		args.Role = "ec2"
+		args.RefreshInterval = 0
+		require.ErrorContains(t, args.Validate(), "refresh_interval must be greater than 0")
 	})
 }

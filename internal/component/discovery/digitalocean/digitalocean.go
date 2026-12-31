@@ -64,6 +64,10 @@ func (a *Arguments) Validate() error {
 		return fmt.Errorf("exactly one of bearer_token or bearer_token_file must be specified")
 	}
 
+	if a.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
+
 	if err := a.HTTPHeaders.Validate(); err != nil {
 		return err
 	}

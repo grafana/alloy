@@ -2,6 +2,7 @@
 package gce
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/prometheus/common/model"
@@ -45,6 +46,14 @@ var DefaultArguments = Arguments{
 // SetToDefault implements syntax.Defaulter.
 func (args *Arguments) SetToDefault() {
 	*args = DefaultArguments
+}
+
+// Validate implements syntax.Validator.
+func (args *Arguments) Validate() error {
+	if args.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
+	return nil
 }
 
 func (args Arguments) Convert() discovery.DiscovererConfig {

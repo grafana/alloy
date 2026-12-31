@@ -48,6 +48,13 @@ func TestValidate(t *testing.T) {
 
 	err := invalidServer.Validate()
 	require.Error(t, err)
+
+	zeroRefreshInterval := Arguments{
+		Server: "http://uyuni.com",
+	}
+
+	err = zeroRefreshInterval.Validate()
+	require.ErrorContains(t, err, "refresh_interval must be greater than 0")
 }
 
 func TestConvert(t *testing.T) {
@@ -71,9 +78,10 @@ func TestConvert(t *testing.T) {
 
 func TestConvertHTTPHeaders(t *testing.T) {
 	args := Arguments{
-		Server:   "https://uyuni.com",
-		Username: "exampleuser",
-		Password: "examplepassword",
+		Server:          "https://uyuni.com",
+		Username:        "exampleuser",
+		Password:        "examplepassword",
+		RefreshInterval: time.Minute,
 		HTTPHeaders: &config.Headers{
 			Headers: map[string][]alloytypes.Secret{
 				"foo": {"foobar"},

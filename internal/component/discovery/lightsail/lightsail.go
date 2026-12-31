@@ -72,6 +72,10 @@ func (args *Arguments) SetToDefault() {
 
 // Validate implements syntax.Validator.
 func (args *Arguments) Validate() error {
+	if args.RefreshInterval <= 0 {
+		return errors.New("refresh_interval must be greater than 0")
+	}
+
 	if args.Region == "" {
 		cfgCtx := context.TODO()
 		cfg, err := awsConfig.LoadDefaultConfig(cfgCtx)

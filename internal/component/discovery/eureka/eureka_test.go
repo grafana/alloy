@@ -63,6 +63,12 @@ func TestValidate(t *testing.T) {
 	}`
 	err = syntax.Unmarshal([]byte(invalidServer), &args)
 	require.Error(t, err)
+
+	zeroRefreshInterval := `
+	server = "http://localhost:8761/eureka"
+	refresh_interval = "0s"`
+	err = syntax.Unmarshal([]byte(zeroRefreshInterval), &args)
+	require.ErrorContains(t, err, "refresh_interval must be greater than 0")
 }
 
 func TestConvert(t *testing.T) {

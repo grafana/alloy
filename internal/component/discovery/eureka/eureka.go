@@ -53,6 +53,11 @@ func (a *Arguments) Validate() error {
 	if len(url.Scheme) == 0 || len(url.Host) == 0 {
 		return fmt.Errorf("invalid eureka server URL")
 	}
+
+	if a.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
+
 	return a.HTTPClientConfig.Validate()
 }
 

@@ -83,6 +83,10 @@ func (args *Arguments) Validate() error {
 		return fmt.Errorf("access_key must not be empty")
 	}
 
+	if args.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
+
 	if err := args.ProxyConfig.Validate(); err != nil {
 		return err
 	}

@@ -204,6 +204,16 @@ func TestUnmarshal(t *testing.T) {
 				}`,
 			expectErr: "at most one of cert_pem and cert_file must be configured",
 		},
+		{
+			name: "zero refresh_interval",
+			config: `
+				subscription_id = "subid"
+				refresh_interval = "0s"
+				managed_identity {
+					client_id = "clientid"
+				}`,
+			expectErr: "refresh_interval must be greater than 0",
+		},
 	}
 
 	for _, tc := range tests {

@@ -62,6 +62,15 @@ func TestValidate(t *testing.T) {
 	var args2 Arguments
 	err = syntax.Unmarshal([]byte(wrongRole), &args2)
 	require.ErrorContains(t, err, "unknown availability private, must be one of instance or hypervisor")
+
+	zeroRefreshInterval := `
+		role = "hypervisor"
+		region = "us-east-1"
+		refresh_interval = "0s"`
+
+	var args3 Arguments
+	err = syntax.Unmarshal([]byte(zeroRefreshInterval), &args3)
+	require.ErrorContains(t, err, "refresh_interval must be greater than 0")
 }
 
 func TestConvert(t *testing.T) {

@@ -231,6 +231,10 @@ func (args *AWSArguments) Validate() error {
 		return fmt.Errorf("unsupported role %q: must be one of ec2, ecs, elasticache, lightsail, msk, rds", args.Role)
 	}
 
+	if args.RefreshInterval <= 0 {
+		return fmt.Errorf("refresh_interval must be greater than 0")
+	}
+
 	if args.Region == "" {
 		region, err := resolveRegion()
 		if err != nil {

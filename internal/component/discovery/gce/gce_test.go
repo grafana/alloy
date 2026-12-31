@@ -40,6 +40,17 @@ func TestUnmarshalAlloyInvalid(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestValidate(t *testing.T) {
+	zeroRefreshInterval := `
+	project = "project"
+	zone = "zone"
+	refresh_interval = "0s"`
+
+	var args Arguments
+	err := syntax.Unmarshal([]byte(zeroRefreshInterval), &args)
+	require.ErrorContains(t, err, "refresh_interval must be greater than 0")
+}
+
 func TestConvert(t *testing.T) {
 	args := Arguments{
 		Project:         "project",

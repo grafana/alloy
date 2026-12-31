@@ -54,6 +54,11 @@ func TestBadAlloyConfig(t *testing.T) {
 			Config: `names = ["example"]
 			type = "AAAA"`,
 		},
+		{
+			Desc: "Zero refresh interval",
+			Config: `names = ["example"]
+			refresh_interval = "0s"`,
+		},
 	}
 	for _, tst := range tests {
 		cfg := tst.Config
