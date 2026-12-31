@@ -46,5 +46,12 @@ func toRedisExporter(config *redis_exporter.Config) *redis.Arguments {
 		PingOnConnect:           config.PingOnConnect,
 		InclSystemMetrics:       config.InclSystemMetrics,
 		SkipTLSVerification:     config.SkipTLSVerification,
+
+		TLSServerName:             config.TLSServerName,
+		ExcludeSlowlogMetrics:     config.ExcludeSlowlogMetrics,
+		ExcludeCommandlogMetrics:  config.ExcludeCommandlogMetrics,
+		InclKeysizesMetrics:       config.InclKeysizesMetrics,
+		InclClusterSlotStats:      config.InclClusterSlotStats,
+		ExportClientIdleThreshold: config.ExportClientIdleThreshold,
 	}
 }

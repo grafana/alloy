@@ -67,6 +67,13 @@ type Config struct {
 	PingOnConnect           bool               `yaml:"ping_on_connect,omitempty"`
 	InclSystemMetrics       bool               `yaml:"incl_system_metrics,omitempty"`
 	SkipTLSVerification     bool               `yaml:"skip_tls_verification,omitempty"`
+
+	TLSServerName             string `yaml:"tls_server_name,omitempty"`
+	ExcludeSlowlogMetrics     bool   `yaml:"exclude_slowlog_metrics,omitempty"`
+	ExcludeCommandlogMetrics  bool   `yaml:"exclude_commandlog_metrics,omitempty"`
+	InclKeysizesMetrics       bool   `yaml:"incl_keysizes_metrics,omitempty"`
+	InclClusterSlotStats      bool   `yaml:"incl_cluster_slot_stats,omitempty"`
+	ExportClientIdleThreshold int64  `yaml:"export_client_idle_threshold,omitempty"`
 }
 
 // GetExporterOptions returns relevant Config properties as a redis_exporter
@@ -99,6 +106,12 @@ func (c Config) GetExporterOptions() re.Options {
 		ConnectionTimeouts:        c.ConnectionTimeout,
 		RedisMetricsOnly:          c.RedisMetricsOnly,
 		PingOnConnect:             c.PingOnConnect,
+		TLSServerName:             c.TLSServerName,
+		ExcludeSlowlogMetrics:     c.ExcludeSlowlogMetrics,
+		ExcludeCommandlogMetrics:  c.ExcludeCommandlogMetrics,
+		InclKeysizesMetrics:       c.InclKeysizesMetrics,
+		InclClusterSlotStats:      c.InclClusterSlotStats,
+		ExportClientIdleThreshold: c.ExportClientIdleThreshold,
 	}
 }
 
