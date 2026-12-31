@@ -131,6 +131,8 @@ type GCPCloudProviderInfo struct {
 type QuerySampleArguments struct {
 	CollectInterval       time.Duration `alloy:"collect_interval,attr,optional"`
 	DisableQueryRedaction bool          `alloy:"disable_query_redaction,attr,optional"`
+	MaxSamplesPerQuery    int           `alloy:"max_samples_per_query,attr,optional"`
+	MaxSamplesPerCollect  int           `alloy:"max_samples_per_collect,attr,optional"`
 	// Deprecated: `query_samples.exclude_current_user` is deprecated in favour of the top-level setting.
 	// When set (non-nil), it takes precedence over the top-level setting for the
 	// query_samples collector only and preserves the legacy behaviour.
@@ -160,6 +162,8 @@ func defaultArguments() Arguments {
 		QuerySampleArguments: QuerySampleArguments{
 			CollectInterval:               10 * time.Second,
 			DisableQueryRedaction:         false,
+			MaxSamplesPerQuery:            5,
+			MaxSamplesPerCollect:          50,
 			EnablePreClassifiedWaitEvents: true,
 		},
 		QueryDetailsArguments: QueryDetailsArguments{
@@ -381,6 +385,14 @@ func (a *Arguments) Validate() error {
 	}
 	if err := database_observability.ValidateInclusions(a.IncludeUsers, nil, a.ExcludeUsers, defaultExcludedUsers(), "include_users", "exclude_users", false); err != nil {
 		return err
+	}
+	if enableOrDisableCollectors(*a)[collector.QuerySamplesCollector] {
+		if a.QuerySampleArguments.MaxSamplesPerQuery < 0 {
+			return fmt.Errorf("query_samples.max_samples_per_query must be non-negative")
+		}
+		if a.QuerySampleArguments.MaxSamplesPerCollect < 0 {
+			return fmt.Errorf("query_samples.max_samples_per_collect must be non-negative")
+		}
 	}
 
 	if len(a.Databases) == 0 {
@@ -1323,6 +1335,8 @@ func (c *Component) startCollectors(inst *dbInstance, systemID string, engineVer
 			DisableQueryRedaction:         c.args.QuerySampleArguments.DisableQueryRedaction,
 			ExcludeCurrentUser:            qsExcludeCurrentUser,
 			EnablePreClassifiedWaitEvents: c.args.QuerySampleArguments.EnablePreClassifiedWaitEvents,
+			MaxSamplesPerQuery:            c.args.QuerySampleArguments.MaxSamplesPerQuery,
+			MaxSamplesPerCollect:          c.args.QuerySampleArguments.MaxSamplesPerCollect,
 		})
 		if err != nil {
 			logStartError(collector.QuerySamplesCollector, "create", err)

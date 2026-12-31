@@ -2,6 +2,7 @@ package collector
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
@@ -18,7 +19,9 @@ import (
 
 	"github.com/grafana/alloy/internal/component/common/loki"
 	"github.com/grafana/alloy/internal/component/database_observability"
+	pgfingerprint "github.com/grafana/alloy/internal/component/database_observability/postgres/fingerprint"
 	"github.com/grafana/alloy/internal/runtime/logging"
+	"github.com/grafana/alloy/internal/util"
 	"github.com/grafana/alloy/internal/util/syncbuffer"
 )
 
@@ -1752,6 +1755,271 @@ func TestQuerySamples_WaitEventBoundedByPriorScrape(t *testing.T) {
 	sampleCollector.Stop()
 	require.Eventually(t, func() bool { return sampleCollector.Stopped() }, 5*time.Second, 100*time.Millisecond)
 	require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil }, 5*time.Second, 100*time.Millisecond)
+}
+
+func TestQuerySamples_applies_MaxSamplesPerQuery_to_rows_result(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	collector, err := NewQuerySamples(QuerySamplesArguments{
+		DB:                 db,
+		EntryHandler:       lokiClient,
+		Logger:             util.TestAlloyLogger(t).Slog(),
+		ExcludeCurrentUser: true,
+		MaxSamplesPerQuery: 1,
+	})
+	require.NoError(t, err)
+
+	startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	query := "SELECT * FROM orders WHERE id = 1"
+	makeIdleRow := func(database string, pid int, duration time.Duration) []driver.Value {
+		endAt := startedAt.Add(duration)
+		return []driver.Value{
+			endAt, database, pid, sql.NullInt64{},
+			"testuser", "testapp", "127.0.0.1", 5432,
+			"client backend", nil, nil, nil,
+			nil, stateIdle, endAt, nil,
+			nil, nil, startedAt, sql.NullInt64{Int64: 42, Valid: true},
+			query,
+		}
+	}
+
+	rows := sqlmock.NewRows(columns).
+		AddRow(makeIdleRow("shop", 101, 100*time.Millisecond)...).
+		AddRow(makeIdleRow("shop", 102, 300*time.Millisecond)...). // expected to be the only retained sample because of the longest elapsed time
+		AddRow(makeIdleRow("shop", 103, 200*time.Millisecond)...)
+	mock.ExpectQuery(fmt.Sprintf(selectPgStatActivity, exclusionClause, excludeCurrentUserClause, "")).RowsWillBeClosed().
+		WillReturnRows(rows)
+
+	require.NoError(t, collector.fetchQuerySample(t.Context()))
+	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 1 }, 5*time.Second, 20*time.Millisecond)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	entries := lokiClient.Received()
+	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+	require.Equal(t, `level="info" datname="shop" pid="102" leader_pid="" user="testuser" app="testapp" client="127.0.0.1:5432" backend_type="client backend" state="idle" xid="0" xmin="0" xact_time="" query_time="300ms" queryid="42"`, entries[0].Line)
+
+	expectedTimestamp := time.Unix(0, startedAt.UnixNano())
+	require.True(t, entries[0].Timestamp.Equal(expectedTimestamp))
+	require.Empty(t, collector.samples)
+}
+
+func Test_emitSamplesWithLimits_applies_MaxSamplesPerQueryAndPerCollect(t *testing.T) {
+	makeSample := func(database string, pid int, queryID int64, query string, startedAt time.Time, elapsed, cpuTime, waitTime time.Duration) *SampleState {
+		endAt := startedAt.Add(elapsed)
+		state := &SampleState{
+			LastRow: QuerySamplesInfo{
+				DatabaseName: sql.NullString{String: database, Valid: true},
+				PID:          pid,
+				QueryID:      sql.NullInt64{Int64: queryID, Valid: true},
+				Query:        sql.NullString{String: query, Valid: true},
+				QueryStart:   sql.NullTime{Time: startedAt, Valid: true},
+				Now:          endAt,
+				State:        sql.NullString{String: stateActive, Valid: true},
+			},
+			LastSeenAt: endAt,
+			EndAt:      sql.NullTime{Time: endAt, Valid: true},
+			tracker:    newWaitEventTracker(),
+		}
+		if cpuTime > 0 {
+			state.LastCpuTime = cpuTime.String()
+		}
+		if waitTime > 0 {
+			state.tracker.waitEvents = append(state.tracker.waitEvents, WaitEventOccurrence{
+				WaitEventType: "Lock",
+				WaitEvent:     "relation",
+				LastState:     "waiting",
+				LastTimestamp: endAt,
+				waitStartedAt: endAt.Add(-waitTime),
+			})
+		}
+		return state
+	}
+	t.Run("per-query cap keeps longest samples and their waits", func(t *testing.T) {
+		handler := loki.NewCollectingHandler()
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			EntryHandler:       handler,
+			Logger:             util.TestAlloyLogger(t).Slog(),
+			MaxSamplesPerQuery: 2,
+		})
+		require.NoError(t, err)
+
+		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+		collector.emitSamplesWithLimits([]*SampleState{
+			makeSample("shop", 101, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 100*time.Millisecond, 10*time.Millisecond, time.Millisecond), // with MaxSamplesPerQuery: 2, this sample will be dropped
+			makeSample("billing", 104, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 50*time.Millisecond, 0, 0),                                // same query ID and text in another database, so it has its own per-query budget
+			makeSample("shop", 102, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 300*time.Millisecond, 20*time.Millisecond, time.Millisecond),
+			makeSample("shop", 103, 42, "SELECT * FROM orders WHERE id = 1", startedAt, 300*time.Millisecond, 80*time.Millisecond, time.Millisecond),
+		})
+
+		handler.Stop()
+		entries := handler.Received()
+		require.Len(t, entries, 5)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="103" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="300ms" queryid="42" cpu_time="80ms"`, entries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[1].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="103" leader_pid="" user="" backend_type="" state="waiting" xid="0" xmin="0" wait_time="1ms" wait_event_type="Lock" wait_event="relation" wait_event_name="Lock:relation" blocked_by_pids="[]" queryid="42"`, entries[1].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[2].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="102" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="300ms" queryid="42" cpu_time="20ms"`, entries[2].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[3].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="102" leader_pid="" user="" backend_type="" state="waiting" xid="0" xmin="0" wait_time="1ms" wait_event_type="Lock" wait_event="relation" wait_event_name="Lock:relation" blocked_by_pids="[]" queryid="42"`, entries[3].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[4].Labels)
+		require.Equal(t, `level="info" datname="billing" pid="104" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="50ms" queryid="42"`, entries[4].Line)
+	})
+
+	t.Run("per-collection cap applies across query IDs", func(t *testing.T) {
+		handler := loki.NewCollectingHandler()
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			EntryHandler:         handler,
+			Logger:               util.TestAlloyLogger(t).Slog(),
+			MaxSamplesPerCollect: 2,
+		})
+		require.NoError(t, err)
+
+		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+		collector.emitSamplesWithLimits([]*SampleState{
+			makeSample("shop", 201, 1, "SELECT * FROM orders", startedAt, 100*time.Millisecond, 0, 0), // with MaxSamplesPerCollect: 2, this sample will be dropped
+			makeSample("shop", 202, 2, "SELECT * FROM users", startedAt, 200*time.Millisecond, 0, 0),
+			makeSample("shop", 203, 3, "SELECT * FROM products", startedAt, 300*time.Millisecond, 0, 0),
+		})
+
+		handler.Stop()
+		entries := handler.Received()
+		require.Len(t, entries, 2)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="203" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="300ms" queryid="3"`, entries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[1].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="202" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="200ms" queryid="2"`, entries[1].Line)
+	})
+
+	t.Run("samples dropped by the per-query cap do not use the per-collection budget", func(t *testing.T) {
+		handler := loki.NewCollectingHandler()
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer db.Close()
+		mock.ExpectQuery("pg_stat_activity").WillReturnRows(sqlmock.NewRows([]string{"pid"}))
+
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			DB:                   db,
+			EntryHandler:         handler,
+			Logger:               util.TestAlloyLogger(t).Slog(),
+			MaxSamplesPerQuery:   1,
+			MaxSamplesPerCollect: 2,
+		})
+		require.NoError(t, err)
+
+		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+		for _, state := range []*SampleState{
+			makeSample("shop", 201, 1, "SELECT * FROM orders", startedAt, 500*time.Millisecond, 0, time.Millisecond),
+			makeSample("shop", 202, 1, "SELECT * FROM orders", startedAt, 400*time.Millisecond, 0, time.Millisecond), // expected to be dropped by query cap
+			makeSample("shop", 203, 2, "SELECT * FROM users", startedAt, 350*time.Millisecond, 0, time.Millisecond),
+			makeSample("shop", 204, 3, "SELECT * FROM products", startedAt, 300*time.Millisecond, 0, time.Millisecond), // expected to be dropped by collect cap
+		} {
+			row := &state.LastRow
+			collector.samples[newSampleKey(row.PID, row.QueryID.Int64, row.QueryStart)] = state
+		}
+
+		require.NoError(t, collector.fetchQuerySample(t.Context()))
+		require.Empty(t, collector.samples)
+		require.NoError(t, mock.ExpectationsWereMet())
+		handler.Stop()
+		entries := handler.Received()
+		require.Len(t, entries, 4)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="201" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="500ms" queryid="1"`, entries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[1].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="201" leader_pid="" user="" backend_type="" state="waiting" xid="0" xmin="0" wait_time="1ms" wait_event_type="Lock" wait_event="relation" wait_event_name="Lock:relation" blocked_by_pids="[]" queryid="1"`, entries[1].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[2].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="203" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="350ms" queryid="2"`, entries[2].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_WAIT_EVENT}, entries[3].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="203" leader_pid="" user="" backend_type="" state="waiting" xid="0" xmin="0" wait_time="1ms" wait_event_type="Lock" wait_event="relation" wait_event_name="Lock:relation" blocked_by_pids="[]" queryid="2"`, entries[3].Line)
+	})
+
+	t.Run("per-query cap keys include the SQL text fingerprint", func(t *testing.T) {
+		if !pgfingerprint.Supported() {
+			t.Skip("SQL fingerprinting requires cgo")
+		}
+
+		handler := loki.NewCollectingHandler()
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			EntryHandler:       handler,
+			Logger:             util.TestAlloyLogger(t).Slog(),
+			MaxSamplesPerQuery: 1,
+		})
+		require.NoError(t, err)
+
+		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+		collector.emitSamplesWithLimits([]*SampleState{
+			makeSample("shop", 301, 42, "SELECT * FROM public.orders", startedAt, 100*time.Millisecond, 0, 0),
+			makeSample("shop", 302, 42, "SELECT * FROM orders", startedAt, 200*time.Millisecond, 0, 0),
+		})
+
+		handler.Stop()
+		entries := handler.Received()
+		require.Len(t, entries, 2)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="302" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="200ms" queryid="42"`, entries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[1].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="301" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="100ms" queryid="42"`, entries[1].Line)
+	})
+
+	t.Run("equal duration and CPU use query start, PID, and query ID as tie-breakers", func(t *testing.T) {
+		handler := loki.NewCollectingHandler()
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			EntryHandler:         handler,
+			Logger:               util.TestAlloyLogger(t).Slog(),
+			MaxSamplesPerCollect: 3,
+		})
+		require.NoError(t, err)
+
+		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+		collector.emitSamplesWithLimits([]*SampleState{
+			makeSample("shop", 202, 1, "SELECT * FROM orders", startedAt, time.Second, 10*time.Millisecond, 0),
+			makeSample("shop", 201, 3, "SELECT * FROM orders", startedAt, time.Second, 10*time.Millisecond, 0),
+			makeSample("shop", 201, 1, "SELECT * FROM orders", startedAt, time.Second, 10*time.Millisecond, 0),
+			makeSample("shop", 100, 1, "SELECT * FROM orders", startedAt.Add(time.Second), time.Second, 10*time.Millisecond, 0),
+		})
+
+		handler.Stop()
+		entries := handler.Received()
+		require.Len(t, entries, 3)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="201" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="1s" queryid="1" cpu_time="10ms"`, entries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[1].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="201" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="1s" queryid="3" cpu_time="10ms"`, entries[1].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[2].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="202" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="1s" queryid="1" cpu_time="10ms"`, entries[2].Line)
+	})
+
+	t.Run("zero limits leave all samples uncapped", func(t *testing.T) {
+		handler := loki.NewCollectingHandler()
+		collector, err := NewQuerySamples(QuerySamplesArguments{
+			EntryHandler: handler,
+			Logger:       util.TestAlloyLogger(t).Slog(),
+		})
+		require.NoError(t, err)
+
+		startedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+		collector.emitSamplesWithLimits([]*SampleState{
+			makeSample("shop", 401, 42, "SELECT * FROM orders", startedAt, 1*time.Second, 0, 0),
+			makeSample("shop", 402, 42, "SELECT * FROM orders", startedAt, 2*time.Second, 0, 0),
+			makeSample("shop", 403, 42, "SELECT * FROM orders", startedAt, 3*time.Second, 0, 0),
+		})
+
+		handler.Stop()
+		entries := handler.Received()
+		require.Len(t, entries, 3)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[0].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="401" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="1s" queryid="42"`, entries[0].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[1].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="402" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="2s" queryid="42"`, entries[1].Line)
+		require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_SAMPLE}, entries[2].Labels)
+		require.Equal(t, `level="info" datname="shop" pid="403" leader_pid="" user="" app="" client="" backend_type="" state="active" xid="0" xmin="0" xact_time="" query_time="3s" queryid="42"`, entries[2].Line)
+	})
 }
 
 func TestClassifyPostgresWaitEventType(t *testing.T) {
