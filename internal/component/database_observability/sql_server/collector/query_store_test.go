@@ -22,7 +22,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 		{
 			name:   "read-write Query Store is read as the primary",
 			expect: func(mock sqlmock.Sqlmock) { mockSelectQueryStoreState(mock, "READ_WRITE") },
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePrimary, roleType: replicaRolePrimary},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModePrimary, roleType: replicaRolePrimary},
 			wantOK: true,
 		},
 		{
@@ -32,6 +32,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 			},
 			want: queryStoreTarget{
 				database:                              testDatabase,
+				databaseID:                            testDatabaseID,
 				mode:                                  queryStoreModePrimary,
 				roleType:                              replicaRolePrimary,
 				replicaRolesSupported:                 true,
@@ -48,6 +49,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 			},
 			want: queryStoreTarget{
 				database:                              testDatabase,
+				databaseID:                            testDatabaseID,
 				mode:                                  queryStoreModeSecondary,
 				roleType:                              replicaRoleGeoSecondary,
 				replicaRolesSupported:                 true,
@@ -62,7 +64,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "GeneralPurpose", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 1)
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModeSecondary, roleType: replicaRoleGeoSecondary},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModeSecondary, roleType: replicaRoleGeoSecondary},
 			wantOK: true,
 		},
 		{
@@ -72,7 +74,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "General Purpose", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 1)
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModeSecondary, roleType: replicaRoleGeoSecondary},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModeSecondary, roleType: replicaRoleGeoSecondary},
 			wantOK: true,
 		},
 		{
@@ -82,7 +84,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "GeneralPurpose", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 0)
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModePlanCache},
 			wantOK: true,
 		},
 		{
@@ -92,7 +94,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "BusinessCritical", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 0)
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModeSecondary, roleType: replicaRoleSecondary},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModeSecondary, roleType: replicaRoleSecondary},
 			wantOK: true,
 		},
 		{
@@ -102,7 +104,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Premium", "READ_ONLY")
 				mockGeoSecondaryLinks(mock, 1)
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModePlanCache},
 			wantOK: true,
 		},
 		{
@@ -111,7 +113,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "DataWarehouse", "READ_ONLY")
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModePlanCache},
 			wantOK: true,
 		},
 		{
@@ -121,7 +123,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Hyperscale", "READ_ONLY")
 				mockHyperscaleReplicaRole(mock, 1, 0)
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModeSecondary, roleType: replicaRoleSecondary},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModeSecondary, roleType: replicaRoleSecondary},
 			wantOK: true,
 		},
 		{
@@ -131,7 +133,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Hyperscale", "READ_ONLY")
 				mockHyperscaleReplicaRole(mock, 2, nil)
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModeSecondary, roleType: replicaRoleGeoSecondary},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModeSecondary, roleType: replicaRoleGeoSecondary},
 			wantOK: true,
 		},
 		{
@@ -141,7 +143,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Hyperscale", "READ_ONLY")
 				mockHyperscaleReplicaRole(mock, 1, 2)
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModePlanCache},
 			wantOK: true,
 		},
 		{
@@ -151,7 +153,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Hyperscale", "READ_ONLY")
 				mockHyperscaleReplicaRole(mock, 3, nil)
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModePlanCache},
 			wantOK: true,
 		},
 		{
@@ -161,7 +163,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockReplicaPropertiesWithEdition(mock, azureSQLDatabaseEngineEdition, "Hyperscale", "READ_ONLY")
 				mock.ExpectQuery(selectHyperscaleReplicaRole).WillReturnRows(sqlmock.NewRows([]string{"", ""}))
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModePlanCache},
 			wantOK: true,
 		},
 		{
@@ -170,7 +172,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 				mockSelectQueryStoreState(mock, "READ_CAPTURE_SECONDARY")
 				mockReplicaProperties(mock, 3, "READ_ONLY")
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModePlanCache},
 			wantOK: true,
 		},
 		{
@@ -192,7 +194,7 @@ func TestCheckQueryStoreState(t *testing.T) {
 			expect: func(mock sqlmock.Sqlmock) {
 				mockSelectQueryStoreStateWithReason(mock, "READ_ONLY", queryStoreReadonlyReasonSecondary)
 			},
-			want:   queryStoreTarget{database: testDatabase, mode: queryStoreModePlanCache},
+			want:   queryStoreTarget{database: testDatabase, databaseID: testDatabaseID, mode: queryStoreModePlanCache},
 			wantOK: true,
 		},
 		{

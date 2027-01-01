@@ -90,6 +90,11 @@ type Arguments struct {
 	IncludeUsers       []string `alloy:"include_users,attr,optional"`
 	ExcludeCurrentUser bool     `alloy:"exclude_current_user,attr,optional"`
 
+	// DiscoverDatabases makes the query collectors cover every database on the
+	// server whose Query Store is readable, instead of only the database the
+	// DSN connects to.
+	DiscoverDatabases bool `alloy:"discover_databases,attr,optional"`
+
 	Databases []DatabaseArguments `alloy:"database_instance,block,optional"`
 
 	Clustering cluster.ComponentBlock `alloy:"clustering,block,optional"`
@@ -307,12 +312,12 @@ func (a *Arguments) Validate() error {
 			}
 			names[db.Name] = struct{}{}
 
-			key, err := instanceKey(string(db.DataSourceName))
+			key, err := serverKey(string(db.DataSourceName))
 			if err != nil {
 				return fmt.Errorf("database_instance %q: %w", db.Name, err)
 			}
 			if other, ok := servers[key]; ok {
-				return fmt.Errorf("database_instance blocks %q and %q resolve to the same server %q", other, db.Name, key)
+				return sameServerError(other, db.Name, key, string(db.DataSourceName))
 			}
 			servers[key] = db.Name
 
@@ -337,17 +342,16 @@ func (a *Arguments) Validate() error {
 		return fmt.Errorf("query_timeout must be greater than zero")
 	}
 
-	if enableOrDisableCollectors(*a)[collector.QueryMetricsCollector] {
-		if a.QueryMetricsArguments.CollectInterval <= 0 {
-			return fmt.Errorf("query_metrics.collect_interval must be greater than zero")
-		}
-		if a.QueryMetricsArguments.StatementsLimit <= 0 {
-			return fmt.Errorf("query_metrics.statements_limit must be greater than zero")
-		}
-		lookback := a.QueryMetricsArguments.StatementsLookback
-		if lookback < time.Second || lookback > math.MaxInt32*time.Second {
-			return fmt.Errorf("query_metrics.statements_lookback must be between 1s and %ds", math.MaxInt32)
-		}
+	// query_metrics is always enabled, so this isn't gated by enableOrDisableCollectors.
+	if a.QueryMetricsArguments.CollectInterval <= 0 {
+		return fmt.Errorf("query_metrics.collect_interval must be greater than zero")
+	}
+	if a.QueryMetricsArguments.StatementsLimit <= 0 {
+		return fmt.Errorf("query_metrics.statements_limit must be greater than zero")
+	}
+	lookback := a.QueryMetricsArguments.StatementsLookback
+	if lookback < time.Second || lookback > math.MaxInt32*time.Second {
+		return fmt.Errorf("query_metrics.statements_lookback must be between 1s and %ds", math.MaxInt32)
 	}
 
 	if enableOrDisableCollectors(*a)[collector.ServerConfigurationCollector] {
@@ -392,6 +396,17 @@ func (a *Arguments) Validate() error {
 	}
 
 	return nil
+}
+
+// sameServerError reports two database_instance blocks with the same serverKey.
+// The engine isn't known when the configuration is validated, so only the host
+// name tells whether the server is an Azure SQL Database, where a connection
+// can't switch databases and discover_databases has no effect.
+func sameServerError(first, second, key, dsn string) error {
+	if cfg, err := msdsn.Parse(dsn); err == nil && isAzureSQLDatabaseHost(cfg.Host) {
+		return fmt.Errorf("database_instance blocks %q and %q select the same Azure SQL Database %q: use one database_instance block per database", first, second, key)
+	}
+	return fmt.Errorf("database_instance blocks %q and %q resolve to the same server %q: use one database_instance block per server, with discover_databases = true to monitor all of its databases; on Azure SQL Database, where discover_databases has no effect, connect to each database through its logical server host name, such as <server>.database.windows.net, instead of a custom DNS name, an IP address, or a failover group listener", first, second, key)
 }
 
 func validateCloudProvider(cp *CloudProvider) error {
@@ -639,7 +654,7 @@ func (c *Component) ownedDatabases(cfgs []databaseConfig, clusteringEnabled bool
 	var lookupErr error
 	owned := make([]databaseConfig, 0, len(cfgs))
 	for _, cfg := range cfgs {
-		key, err := instanceKey(string(cfg.dsn))
+		key, err := serverKey(string(cfg.dsn))
 		if err != nil {
 			// There's no key to look an owner up with. Keep the database so that
 			// building its instance reports the DSN error.
@@ -688,13 +703,13 @@ func (c *Component) reconcileCluster() {
 	running := c.loadInstances()
 	runningByKey := make(map[string]*dbInstance, len(running))
 	for _, inst := range running {
-		runningByKey[inst.instanceKey] = inst
+		runningByKey[inst.serverKey] = inst
 	}
 
 	ownedKeys := make(map[string]struct{}, len(owned))
 	var gainedCfgs []databaseConfig
 	for _, cfg := range owned {
-		key, err := instanceKey(string(cfg.dsn))
+		key, err := serverKey(string(cfg.dsn))
 		if err != nil {
 			// Validate guarantees the DSN parses.
 			continue
@@ -707,7 +722,7 @@ func (c *Component) reconcileCluster() {
 
 	var lost []*dbInstance
 	for _, inst := range running {
-		if _, ok := ownedKeys[inst.instanceKey]; !ok {
+		if _, ok := ownedKeys[inst.serverKey]; !ok {
 			lost = append(lost, inst)
 		}
 	}
@@ -725,14 +740,14 @@ func (c *Component) reconcileCluster() {
 			c.opts.Logger.Error("failed to build database instance after cluster change", "database", cfg.name, "err", err)
 			continue
 		}
-		builtByKey[inst.instanceKey] = inst
+		builtByKey[inst.serverKey] = inst
 	}
 
 	// Assemble the new instance set in config order, matching Update.
 	instances := make([]*dbInstance, 0, len(owned))
 	var gained []*dbInstance
 	for _, cfg := range owned {
-		key, err := instanceKey(string(cfg.dsn))
+		key, err := serverKey(string(cfg.dsn))
 		if err != nil {
 			continue
 		}
@@ -852,6 +867,8 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 		return fmt.Errorf("failed to resolve current login for query_samples user exclusion: %w", err)
 	}
 
+	c.warnOnServerKeyMismatch(inst, int(engineEdition.Int64))
+
 	generatedServerID := generateServerID(serverName.String, machineName.String, instanceName.String)
 
 	var cp *database_observability.CloudProvider
@@ -899,6 +916,25 @@ func (c *Component) connectAndStartCollectors(ctx context.Context, inst *dbInsta
 	return nil
 }
 
+// warnOnServerKeyMismatch logs when the server's engine edition contradicts
+// what its host name implied when its serverKey was derived. The serverKey
+// decides which database_instance blocks count as the same server, and which
+// cluster node collects from them.
+func (c *Component) warnOnServerKeyMismatch(inst *dbInstance, engineEdition int) {
+	cfg, err := msdsn.Parse(string(inst.cfg.dsn))
+	if err != nil {
+		return
+	}
+	azureHost := isAzureSQLDatabaseHost(cfg.Host)
+	azureEdition := collector.IsAzureSQLDatabase(engineEdition)
+	switch {
+	case azureEdition && !azureHost:
+		c.opts.Logger.Warn("the server is an Azure SQL Database, but its host name isn't an Azure SQL Database logical server name, so a database_instance block for another database on this logical server through the same host name is rejected as the same server", "instance", inst.instanceKey)
+	case azureHost && !azureEdition:
+		c.opts.Logger.Warn("the host name is an Azure SQL Database logical server name, but the server isn't an Azure SQL Database, so database_instance blocks for other databases on this server are treated as different servers", "instance", inst.instanceKey, "engine_edition", engineEdition)
+	}
+}
+
 func generateServerID(serverName, machineName, instanceName string) string {
 	identity := fmt.Appendf(nil, "%s:%s", serverName, machineName)
 	if instanceName != "" {
@@ -912,7 +948,6 @@ func enableOrDisableCollectors(a Arguments) map[string]bool {
 		collector.SchemaDetailsCollector:       true,
 		collector.ServerConfigurationCollector: true,
 		collector.ServerMetricsCollector:       true,
-		collector.QueryMetricsCollector:        true,
 		collector.QuerySamplesCollector:        true,
 		collector.QueryDetailsCollector:        true,
 		collector.ExplainPlansCollector:        true,
@@ -950,6 +985,12 @@ func (c *Component) startCollectors(ctx context.Context, inst *dbInstance, serve
 	excludeDatabases := database_observability.EffectiveExclusions(defaultExcludedDatabases(), c.args.ExcludeDatabases, c.args.IncludeDatabases, true)
 	includeDatabases := database_observability.MergeExclusions(c.args.IncludeDatabases)
 	includeUsers := database_observability.MergeExclusions(c.args.IncludeUsers)
+
+	discoverDatabases := c.args.DiscoverDatabases
+	if discoverDatabases && collector.IsAzureSQLDatabase(engineEdition) {
+		c.opts.Logger.Warn("discover_databases has no effect on Azure SQL Database, where a connection can't switch databases: collecting from the connected database only", "instance", inst.instanceKey)
+		discoverDatabases = false
+	}
 
 	collectors := enableOrDisableCollectors(c.args)
 	var tableRegistry *collector.TableRegistry
@@ -1019,27 +1060,30 @@ func (c *Component) startCollectors(ctx context.Context, inst *dbInstance, serve
 		}
 	}
 
+	// QueryMetrics collector is always enabled: query_samples, query_details
+	// and explain_plans only act on the queries it tracks.
 	var queryMetricsCollector *collector.QueryMetrics
-	if collectors[collector.QueryMetricsCollector] {
-		qmCollector, err := collector.NewQueryMetrics(collector.QueryMetricsArguments{
-			DB:                 inst.dbConnection,
-			Registry:           inst.registry,
-			QueryTimeout:       c.args.QueryTimeout,
-			CollectInterval:    c.args.QueryMetricsArguments.CollectInterval,
-			Limit:              c.args.QueryMetricsArguments.StatementsLimit,
-			Lookback:           c.args.QueryMetricsArguments.StatementsLookback,
-			ExcludeCurrentUser: c.args.ExcludeCurrentUser,
-			Logger:             c.opts.Logger,
-		})
-		if err != nil {
-			logStartError(collector.QueryMetricsCollector, "create", err)
-		} else {
-			queryMetricsCollector = qmCollector
-			if err := qmCollector.Start(ctx); err != nil {
-				logStartError(collector.QueryMetricsCollector, "start", err)
-			}
-			inst.collectors = append(inst.collectors, qmCollector)
+	qmCollector, err := collector.NewQueryMetrics(collector.QueryMetricsArguments{
+		DB:                 inst.dbConnection,
+		Registry:           inst.registry,
+		QueryTimeout:       c.args.QueryTimeout,
+		CollectInterval:    c.args.QueryMetricsArguments.CollectInterval,
+		Limit:              c.args.QueryMetricsArguments.StatementsLimit,
+		Lookback:           c.args.QueryMetricsArguments.StatementsLookback,
+		ExcludeCurrentUser: c.args.ExcludeCurrentUser,
+		DiscoverDatabases:  discoverDatabases,
+		ExcludeDatabases:   excludeDatabases,
+		IncludeDatabases:   includeDatabases,
+		Logger:             c.opts.Logger,
+	})
+	if err != nil {
+		logStartError(collector.QueryMetricsCollector, "create", err)
+	} else {
+		queryMetricsCollector = qmCollector
+		if err := qmCollector.Start(ctx); err != nil {
+			logStartError(collector.QueryMetricsCollector, "start", err)
 		}
+		inst.collectors = append(inst.collectors, qmCollector)
 	}
 
 	if collectors[collector.QuerySamplesCollector] {
@@ -1063,6 +1107,7 @@ func (c *Component) startCollectors(ctx context.Context, inst *dbInstance, serve
 			ExcludeUsers:          effectiveExcludeUsers,
 			IncludeUsers:          includeUsers,
 			ExcludeCurrentUser:    c.args.ExcludeCurrentUser,
+			DiscoverDatabases:     discoverDatabases,
 		}
 		if queryMetricsCollector != nil {
 			qsArgs.Tracker = queryMetricsCollector.Tracker()
@@ -1085,6 +1130,9 @@ func (c *Component) startCollectors(ctx context.Context, inst *dbInstance, serve
 			CollectInterval:    c.args.QueryDetailsArguments.CollectInterval,
 			QueryTimeout:       c.args.QueryTimeout,
 			ExcludeCurrentUser: c.args.ExcludeCurrentUser,
+			DiscoverDatabases:  discoverDatabases,
+			ExcludeDatabases:   excludeDatabases,
+			IncludeDatabases:   includeDatabases,
 			EntryHandler:       entryHandler,
 			TableRegistry:      tableRegistry,
 			Logger:             c.opts.Logger,
@@ -1113,6 +1161,9 @@ func (c *Component) startCollectors(ctx context.Context, inst *dbInstance, serve
 			CollectInterval:    c.args.ExplainPlansArguments.CollectInterval,
 			QueryTimeout:       c.args.QueryTimeout,
 			ExcludeCurrentUser: c.args.ExcludeCurrentUser,
+			DiscoverDatabases:  discoverDatabases,
+			ExcludeDatabases:   excludeDatabases,
+			IncludeDatabases:   includeDatabases,
 			EntryHandler:       entryHandler,
 			Logger:             c.opts.Logger,
 		}

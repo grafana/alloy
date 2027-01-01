@@ -3,7 +3,6 @@ package collector
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -389,7 +388,7 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 
 	var cycleErr error
 	for _, db := range databases {
-		conn, err := c.openDatabaseConn(ctx, db)
+		conn, err := openDatabaseConn(ctx, c.dbConnection, c.queryTimeout, db)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
@@ -429,70 +428,6 @@ func (c *SchemaDetails) extractSchema(ctx context.Context) error {
 	c.tableRegistry.PruneDatabases(discovered)
 
 	return cycleErr
-}
-
-// isConnectionLost reports whether conn can no longer be used after err.
-func isConnectionLost(conn *sql.Conn, err error) bool {
-	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) {
-		return true
-	}
-
-	// go-mssqldb can mark the session invalid while returning the original
-	// error. Check that state without issuing another query.
-	rawErr := conn.Raw(func(raw any) error {
-		if validator, ok := raw.(driver.Validator); ok && !validator.IsValid() {
-			return driver.ErrBadConn
-		}
-		return nil
-	})
-	return errors.Is(rawErr, driver.ErrBadConn) || errors.Is(rawErr, sql.ErrConnDone)
-}
-
-// errDatabaseUnreachable marks a failure to obtain a usable connection to the
-// server. Every remaining database in the cycle would fail the same way, so
-// the cycle stops instead of logging one error per database.
-var errDatabaseUnreachable = errors.New("no usable database connection")
-
-// openDatabaseConn returns a connection whose session is switched to db, which
-// the caller must close. A connection serves a single database: USE mutates
-// session state, and a connection lost while reading one database must not
-// prevent the remaining databases from being collected.
-//
-// A lost connection on USE is retried once on another connection, as the
-// pool may hand out an idle connection that the server has already closed.
-// If the retry also draws a closed connection, for example when a server
-// restart left several idle connections behind, the cycle stops. Each lost
-// connection is discarded from the pool when closed, so the next cycle
-// recovers.
-func (c *SchemaDetails) openDatabaseConn(ctx context.Context, db databaseName) (*sql.Conn, error) {
-	var lostErr error
-	for range 2 {
-		var conn *sql.Conn
-		err := withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
-			var err error
-			conn, err = c.dbConnection.Conn(queryCtx)
-			return err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("%w: failed to acquire database connection: %w", errDatabaseUnreachable, err)
-		}
-
-		err = withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
-			_, err := conn.ExecContext(queryCtx, fmt.Sprintf(useDatabaseTemplate, db.quoted))
-			return err
-		})
-		if err == nil {
-			return conn, nil
-		}
-
-		lost := isConnectionLost(conn, err)
-		conn.Close()
-		if !lost {
-			return nil, err
-		}
-		lostErr = err
-	}
-	return nil, fmt.Errorf("%w: connection lost while switching database context: %w", errDatabaseUnreachable, lostErr)
 }
 
 func (c *SchemaDetails) listDatabases(ctx context.Context) ([]databaseName, error) {

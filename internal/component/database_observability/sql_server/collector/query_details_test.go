@@ -1,9 +1,11 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"database/sql/driver"
 	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -24,6 +26,10 @@ type fakeTracker struct {
 
 func (f fakeTracker) GetQueryHashes(database string) []string {
 	return f.hashes[database]
+}
+
+func (f fakeTracker) GetTrackedQueries() map[string][]string {
+	return f.hashes
 }
 
 func trackerFor(hashes ...string) QueryTracker {
@@ -220,6 +226,65 @@ func TestQueryDetails_ReadsPlanCacheOnReadOnlyReplica(t *testing.T) {
 	entries := lokiClient.Received()
 	require.Equal(t, model.LabelSet{"op": database_observability.OP_QUERY_ASSOCIATION}, entries[0].Labels)
 	require.Equal(t, `level="info" database="books_store" query_hash="0011223344556677" querytext="SELECT title FROM books WHERE id = @id"`, entries[0].Line)
+}
+
+func TestQueryDetails_DiscoveryReadsEachDatabase(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	lokiClient := loki.NewCollectingHandler()
+	defer lokiClient.Stop()
+
+	const otherHash = "aabbccddeeff0011"
+	otherHashBytes := []byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11}
+	var logs bytes.Buffer
+	c, err := NewQueryDetails(QueryDetailsArguments{
+		DB:                db,
+		CollectInterval:   time.Minute,
+		EntryHandler:      lokiClient,
+		Tracker:           fakeTracker{hashes: map[string][]string{"db_a": {testHash}, "db_b": {otherHash}}},
+		DiscoverDatabases: true,
+		Logger:            slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	require.NoError(t, err)
+
+	expectDatabaseQueryText := func(database, hash string, hashBytes []byte) {
+		query, args, err := buildQueryTextStatement([]string{hash}, false)
+		require.NoError(t, err)
+		expectUseDatabase(mock, database)
+		expectDatabaseQueryStoreState(mock, database, "READ_WRITE")
+		mock.ExpectQuery(query).WithArgs(namedArgs(args)...).RowsWillBeClosed().
+			WillReturnRows(mockQueryTextRows([]driver.Value{hashBytes, "SELECT 1"}))
+	}
+
+	// db_c has no tracked queries, so it isn't switched to or inspected.
+	expectListDatabases(mock, "db_a", "db_b", "db_c")
+	expectDatabaseQueryText("db_a", testHash, queryHashBytes)
+	expectDatabaseQueryText("db_b", otherHash, otherHashBytes)
+	require.NoError(t, c.collect(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.NotContains(t, logs.String(), "db_c")
+
+	require.Eventually(t, func() bool { return len(lokiClient.Received()) == 2 }, 5*time.Second, 20*time.Millisecond)
+	entries := lokiClient.Received()
+	require.Equal(t, `level="info" database="db_a" query_hash="0011223344556677" querytext="SELECT ?"`, entries[0].Line)
+	require.Equal(t, `level="info" database="db_b" query_hash="aabbccddeeff0011" querytext="SELECT ?"`, entries[1].Line)
+
+	// db_b's Query Store becomes unreadable: its throttle state is kept, so
+	// its query isn't emitted again as soon as it's readable.
+	expectListDatabases(mock, "db_a", "db_b")
+	expectDatabaseQueryText("db_a", testHash, queryHashBytes)
+	expectUseDatabase(mock, "db_b")
+	expectDatabaseQueryStoreState(mock, "db_b", "OFF")
+	require.NoError(t, c.collect(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	require.Contains(t, c.lastEmittedAt, queryMetricsKey{database: "db_a", queryHash: testHash})
+	require.Contains(t, c.lastEmittedAt, queryMetricsKey{database: "db_b", queryHash: otherHash})
+	require.Len(t, lokiClient.Received(), 2)
 }
 
 func TestQueryDetailsMarksUpdateAliasAsNotValidated(t *testing.T) {

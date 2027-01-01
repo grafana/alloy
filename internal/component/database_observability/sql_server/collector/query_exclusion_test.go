@@ -46,7 +46,7 @@ func TestQueryCollectorsExcludeCurrentUser(t *testing.T) {
 			defer raw.Close()
 			db := raw
 			logger := util.TestAlloyLogger(t).Slog()
-			tracker := trackerFor(testHash)
+			tracker := sampleTrackerFor(testHash)
 			var collect func(context.Context) error
 			var query string
 			var args []any

@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/alloy/internal/service/cluster"
 	http_service "github.com/grafana/alloy/internal/service/http"
 	"github.com/grafana/alloy/syntax"
+	"github.com/grafana/alloy/syntax/alloytypes"
 )
 
 func Test_addLokiLabels(t *testing.T) {
@@ -270,16 +271,31 @@ func TestQueryTimeout(t *testing.T) {
 	})
 }
 
-func TestQueryMetricsEnabledByDefault(t *testing.T) {
-	var args Arguments
-	args.SetToDefault()
+func TestQueryMetricsCannotBeDisabled(t *testing.T) {
+	var gotExports cmp.Exports
 
-	collectors := enableOrDisableCollectors(args)
-	assert.True(t, collectors[collector.QueryMetricsCollector])
+	args := clusteringTestArgs()
+	args.Clustering.Enabled = false
+	args.Databases = args.Databases[:1]
+	require.Contains(t, args.DisableCollectors, collector.QueryMetricsCollector)
 
-	args.DisableCollectors = []string{collector.QueryMetricsCollector}
-	collectors = enableOrDisableCollectors(args)
-	assert.False(t, collectors[collector.QueryMetricsCollector])
+	c, err := newComponent(clusteringTestOptions(t, &fakeCluster{ready: true}, &gotExports), args, func(_ string, _ string) (*sql.DB, error) {
+		return clusteringTestMockDB(t, "system-a"), nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		c.mut.Lock()
+		defer c.mut.Unlock()
+		c.stopInstances(c.loadInstances())
+	})
+
+	instances := c.loadInstances()
+	require.Len(t, instances, 1)
+	var names []string
+	for _, col := range instances[0].collectors {
+		names = append(names, col.Name())
+	}
+	assert.Contains(t, names, collector.QueryMetricsCollector)
 }
 
 func TestServerMetricsEnabledByDefault(t *testing.T) {
@@ -365,12 +381,11 @@ func TestValidateQueryMetrics(t *testing.T) {
 		require.ErrorContains(t, args.Validate(), "query_metrics.statements_lookback")
 	})
 
-	t.Run("invalid values are ignored when the collector is disabled", func(t *testing.T) {
+	t.Run("invalid values are rejected even when listed in disable_collectors", func(t *testing.T) {
 		args := base()
 		args.DisableCollectors = []string{collector.QueryMetricsCollector}
 		args.QueryMetricsArguments.StatementsLimit = 0
-		args.QueryMetricsArguments.StatementsLookback = 0
-		require.NoError(t, args.Validate())
+		require.ErrorContains(t, args.Validate(), "query_metrics.statements_limit")
 	})
 }
 
@@ -856,14 +871,56 @@ func TestValidateDatabaseInstance(t *testing.T) {
 		require.ErrorContains(t, args.Validate(), `duplicate database_instance block label "one"`)
 	})
 
-	t.Run("database_instance blocks resolving to the same server are rejected", func(t *testing.T) {
-		args := Arguments{
-			Databases: []DatabaseArguments{
-				{Name: "one", DataSourceName: "sqlserver://user:pass@same-host:1433?database=same-db"},
-				{Name: "two", DataSourceName: "sqlserver://user:pass@same-host:1433?database=same-db"},
+	t.Run("database_instance blocks for the same server are rejected", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			dsns    [2]string
+			wantErr string
+		}{
+			{
+				name:    "different databases on one server",
+				dsns:    [2]string{"sqlserver://user:pass@same-host:1433?database=orders", "sqlserver://user:pass@SAME-HOST?database=billing"},
+				wantErr: `database_instance blocks "one" and "two" resolve to the same server "same-host:1433": use one database_instance block per server, with discover_databases = true to monitor all of its databases; on Azure SQL Database, where discover_databases has no effect, connect to each database through its logical server host name, such as <server>.database.windows.net, instead of a custom DNS name, an IP address, or a failover group listener`,
+			},
+			{
+				name:    "named instance with an explicit port and the same host and port",
+				dsns:    [2]string{`server=same-host\SQLEXPRESS;port=1433;user id=user;password=pass;database=orders`, "sqlserver://user:pass@same-host:1433?database=billing"},
+				wantErr: `database_instance blocks "one" and "two" resolve to the same server "same-host:1433": use one database_instance block per server, with discover_databases = true to monitor all of its databases; on Azure SQL Database, where discover_databases has no effect, connect to each database through its logical server host name, such as <server>.database.windows.net, instead of a custom DNS name, an IP address, or a failover group listener`,
+			},
+			{
+				name:    "the same azure sql database",
+				dsns:    [2]string{"sqlserver://user:pass@shop.database.windows.net?database=orders", "sqlserver://user:pass@SHOP.database.windows.net:1433?database=ORDERS"},
+				wantErr: `database_instance blocks "one" and "two" select the same Azure SQL Database "shop.database.windows.net:1433/orders": use one database_instance block per database`,
 			},
 		}
-		require.ErrorContains(t, args.Validate(), `resolve to the same server`)
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				args := Arguments{
+					Databases: []DatabaseArguments{
+						{Name: "one", DataSourceName: alloytypes.Secret(tt.dsns[0])},
+						{Name: "two", DataSourceName: alloytypes.Secret(tt.dsns[1])},
+					},
+				}
+				require.EqualError(t, args.Validate(), tt.wantErr)
+			})
+		}
+	})
+
+	t.Run("database_instance blocks for different azure sql databases on one logical server are valid", func(t *testing.T) {
+		cfg := `
+		forward_to = []
+		discover_databases = true
+		database_instance "orders" {
+			data_source_name = "sqlserver://user:pass@shop.database.windows.net?database=orders"
+		}
+		database_instance "billing" {
+			data_source_name = "sqlserver://user:pass@shop.database.windows.net?database=billing"
+		}
+		`
+		var args Arguments
+		require.NoError(t, syntax.Unmarshal([]byte(cfg), &args))
+		require.NoError(t, args.Validate())
+		assert.True(t, args.DiscoverDatabases)
 	})
 
 	t.Run("database_instance blocks for named instances on the same host are valid", func(t *testing.T) {
@@ -1053,6 +1110,68 @@ func TestInstanceKey(t *testing.T) {
 	})
 }
 
+func TestServerKey(t *testing.T) {
+	tests := []struct {
+		name     string
+		dsn      string
+		expected string
+	}{
+		{
+			name:     "default port",
+			dsn:      "sqlserver://user:pass@products-db?database=products",
+			expected: "products-db:1433",
+		},
+		{
+			name:     "host and instance compare case-insensitively",
+			dsn:      `server=Products-DB\SQLExpress;user id=user;password=pass;database=products`,
+			expected: `products-db\sqlexpress`,
+		},
+		{
+			name:     "named instance with explicit port is keyed by the port",
+			dsn:      `server=products-db\SQLEXPRESS;port=1434;user id=user;password=pass;database=products`,
+			expected: "products-db:1434",
+		},
+		{
+			name:     "azure sql database public endpoint",
+			dsn:      "sqlserver://user:pass@orders.database.windows.net?database=Orders",
+			expected: "orders.database.windows.net:1433/orders",
+		},
+		{
+			name:     "azure sql database private endpoint",
+			dsn:      "sqlserver://user:pass@orders.privatelink.database.windows.net?database=orders",
+			expected: "orders.privatelink.database.windows.net:1433/orders",
+		},
+		{
+			name:     "azure sql database in the us government cloud",
+			dsn:      "sqlserver://user:pass@orders.database.usgovcloudapi.net?database=orders",
+			expected: "orders.database.usgovcloudapi.net:1433/orders",
+		},
+		{
+			name:     "azure sql database in the china cloud",
+			dsn:      "sqlserver://user:pass@orders.database.chinacloudapi.cn?database=orders",
+			expected: "orders.database.chinacloudapi.cn:1433/orders",
+		},
+		{
+			name:     "azure sql managed instance private endpoint",
+			dsn:      "sqlserver://user:pass@orders-mi.0a1b2c3d4e5f.database.windows.net?database=orders",
+			expected: "orders-mi.0a1b2c3d4e5f.database.windows.net:1433",
+		},
+		{
+			name:     "azure sql managed instance public endpoint",
+			dsn:      "sqlserver://user:pass@orders-mi.public.0a1b2c3d4e5f.database.windows.net:3342?database=orders",
+			expected: "orders-mi.public.0a1b2c3d4e5f.database.windows.net:3342",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := serverKey(tt.dsn)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, got)
+		})
+	}
+}
+
 // testGetServiceData stubs the services the component requests: HTTP service
 // data and a single-node mock cluster.
 func testGetServiceData(name string) (any, error) {
@@ -1087,8 +1206,8 @@ func (f *fakeCluster) Ready() bool { return f.ready }
 func (f *fakeCluster) Enabled() bool { return !f.disabled }
 
 var (
-	clusterKeyDB1 = shard.StringKey("127.0.0.1:1433/db1")
-	clusterKeyDB2 = shard.StringKey("127.0.0.1:1433/db2")
+	clusterKeyDB1 = shard.StringKey("127.0.0.1:1433")
+	clusterKeyDB2 = shard.StringKey("127.0.0.2:1433")
 )
 
 func clusteringTestOptions(t *testing.T, fake *fakeCluster, gotExports *cmp.Exports) cmp.Options {
@@ -1107,26 +1226,29 @@ func clusteringTestOptions(t *testing.T, fake *fakeCluster, gotExports *cmp.Expo
 	}
 }
 
-// clusteringTestArgs returns a two-database config with all collectors
-// disabled (so connecting needs nothing beyond a ping and the server-info
-// query) and clustering enabled.
+// clusteringTestArgs returns a two-database config with every collector that
+// can be disabled disabled (so connecting needs nothing beyond a ping and the
+// server-info query) and clustering enabled.
 func clusteringTestArgs() Arguments {
 	return Arguments{
 		Databases: []DatabaseArguments{
 			{Name: "db1", DataSourceName: "sqlserver://user:pass@127.0.0.1:1433?database=db1"},
-			{Name: "db2", DataSourceName: "sqlserver://user:pass@127.0.0.1:1433?database=db2"},
+			{Name: "db2", DataSourceName: "sqlserver://user:pass@127.0.0.2:1433?database=db2"},
 		},
-		QueryTimeout:         10 * time.Second,
-		DisableCollectors:    []string{"schema_details", "server_configuration", "server_metrics", "query_metrics", "query_samples", "query_details", "explain_plans"},
-		Clustering:           cluster.ComponentBlock{Enabled: true},
-		HealthCheckArguments: HealthCheckArguments{CollectInterval: 1 * time.Hour},
+		QueryTimeout:          10 * time.Second,
+		DisableCollectors:     []string{"schema_details", "server_configuration", "server_metrics", "query_metrics", "query_samples", "query_details", "explain_plans"},
+		Clustering:            cluster.ComponentBlock{Enabled: true},
+		QueryMetricsArguments: defaultArguments().QueryMetricsArguments,
+		HealthCheckArguments:  HealthCheckArguments{CollectInterval: 1 * time.Hour},
 	}
 }
 
 // clusteringTestMockDB returns a *sql.DB that satisfies exactly what
-// connectAndStartCollectors needs when every collector is disabled: a
-// successful ping and the server-info query. The always-on ConnectionInfo
-// collector issues no queries of its own.
+// connectAndStartCollectors needs when every collector that can be disabled
+// is disabled: a successful ping and the server-info query. The always-on
+// ConnectionInfo collector issues no queries of its own. The statements of
+// the always-on query_metrics and health_check collectors run in the
+// background and aren't expected, so they fail and are only logged.
 func clusteringTestMockDB(t *testing.T, serverName string) *sql.DB {
 	return componentTestMockDB(t, serverName, nil)
 }
@@ -1175,9 +1297,10 @@ func TestSqlServer_NamedInstancesHaveDistinctServerIDs(t *testing.T) {
 			{Name: "one", DataSourceName: "sqlserver://user:pass@same-host/INST_ONE?database=db1"},
 			{Name: "two", DataSourceName: "sqlserver://user:pass@same-host/INST_TWO?database=db1"},
 		},
-		QueryTimeout:         10 * time.Second,
-		DisableCollectors:    []string{"schema_details", "server_configuration", "server_metrics", "query_metrics", "query_samples", "query_details", "explain_plans"},
-		HealthCheckArguments: HealthCheckArguments{CollectInterval: 1 * time.Hour},
+		QueryTimeout:          10 * time.Second,
+		DisableCollectors:     []string{"schema_details", "server_configuration", "server_metrics", "query_metrics", "query_samples", "query_details", "explain_plans"},
+		QueryMetricsArguments: defaultArguments().QueryMetricsArguments,
+		HealthCheckArguments:  HealthCheckArguments{CollectInterval: 1 * time.Hour},
 	}
 	require.NoError(t, args.Validate())
 
@@ -1292,6 +1415,30 @@ func TestSqlServer_Clustering_DistributesDatabases(t *testing.T) {
 	assert.Equal(t, "127.0.0.1:1433/db1", instance)
 }
 
+func TestSqlServer_Clustering_AzureSQLDatabasesAreOwnedIndependently(t *testing.T) {
+	fake := &fakeCluster{ready: true, owned: map[shard.Key]bool{
+		shard.StringKey("shop.database.windows.net:1433/orders"):  true,
+		shard.StringKey("shop.database.windows.net:1433/billing"): false,
+	}}
+	var gotExports cmp.Exports
+
+	args := clusteringTestArgs()
+	args.Databases = []DatabaseArguments{
+		{Name: "orders", DataSourceName: "sqlserver://user:pass@shop.database.windows.net?database=orders"},
+		{Name: "billing", DataSourceName: "sqlserver://user:pass@shop.database.windows.net?database=billing"},
+	}
+	require.NoError(t, args.Validate())
+
+	c, err := newComponent(clusteringTestOptions(t, fake, &gotExports), args, func(_ string, _ string) (*sql.DB, error) {
+		return clusteringTestMockDB(t, "shop"), nil
+	})
+	require.NoError(t, err)
+
+	instances := c.loadInstances()
+	require.Len(t, instances, 1)
+	assert.Equal(t, "shop.database.windows.net:1433/orders", instances[0].instanceKey)
+}
+
 func TestSqlServer_Clustering_NotReadyOwnsNothing(t *testing.T) {
 	// The hash owns both databases, so only the readiness gate can produce
 	// zero instances: this pins the Ready() check specifically.
@@ -1367,14 +1514,14 @@ func TestSqlServer_Clustering_ReconcileOnOwnershipChange(t *testing.T) {
 
 	after = c.loadInstances()
 	require.Len(t, after, 1)
-	assert.Equal(t, "127.0.0.1:1433/db2", after[0].instanceKey)
+	assert.Equal(t, "127.0.0.2:1433/db2", after[0].instanceKey)
 	assert.Empty(t, before[0].collectors)
 
 	exported, ok := gotExports.(Exports)
 	require.True(t, ok)
 	require.Len(t, exported.Targets, 1)
 	instance, _ := exported.Targets[0].Get("instance")
-	assert.Equal(t, "127.0.0.1:1433/db2", instance)
+	assert.Equal(t, "127.0.0.2:1433/db2", instance)
 }
 
 func TestSqlServer_Clustering_NotifyClusterChange(t *testing.T) {
@@ -1406,7 +1553,7 @@ func TestSqlServer_Clustering_NotifyClusterChange(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		instances := c.loadInstances()
-		return len(instances) == 1 && instances[0].instanceKey == "127.0.0.1:1433/db2"
+		return len(instances) == 1 && instances[0].instanceKey == "127.0.0.2:1433/db2"
 	}, 5*time.Second, 10*time.Millisecond)
 
 	cancel()
@@ -1418,7 +1565,7 @@ func TestSqlServer_Clustering_NotifyClusterChange(t *testing.T) {
 }
 
 func TestSqlServer_Clustering_UpdateRecomputesOwnership(t *testing.T) {
-	clusterKeyDB3 := shard.StringKey("127.0.0.1:1433/db3")
+	clusterKeyDB3 := shard.StringKey("127.0.0.3:1433")
 	fake := &fakeCluster{ready: true, owned: map[shard.Key]bool{clusterKeyDB1: true, clusterKeyDB2: false, clusterKeyDB3: true}}
 	var gotExports cmp.Exports
 
@@ -1435,13 +1582,13 @@ func TestSqlServer_Clustering_UpdateRecomputesOwnership(t *testing.T) {
 
 	// A config reload re-applies the ownership filter to the new database set.
 	args := clusteringTestArgs()
-	args.Databases = append(args.Databases, DatabaseArguments{Name: "db3", DataSourceName: "sqlserver://user:pass@127.0.0.1:1433?database=db3"})
+	args.Databases = append(args.Databases, DatabaseArguments{Name: "db3", DataSourceName: "sqlserver://user:pass@127.0.0.3:1433?database=db3"})
 	require.NoError(t, c.Update(args))
 
 	instances := c.loadInstances()
 	require.Len(t, instances, 2)
 	assert.ElementsMatch(t,
-		[]string{"127.0.0.1:1433/db1", "127.0.0.1:1433/db3"},
+		[]string{"127.0.0.1:1433/db1", "127.0.0.3:1433/db3"},
 		[]string{instances[0].instanceKey, instances[1].instanceKey})
 }
 
@@ -1513,14 +1660,15 @@ func TestSqlServer_Clustering_ClusterServiceDisabledOwnsEverything(t *testing.T)
 func TestSqlServer_Clustering_SingleDatabaseStandby(t *testing.T) {
 	// The single-DSN form participates in clustering too: a node that
 	// doesn't own the database goes standby instead of collecting.
-	fake := &fakeCluster{ready: true, owned: map[shard.Key]bool{shard.StringKey("127.0.0.1:1433/db"): false}}
+	fake := &fakeCluster{ready: true, owned: map[shard.Key]bool{shard.StringKey("127.0.0.1:1433"): false}}
 	var gotExports cmp.Exports
 
 	args := Arguments{
-		DataSourceName:    "sqlserver://user:pass@127.0.0.1:1433?database=db",
-		QueryTimeout:      10 * time.Second,
-		Clustering:        cluster.ComponentBlock{Enabled: true},
-		DisableCollectors: []string{"schema_details", "server_configuration", "server_metrics", "query_metrics", "query_samples", "query_details", "explain_plans"},
+		DataSourceName:        "sqlserver://user:pass@127.0.0.1:1433?database=db",
+		QueryTimeout:          10 * time.Second,
+		Clustering:            cluster.ComponentBlock{Enabled: true},
+		DisableCollectors:     []string{"schema_details", "server_configuration", "server_metrics", "query_metrics", "query_samples", "query_details", "explain_plans"},
+		QueryMetricsArguments: defaultArguments().QueryMetricsArguments,
 	}
 
 	c, err := newComponent(clusteringTestOptions(t, fake, &gotExports), args, func(_ string, _ string) (*sql.DB, error) {

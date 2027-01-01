@@ -37,8 +37,8 @@ func expectQueryStoreState(mock sqlmock.Sqlmock, dbName, actualState string) {
 
 func expectQueryStoreStateWithReason(mock sqlmock.Sqlmock, dbName, actualState string, readonlyReason driver.Value) {
 	mock.ExpectQuery(selectQueryStoreState).WithoutArgs().RowsWillBeClosed().WillReturnRows(
-		sqlmock.NewRows([]string{"", "actual_state_desc", "query_capture_mode_desc", "readonly_reason", "replica_roles_supported", "clouddb_internal_queries_supported"}).
-			AddRow(dbName, actualState, "ALL", readonlyReason, false, false),
+		sqlmock.NewRows(queryStoreStateColumns).
+			AddRow(dbName, testDatabaseID, actualState, "ALL", readonlyReason, false, false),
 	)
 }
 

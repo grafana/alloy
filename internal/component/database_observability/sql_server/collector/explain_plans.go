@@ -32,18 +32,21 @@ type ExplainPlansArguments struct {
 	// query_metrics is disabled, in which case explain_plans has no bounded
 	// candidate set to work from and no-ops every cycle, mirroring
 	// query_details's existing dependency on the same tracker.
-	Tracker      QueryTracker
-	EntryHandler loki.EntryHandler
+	Tracker           QueryTracker
+	DiscoverDatabases bool
+	ExcludeDatabases  []string
+	IncludeDatabases  []string
+	EntryHandler      loki.EntryHandler
 
 	Logger *slog.Logger
 }
 
 type ExplainPlans struct {
-	dbConnection       *sql.DB
 	collectInterval    time.Duration
 	queryTimeout       time.Duration
 	excludeCurrentUser bool
 	tracker            QueryTracker
+	databases          *queryStoreDatabases
 	entryHandler       loki.EntryHandler
 
 	// lastEmittedAt/lastEmittedHash gate emission: a plan is only logged again
@@ -65,18 +68,27 @@ type ExplainPlans struct {
 }
 
 func NewExplainPlans(args ExplainPlansArguments) (*ExplainPlans, error) {
+	logger := args.Logger.With("collector", ExplainPlansCollector)
+	queryTimeout := queryTimeoutOrDefault(args.QueryTimeout)
 	return &ExplainPlans{
-		dbConnection:       args.DB,
 		collectInterval:    args.CollectInterval,
-		queryTimeout:       queryTimeoutOrDefault(args.QueryTimeout),
+		queryTimeout:       queryTimeout,
 		excludeCurrentUser: args.ExcludeCurrentUser,
 		tracker:            args.Tracker,
-		entryHandler:       args.EntryHandler,
-		lastEmittedAt:      map[queryMetricsKey]time.Time{},
-		lastEmittedHash:    map[queryMetricsKey]string{},
-		now:                time.Now,
-		logger:             args.Logger.With("collector", ExplainPlansCollector),
-		running:            atomic.NewBool(false),
+		databases: newQueryStoreDatabases(queryStoreDatabasesArguments{
+			DB:               args.DB,
+			QueryTimeout:     queryTimeout,
+			Discover:         args.DiscoverDatabases,
+			ExcludeDatabases: args.ExcludeDatabases,
+			IncludeDatabases: args.IncludeDatabases,
+			Logger:           logger,
+		}),
+		entryHandler:    args.EntryHandler,
+		lastEmittedAt:   map[queryMetricsKey]time.Time{},
+		lastEmittedHash: map[queryMetricsKey]string{},
+		now:             time.Now,
+		logger:          logger,
+		running:         atomic.NewBool(false),
 	}, nil
 }
 
@@ -132,16 +144,30 @@ func (c *ExplainPlans) collect(ctx context.Context) error {
 		return nil
 	}
 
-	target, ok := checkQueryStoreState(ctx, c.dbConnection, c.queryTimeout, c.logger)
-	if !ok {
+	// seen collects every (database, query_hash) handled this cycle, and read
+	// the databases whose plans were read completely this cycle.
+	seen := map[queryMetricsKey]struct{}{}
+	read := map[string]struct{}{}
+	_, err := c.databases.forEach(ctx, trackedDatabases(c.tracker), func(ctx context.Context, q queryer, target queryStoreTarget) error {
+		if err := c.collectDatabase(ctx, q, target, seen); err != nil {
+			return err
+		}
+		read[target.database] = struct{}{}
 		return nil
-	}
+	})
+
+	c.pruneStale(read, seen)
+	return err
+}
+
+// collectDatabase emits the plans of the tracked queries of the database
+// selected on q, adding every query it handles to seen.
+func (c *ExplainPlans) collectDatabase(ctx context.Context, q queryer, target queryStoreTarget, seen map[queryMetricsKey]struct{}) error {
 	database := target.database
 
 	hashes := c.tracker.GetQueryHashes(database)
 	if len(hashes) == 0 {
 		// query_metrics is enabled but nothing is tracked yet: emit nothing.
-		c.pruneStale(nil)
 		return nil
 	}
 
@@ -155,11 +181,10 @@ func (c *ExplainPlans) collect(ctx context.Context) error {
 	}
 
 	now := c.now()
-	seen := map[queryMetricsKey]struct{}{}
 	found := map[string]struct{}{}
 
 	err = withQueryTimeout(ctx, c.queryTimeout, func(queryCtx context.Context) error {
-		rs, err := c.dbConnection.QueryContext(queryCtx, query, args...)
+		rs, err := q.QueryContext(queryCtx, query, args...)
 		if err != nil {
 			return fmt.Errorf("failed to fetch explain plans: %w", err)
 		}
@@ -209,8 +234,6 @@ func (c *ExplainPlans) collect(ctx context.Context) error {
 		seen[key] = struct{}{}
 		c.maybeEmitSkip(now, key, hash, database, missingPlanReason)
 	}
-
-	c.pruneStale(seen)
 	return nil
 }
 
@@ -287,12 +310,10 @@ func (c *ExplainPlans) recordEmission(key queryMetricsKey, hash string, now time
 
 // pruneStale drops gate state for keys that were not observed this cycle,
 // i.e. hashes query_metrics is no longer tracking.
-func (c *ExplainPlans) pruneStale(seen map[queryMetricsKey]struct{}) {
-	for key := range c.lastEmittedAt {
-		if _, ok := seen[key]; !ok {
-			delete(c.lastEmittedAt, key)
-			delete(c.lastEmittedHash, key)
-		}
+func (c *ExplainPlans) pruneStale(read map[string]struct{}, seen map[queryMetricsKey]struct{}) {
+	for _, key := range staleQueryKeys(c.lastEmittedAt, c.tracker, read, seen) {
+		delete(c.lastEmittedAt, key)
+		delete(c.lastEmittedHash, key)
 	}
 }
 
