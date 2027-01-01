@@ -1,6 +1,7 @@
 package pipelinetest
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,7 +12,12 @@ import (
 )
 
 func TestPipelines(t *testing.T) {
-	entries, err := os.ReadDir("tests")
+	runPipelineTests(t, "tests")
+}
+
+// runPipelineTests runs the test.yaml in each subdirectory of dir.
+func runPipelineTests(t *testing.T, dir string) {
+	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 
 	for _, entry := range entries {
@@ -20,7 +26,7 @@ func TestPipelines(t *testing.T) {
 		}
 
 		name := entry.Name()
-		path := filepath.Join("tests", name, "test.yaml")
+		path := filepath.Join(dir, name, "test.yaml")
 
 		_, err := os.Stat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -29,12 +35,17 @@ func TestPipelines(t *testing.T) {
 		require.NoError(t, err)
 
 		t.Run(name, func(t *testing.T) {
+			// The zero value means go test has no deadline.
+			deadline, _ := t.Deadline()
+
 			bb, err := os.ReadFile(path)
 			require.NoError(t, err)
 
 			var schema TestSchema
-			require.NoError(t, yaml.Unmarshal(bb, &schema))
-			require.NoError(t, RunTest(t.Context(), schema, TestConfig{DataPath: t.TempDir()}))
+			dec := yaml.NewDecoder(bytes.NewReader(bb))
+			dec.KnownFields(true)
+			require.NoError(t, dec.Decode(&schema))
+			require.NoError(t, RunTest(t.Context(), schema, TestConfig{DataPath: t.TempDir(), WorkDir: t.TempDir(), Deadline: deadline}))
 		})
 	}
 }
