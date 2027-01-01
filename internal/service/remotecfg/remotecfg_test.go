@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.uber.org/atomic"
@@ -614,7 +615,9 @@ func (env *testEnvironment) Run(ctx context.Context) error {
 	return env.svc.Run(ctx, fakeHost{})
 }
 
-type fakeHost struct{}
+type fakeHost struct {
+	controller service.Controller
+}
 
 var _ service.Host = (fakeHost{})
 
@@ -633,6 +636,10 @@ func (fakeHost) GetServiceConsumers(_ string) []service.Consumer { return nil }
 func (fakeHost) GetService(_ string) (service.Service, bool)     { return nil, false }
 
 func (f fakeHost) NewController(id string) (service.Controller, error) {
+	if f.controller != nil {
+		return f.controller, nil
+	}
+
 	logger, _ := logging.New(io.Discard, logging.DefaultOptions)
 	ctrl, err := alloy_runtime.New(alloy_runtime.Options{
 		ControllerID:    ServiceName,
@@ -934,6 +941,42 @@ func TestEffectiveConfigInGetConfig(t *testing.T) {
 	captureMutex.Unlock()
 	assert.NotNil(t, captured, "effective config should be sent after change")
 	assert.Equal(t, []byte("updated running config"), captured.ConfigMap.ConfigMap[""].Body)
+}
+
+type blockingController struct {
+	service.Controller
+	release <-chan struct{}
+}
+
+func (c blockingController) Run(ctx context.Context) {
+	<-ctx.Done()
+	<-c.release
+}
+
+func TestRunWaitsForControllerShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &mockCollectorClient{
+			getConfigFunc: buildGetConfigHandler("", "", false),
+		}
+		env := newTestEnvironment(t, client)
+		require.NoError(t, env.ApplyConfig(`url = "https://example.com/"`))
+
+		// Hold the controller in Run while the service handles cancellation.
+		release := make(chan struct{})
+		host := fakeHost{controller: blockingController{release: release}}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- env.svc.Run(ctx, host) }()
+		synctest.Wait()
+
+		cancel()
+		synctest.Wait()
+		assert.Equal(t, int32(1), client.unregisterCallCount.Load())
+		assert.Empty(t, done, "service returned before the controller finished shutting down")
+
+		close(release)
+		require.NoError(t, <-done)
+	})
 }
 
 func TestUnregisterCollectorOnShutdown(t *testing.T) {
