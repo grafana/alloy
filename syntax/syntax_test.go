@@ -3,6 +3,8 @@ package syntax_test
 import (
 	"fmt"
 	"os"
+	"reflect"
+	"testing"
 
 	"github.com/grafana/alloy/syntax"
 )
@@ -125,6 +127,35 @@ func ExampleMarshal() {
 	// Output:
 	// name = "John Doe"
 	// age  = 43
+}
+
+func TestObjectKeysDecodeEscapesAndRoundTrip(t *testing.T) {
+	const src = "x = { \"a\\\"b\" = 1, \"tab\\there\" = 2, \"\\u00e9\" = 3, \"\" = 4 }\n"
+	want := map[string]int{"a\"b": 1, "tab\there": 2, "é": 3, "": 4}
+	var cfg struct {
+		X map[string]int `alloy:"x,attr"`
+	}
+
+	if err := syntax.Unmarshal([]byte(src), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cfg.X, want) {
+		t.Fatalf("decoded keys = %#v, want %#v", cfg.X, want)
+	}
+
+	encoded, err := syntax.MarshalValue(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTripped struct {
+		X map[string]int `alloy:"x,attr"`
+	}
+	if err := syntax.Unmarshal([]byte("x = "+string(encoded)), &roundTripped); err != nil {
+		t.Fatalf("unmarshaling %q: %v", encoded, err)
+	}
+	if !reflect.DeepEqual(roundTripped.X, want) {
+		t.Fatalf("round-tripped keys = %#v, want %#v", roundTripped.X, want)
+	}
 }
 
 func ExampleMarshalValue() {
