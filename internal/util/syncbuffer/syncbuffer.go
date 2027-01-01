@@ -16,7 +16,7 @@ func (sb *Buffer) Bytes() []byte {
 	sb.mut.RLock()
 	defer sb.mut.RUnlock()
 
-	return sb.buf.Bytes()
+	return bytes.Clone(sb.buf.Bytes())
 }
 
 func (sb *Buffer) Write(p []byte) (n int, err error) {
