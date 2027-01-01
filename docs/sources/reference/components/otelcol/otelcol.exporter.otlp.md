@@ -183,7 +183,12 @@ The following fields are exported and can be referenced by other components:
 |---------|--------------------|------------------------------------------------------------------|
 | `input` | `otelcol.Consumer` | A value that other components can use to send telemetry data to. |
 
-`input` accepts `otelcol.Consumer` data for any telemetry signal (metrics, logs, or traces).
+`input` accepts `otelcol.Consumer` data for metrics, logs, and traces.
+`input` also accepts profiles as an [experimental][] feature.
+To send profiles, set the `stability.level` [flag][] to `experimental`.
+
+[experimental]: https://grafana.com/docs/release-life-cycle/
+[flag]: https://grafana.com/docs/alloy/<ALLOY_VERSION>/reference/cli/run/
 
 ## Component health
 

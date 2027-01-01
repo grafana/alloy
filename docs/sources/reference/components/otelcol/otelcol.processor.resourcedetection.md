@@ -215,7 +215,7 @@ When `max_elapsed_time` is `"0s"`, `timeout` bounds the whole detection instead,
 
 {{< badge text="Required" >}}
 
-{{< docs/shared lookup="reference/components/output-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
+{{< docs/shared lookup="reference/components/output-block-with-profiles.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 ### `akamai`
 
@@ -1315,11 +1315,8 @@ The following fields are exported and can be referenced by other components:
 | ------- | ------------------ | ---------------------------------------------------------------- |
 | `input` | `otelcol.Consumer` | A value that other components can use to send telemetry data to. |
 
-`input` accepts `otelcol.Consumer` OTLP-formatted data for any telemetry signal of these types:
-
-- logs
-- metrics
-- traces
+`input` accepts metrics, logs, and traces.
+To receive profiles, set the `stability.level` flag to `experimental` and configure `output.profiles` with at least one downstream consumer.
 
 ## Component health
 

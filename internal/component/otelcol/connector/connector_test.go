@@ -8,15 +8,16 @@ import (
 
 func TestConnectorTypesAreDistinctBits(t *testing.T) {
 	types := map[string]int{
-		"ConnectorTracesToTraces":   ConnectorTracesToTraces,
-		"ConnectorTracesToMetrics":  ConnectorTracesToMetrics,
-		"ConnectorTracesToLogs":     ConnectorTracesToLogs,
-		"ConnectorMetricsToTraces":  ConnectorMetricsToTraces,
-		"ConnectorMetricsToMetrics": ConnectorMetricsToMetrics,
-		"ConnectorMetricsToLogs":    ConnectorMetricsToLogs,
-		"ConnectorLogsToTraces":     ConnectorLogsToTraces,
-		"ConnectorLogsToMetrics":    ConnectorLogsToMetrics,
-		"ConnectorLogsToLogs":       ConnectorLogsToLogs,
+		"ConnectorTracesToTraces":    ConnectorTracesToTraces,
+		"ConnectorTracesToMetrics":   ConnectorTracesToMetrics,
+		"ConnectorTracesToLogs":      ConnectorTracesToLogs,
+		"ConnectorMetricsToTraces":   ConnectorMetricsToTraces,
+		"ConnectorMetricsToMetrics":  ConnectorMetricsToMetrics,
+		"ConnectorMetricsToLogs":     ConnectorMetricsToLogs,
+		"ConnectorLogsToTraces":      ConnectorLogsToTraces,
+		"ConnectorLogsToMetrics":     ConnectorLogsToMetrics,
+		"ConnectorLogsToLogs":        ConnectorLogsToLogs,
+		"ConnectorProfilesToMetrics": ConnectorProfilesToMetrics,
 	}
 
 	seen := make(map[int]string, len(types))
@@ -85,10 +86,15 @@ func TestOutputCapabilities(t *testing.T) {
 			traces:        true,
 		},
 		{
+			testName:      "ProfilesToMetrics",
+			connectorType: ConnectorProfilesToMetrics,
+			metrics:       true,
+		},
+		{
 			// The combination declared by otelcol.connector.count and
 			// otelcol.connector.signaltometrics.
 			testName:      "AllSignalsToMetrics",
-			connectorType: ConnectorTracesToMetrics | ConnectorMetricsToMetrics | ConnectorLogsToMetrics,
+			connectorType: ConnectorTracesToMetrics | ConnectorMetricsToMetrics | ConnectorLogsToMetrics | ConnectorProfilesToMetrics,
 			metrics:       true,
 		},
 		{

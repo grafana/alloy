@@ -83,7 +83,7 @@ You can use the following blocks with `otelcol.receiver.otlp`:
 
 {{< badge text="Required" >}}
 
-{{< docs/shared lookup="reference/components/output-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
+{{< docs/shared lookup="reference/components/output-block-with-profiles.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 ### `debug_metrics`
 
@@ -177,9 +177,18 @@ The following arguments are supported:
 
 To send telemetry signals to `otelcol.receiver.otlp` with HTTP/JSON, POST to:
 
-* `[endpoint][traces_url_path]` for traces.
 * `[endpoint][metrics_url_path]` for metrics.
 * `[endpoint][logs_url_path]` for logs.
+* `[endpoint][traces_url_path]` for traces.
+* `[endpoint]/v1development/profiles` for profiles.
+
+Receiving profiles is an [experimental][] feature.
+To receive profiles, set the `stability.level` [flag][] to `experimental` and add at least one consumer to `output.profiles`.
+You can't configure the profiles path.
+The upstream OpenTelemetry Collector receiver always uses `/v1development/profiles`.
+
+[experimental]: https://grafana.com/docs/release-life-cycle/
+[flag]: https://grafana.com/docs/alloy/<ALLOY_VERSION>/reference/cli/run/
 
 ### `keepalive` http
 
@@ -232,7 +241,9 @@ If `allowed_headers` includes `"*"`, all headers are permitted.
 * `rpc_server_response_size_bytes` (histogram): Measures size of RPC response messages (uncompressed).
 * `rpc_server_responses_per_rpc` (histogram): Measures the number of messages received per RPC. Should be 1 for all non-streaming RPCs.
 
-## Example
+## Examples
+
+### Send metrics, logs, and traces
 
 This example forwards received telemetry data through a batch processor before finally sending it to an OTLP-capable endpoint:
 
@@ -262,6 +273,31 @@ otelcol.exporter.otlphttp "default" {
   }
 }
 ```
+
+### Receive and export profiles
+
+To run this example, set the `stability.level` [flag][] to `experimental`.
+The example receives profiles over OTLP gRPC or HTTP and exports them over OTLP gRPC:
+
+```alloy
+otelcol.receiver.otlp "profiles" {
+	grpc { }
+
+	http { }
+
+	output {
+		profiles = [otelcol.exporter.otlp.profiles.input]
+	}
+}
+
+otelcol.exporter.otlp "profiles" {
+	client {
+		endpoint = "<OTLP_GRPC_ENDPOINT>"
+	}
+}
+```
+
+Replace _`<OTLP_GRPC_ENDPOINT>`_ with the `host:port` of an OTLP gRPC endpoint that accepts profiles.
 
 ## Technical details
 

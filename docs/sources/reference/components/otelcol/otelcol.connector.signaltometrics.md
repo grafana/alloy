@@ -12,8 +12,8 @@ title: otelcol.connector.signaltometrics
 
 {{< docs/shared lookup="stability/experimental.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
-`otelcol.connector.signaltometrics` accepts spans, metric data points, and logs from other `otelcol` components and generates metrics from them using [OpenTelemetry Transformation Language][OTTL] expressions.
-You can use it to produce sums, gauges, explicit bucket histograms, and exponential native histograms from any signal.
+`otelcol.connector.signaltometrics` accepts metric data points, logs, spans, and profiles from other `otelcol` components and generates metrics from them using [OpenTelemetry Transformation Language][OTTL] expressions.
+You can use it to produce sums, gauges, explicit bucket histograms, and exponential histograms from any supported signal.
 
 {{< admonition type="note" >}}
 `otelcol.connector.signaltometrics` is a wrapper over the upstream OpenTelemetry Collector Contrib `signaltometrics` connector.
@@ -26,7 +26,7 @@ You can specify multiple `otelcol.connector.signaltometrics` components by givin
 
 ```alloy
 otelcol.connector.signaltometrics "<LABEL>" {
-  // One or more of spans, datapoints, or logs blocks.
+  // One or more spans, datapoints, logs, or profiles blocks.
   spans {
     name = "<METRIC_NAME>"
     // One of histogram, exponential_histogram, sum, or gauge.
@@ -81,6 +81,13 @@ You can use the following blocks with `otelcol.connector.signaltometrics`:
 | `logs` > [`histogram`][histogram]                                  | Generates an explicit bucket histogram metric.                              | no       |
 | `logs` > [`include_resource_attributes`][include]                  | Configures the resource attributes to include in the generated metric.      | no       |
 | `logs` > [`sum`][sum]                                              | Generates a sum metric.                                                     | no       |
+| [`profiles`][profiles]                                             | Configures a metric generated from profiles.                                | no       |
+| `profiles` > [`attributes`][attributes]                            | Configures the attributes to group the generated metric by.                 | no       |
+| `profiles` > [`exponential_histogram`][exponential_histogram]      | Generates an exponential histogram metric.                                  | no       |
+| `profiles` > [`gauge`][gauge]                                      | Generates a gauge metric.                                                   | no       |
+| `profiles` > [`histogram`][histogram]                              | Generates an explicit bucket histogram metric.                              | no       |
+| `profiles` > [`include_resource_attributes`][include]              | Configures the resource attributes to include in the generated metric.      | no       |
+| `profiles` > [`sum`][sum]                                          | Generates a sum metric.                                                     | no       |
 | [`spans`][spans]                                                   | Configures a metric generated from spans.                                   | no       |
 | `spans` > [`attributes`][attributes]                               | Configures the attributes to group the generated metric by.                 | no       |
 | `spans` > [`exponential_histogram`][exponential_histogram]         | Generates an exponential histogram metric.                                  | no       |
@@ -89,11 +96,12 @@ You can use the following blocks with `otelcol.connector.signaltometrics`:
 | `spans` > [`include_resource_attributes`][include]                 | Configures the resource attributes to include in the generated metric.      | no       |
 | `spans` > [`sum`][sum]                                             | Generates a sum metric.                                                     | no       |
 
-You must define at least one `spans`, `datapoints`, or `logs` block.
+You must define at least one `spans`, `datapoints`, `logs`, or `profiles` block.
 
 [output]: #output
 [datapoints]: #datapoints
 [logs]: #logs
+[profiles]: #profiles
 [spans]: #spans
 [attributes]: #attributes
 [include]: #include_resource_attributes
@@ -149,12 +157,21 @@ You can specify multiple `logs` blocks to define different metrics.
 This block shares the same configuration structure as [`spans`][spans].
 Refer to the [`spans`][spans] block documentation for the complete list of supported arguments and blocks.
 
+### `profiles`
+
+The `profiles` block configures a metric generated from profiles.
+
+You can specify multiple `profiles` blocks to define different metrics.
+This block shares the same configuration structure as [`spans`][spans].
+Refer to the [`spans`][spans] block documentation for the complete list of supported arguments and blocks.
+Use profile [OTTL][] expressions in `conditions` and in the metric type’s value expression.
+
 ### `attributes`
 
 The `attributes` block specifies a data point attribute to group the generated metric by.
 
 Each unique combination of attribute values generates a separate data point on the metric.
-You can specify multiple `attributes` blocks within a `spans`, `datapoints`, or `logs` block to group by multiple attributes.
+You can specify multiple `attributes` blocks within a `spans`, `datapoints`, `logs`, or `profiles` block to group by multiple attributes.
 
 You can use the following arguments:
 
@@ -223,7 +240,7 @@ The `gauge` block generates a gauge metric.
 
 {{< badge text="Required" >}}
 
-{{< docs/shared lookup="reference/components/output-block.md" source="alloy" version="<ALLOY_VERSION>" >}}
+{{< docs/shared lookup="reference/components/output-block-metrics.md" source="alloy" version="<ALLOY_VERSION>" >}}
 
 ### `debug_metrics`
 
@@ -237,8 +254,9 @@ The following fields are exported and can be referenced by other components:
 | ------- | ------------------ | ---------------------------------------------------------------- |
 | `input` | `otelcol.Consumer` | A value that other components can use to send telemetry data to. |
 
-`input` accepts `otelcol.Consumer` data for traces, metrics, and logs.
-The connector generates metrics from the received telemetry according to the configured blocks and emits them to the components specified in `output`.
+`input` accepts metrics, logs, traces, and profiles.
+To generate metrics from profiles, define a `profiles` block and send profiles from an upstream component's `output.profiles` to this connector's `input`.
+The connector generates metrics from the received telemetry according to the configured blocks and sends them to the components specified in `output.metrics`.
 
 ## Component health
 

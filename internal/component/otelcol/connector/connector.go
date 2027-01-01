@@ -5,11 +5,14 @@ package connector
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/prometheus/client_golang/prometheus"
 	otelcomponent "go.opentelemetry.io/collector/component"
 	otelconnector "go.opentelemetry.io/collector/connector"
+	"go.opentelemetry.io/collector/connector/xconnector"
 	otelconsumer "go.opentelemetry.io/collector/consumer"
+	"go.opentelemetry.io/collector/consumer/xconsumer"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pipeline"
@@ -26,6 +29,7 @@ import (
 	"github.com/grafana/alloy/internal/component/otelcol/internal/livedebuggingpublisher"
 	"github.com/grafana/alloy/internal/component/otelcol/internal/scheduler"
 	otelcolutil "github.com/grafana/alloy/internal/component/otelcol/util"
+	"github.com/grafana/alloy/internal/featuregate"
 	"github.com/grafana/alloy/internal/service/livedebugging"
 	"github.com/grafana/alloy/internal/slogadapter"
 )
@@ -42,6 +46,7 @@ const (
 	ConnectorLogsToTraces
 	ConnectorLogsToMetrics
 	ConnectorLogsToLogs
+	ConnectorProfilesToMetrics
 )
 
 // Arguments is an extension of component.Arguments which contains necessary
@@ -151,6 +156,10 @@ func (p *Connector) Run(ctx context.Context) error {
 // the underlying OpenTelemetry Collector connector.
 func (p *Connector) Update(args component.Arguments) error {
 	p.args = args.(Arguments)
+	next := p.args.NextConsumers()
+	if len(next.Profiles) > 0 {
+		return errors.New("this connector cannot output profiles")
+	}
 
 	host := scheduler.NewHost(
 		scheduler.WithHostExtensions(p.args.Extensions()),
@@ -188,8 +197,6 @@ func (p *Connector) Update(args component.Arguments) error {
 		return err
 	}
 
-	next := p.args.NextConsumers()
-
 	// Create instances of the connector from our factory, one per supported
 	// (input signal, output signal) pair.
 	var components []otelcomponent.Component
@@ -197,6 +204,7 @@ func (p *Connector) Update(args component.Arguments) error {
 	var tracesConnectors []otelconsumer.Traces
 	var metricsConnectors []otelconsumer.Metrics
 	var logsConnectors []otelconsumer.Logs
+	var profilesConnector xconsumer.Profiles
 
 	connectorType := p.args.ConnectorType()
 
@@ -265,6 +273,19 @@ func (p *Connector) Update(args component.Arguments) error {
 				logsConnectors = append(logsConnectors, c)
 			}
 		}
+
+		if (connectorType&ConnectorProfilesToMetrics) != 0 && p.opts.MinStability == featuregate.StabilityExperimental {
+			factory, ok := p.factory.(xconnector.Factory)
+			if !ok {
+				return fmt.Errorf("profiles are not supported by %s: %w", p.factory.Type(), pipeline.ErrSignalNotSupported)
+			}
+			c, err := factory.CreateProfilesToMetrics(p.ctx, settings, connectorConfig, metricsInterceptor)
+			if err != nil {
+				return fmt.Errorf("creating profiles-to-metrics connector: %w", err)
+			}
+			components = append(components, c)
+			profilesConnector = c
+		}
 	}
 
 	if len(next.Logs) > 0 {
@@ -324,7 +345,7 @@ func (p *Connector) Update(args component.Arguments) error {
 	}
 
 	updateConsumersFunc := func() {
-		p.consumer.SetConsumers(tracesConnector, metricsConnector, logsConnector)
+		p.consumer.SetConsumers(tracesConnector, metricsConnector, logsConnector, profilesConnector)
 	}
 
 	// Schedule the components to run once our component is running.
@@ -344,7 +365,8 @@ func (p *Connector) LiveDebugging() {}
 func outputsToMetrics(connectorType int) bool {
 	return (connectorType&ConnectorTracesToMetrics) != 0 ||
 		(connectorType&ConnectorMetricsToMetrics) != 0 ||
-		(connectorType&ConnectorLogsToMetrics) != 0
+		(connectorType&ConnectorLogsToMetrics) != 0 ||
+		(connectorType&ConnectorProfilesToMetrics) != 0
 }
 
 // outputsToLogs checks if the connector can output logs by testing if any of the

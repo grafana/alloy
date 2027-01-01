@@ -37,6 +37,8 @@ type Arguments struct {
 	Datapoints []MetricInfo `alloy:"datapoints,block,optional"`
 	// Logs defines metrics generated from log records.
 	Logs []MetricInfo `alloy:"logs,block,optional"`
+	// Profiles defines metrics generated from profiles.
+	Profiles []MetricInfo `alloy:"profiles,block,optional"`
 
 	// ErrorMode determines how the connector reacts to errors that occur while
 	// processing an OTTL condition or statement during runtime data consumption.
@@ -83,6 +85,7 @@ func (args Arguments) convertImpl() *config.Config {
 	cfg.Spans = convertMetricInfos(args.Spans)
 	cfg.Datapoints = convertMetricInfos(args.Datapoints)
 	cfg.Logs = convertMetricInfos(args.Logs)
+	cfg.Profiles = convertMetricInfos(args.Profiles)
 	cfg.ErrorMode = args.ErrorMode
 	return cfg
 }
@@ -104,7 +107,7 @@ func (args Arguments) NextConsumers() *otelcol.ConsumerArguments {
 
 // ConnectorType implements connector.Arguments.
 func (Arguments) ConnectorType() int {
-	return connector.ConnectorTracesToMetrics | connector.ConnectorMetricsToMetrics | connector.ConnectorLogsToMetrics
+	return connector.ConnectorTracesToMetrics | connector.ConnectorMetricsToMetrics | connector.ConnectorLogsToMetrics | connector.ConnectorProfilesToMetrics
 }
 
 // DebugMetricsConfig implements connector.Arguments.
