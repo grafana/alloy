@@ -1,6 +1,7 @@
 package configgen
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"slices"
@@ -31,7 +32,7 @@ func (cg *ConfigGenerator) GenerateProbeConfig(m *promopv1.Probe) (cfg *config.S
 
 	cfg.JobName = fmt.Sprintf("probe/%s/%s", m.Namespace, m.Name)
 	cfg.HonorTimestamps = true
-	cfg.MetricsPath = m.Spec.ProberSpec.Path
+	cfg.MetricsPath = cmp.Or(m.Spec.ProberSpec.Path, "/probe")
 	if m.Spec.Interval != "" {
 		cfg.ScrapeInterval, _ = model.ParseDuration(string(m.Spec.Interval))
 	}
