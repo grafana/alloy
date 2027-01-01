@@ -105,7 +105,8 @@ func toSignalToMetricsMetricInfo(info config.MetricInfo) signaltometrics.MetricI
 	}
 	if info.Sum.HasValue() {
 		res.Sum = &signaltometrics.Sum{
-			Value: info.Sum.Get().Value,
+			Value:       info.Sum.Get().Value,
+			IsMonotonic: info.Sum.Get().IsMonotonic,
 		}
 	}
 	if info.Gauge.HasValue() {

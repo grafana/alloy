@@ -35,7 +35,8 @@ func TestArguments_UnmarshalAlloy(t *testing.T) {
 						key = "datapoint.kind"
 					}
 					sum {
-						value = "value_double"
+						value     = "value_double"
+						monotonic = true
 					}
 				}
 
@@ -78,7 +79,8 @@ func TestArguments_UnmarshalAlloy(t *testing.T) {
 							{Key: "datapoint.kind"},
 						},
 						Sum: configoptional.Some(config.Sum{
-							Value: "value_double",
+							Value:       "value_double",
+							IsMonotonic: true,
 						}),
 					},
 				},
