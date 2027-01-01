@@ -61,6 +61,19 @@ If you don't pass this argument, the [debugging UI][UI] won't be available outsi
 [UI]: ../../../troubleshoot/debug/#alloy-ui
 {{< /admonition >}}
 
+### Drop Linux capabilities
+
+If you drop all Linux capabilities with `--cap-drop ALL`, {{< param "PRODUCT_NAME" >}} can't write to its storage directory, `/var/lib/alloy/data`, and doesn't start.
+The container runs as `root` by default, but the directory belongs to the `alloy` user, so `root` needs the `DAC_OVERRIDE` capability to write to it.
+Do one of the following:
+
+- Add the capability back with `--cap-add DAC_OVERRIDE`.
+- Run the container as the `alloy` user with `--user 473:473`.
+  This user must be able to read your configuration file and write to any storage directory you mount.
+
+If your components need `root` or other capabilities, use `--cap-add DAC_OVERRIDE` and add those capabilities too.
+Capabilities that you add have no effect with `--user 473:473`.
+
 ### BoringCrypto images
 
 {{< admonition type="note" >}}
