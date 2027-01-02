@@ -215,6 +215,9 @@ type SlackConfig struct {
 	HTTPConfig    *HTTPClientConfig `yaml:"http_config,omitempty" json:"http_config,omitempty"`
 	APIURL        string            `yaml:"api_url,omitempty" json:"api_url,omitempty"`
 	APIURLFile    string            `yaml:"api_url_file,omitempty" json:"api_url_file,omitempty"`
+	AppToken      string            `yaml:"app_token,omitempty" json:"app_token,omitempty"`
+	AppTokenFile  string            `yaml:"app_token_file,omitempty" json:"app_token_file,omitempty"`
+	AppURL        string            `yaml:"app_url,omitempty" json:"app_url,omitempty"`
 	Channel       string            `yaml:"channel,omitempty" json:"channel,omitempty"`
 	Username      string            `yaml:"username,omitempty" json:"username,omitempty"`
 	Color         string            `yaml:"color,omitempty" json:"color,omitempty"`
@@ -234,6 +237,9 @@ type SlackConfig struct {
 	LinkNames     bool              `yaml:"link_names,omitempty" json:"link_names,omitempty"`
 	MrkdwnIn      []string          `yaml:"mrkdwn_in,omitempty" json:"mrkdwn_in,omitempty"`
 	Actions       []SlackAction     `yaml:"actions,omitempty" json:"actions,omitempty"`
+	Timeout       *model.Duration   `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	MessageText   string            `yaml:"message_text,omitempty" json:"message_text,omitempty"`
+	UpdateMessage *bool             `yaml:"update_message,omitempty" json:"update_message,omitempty"`
 }
 
 type HTTPClientConfig struct {

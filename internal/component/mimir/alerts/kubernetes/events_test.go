@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blang/semver/v4"
 	"sigs.k8s.io/yaml"
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
@@ -148,6 +149,47 @@ spec:
   receivers:
   - name: "null"
   - name: "database-pager"`
+
+	// updateMessage needs Alertmanager 0.32.0 or later.
+	amConfCrdUpdateMessage := `apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: alertmgr-config-update-message
+  namespace: mynamespace
+spec:
+  route:
+    receiver: slack
+  receivers:
+  - name: slack
+    slackConfigs:
+    - apiURL:
+        key: bot-api-url
+        name: "s-receiver-api-url"
+      updateMessage: true`
+
+	final_amConf_updateMessage := `global:
+  resolve_timeout: 5m
+  http_config:
+    follow_redirects: true
+    enable_http2: true
+  smtp_hello: localhost
+  smtp_require_tls: true
+route:
+  receiver: "null"
+  routes:
+  - receiver: mynamespace/alertmgr-config-update-message/slack
+    matchers:
+    - namespace="mynamespace"
+    continue: true
+receivers:
+- name: "null"
+- name: mynamespace/alertmgr-config-update-message/slack
+  slack_configs:
+  - api_url: https://slack.com/api/chat.postMessage%s
+templates: []`
+
+	final_amConf_updateMessage_dropped := fmt.Sprintf(final_amConf_updateMessage, "")
+	final_amConf_updateMessage_kept := fmt.Sprintf(final_amConf_updateMessage, "\n    update_message: true")
 
 	amConfCrd2_mynamespace := fmt.Sprintf(amConfCrd2, "mynamespace")
 	amConfCrd2_myOtherNamespace := fmt.Sprintf(amConfCrd2, "myOtherNamespace")
@@ -381,14 +423,15 @@ receivers:
 templates: []`
 
 	tests := []struct {
-		name              string
-		baseCfgStr        string
-		matcherStrategy   monitoringv1.AlertmanagerConfigMatcherStrategy
-		amConfig          []string
-		namespaceSelector string
-		cfgSelector       string
-		want              string
-		expectLogMessage  string // Expected error log message to check for
+		name                string
+		baseCfgStr          string
+		matcherStrategy     monitoringv1.AlertmanagerConfigMatcherStrategy
+		alertmanagerVersion string // Defaults to DefaultArguments.AlertmanagerVersion
+		amConfig            []string
+		namespaceSelector   string
+		cfgSelector         string
+		want                string
+		expectLogMessage    string // Expected error log message to check for
 	}{
 		{
 			name:       "No AlertmanagerConfig CRDs",
@@ -512,6 +555,26 @@ spec:
 			want:             baseCfg,
 			expectLogMessage: "got an invalid AlertmanagerConfig CRD from Kubernetes",
 		},
+		{
+			name:       "Field unsupported by the default Alertmanager version is dropped",
+			baseCfgStr: baseCfg,
+			amConfig:   []string{amConfCrdUpdateMessage},
+			matcherStrategy: monitoringv1.AlertmanagerConfigMatcherStrategy{
+				Type: "OnNamespace",
+			},
+			want:             final_amConf_updateMessage_dropped,
+			expectLogMessage: "'update_message' supported in Alertmanager >= 0.32.0 only",
+		},
+		{
+			name:       "Field supported by a newer Alertmanager version is kept",
+			baseCfgStr: baseCfg,
+			amConfig:   []string{amConfCrdUpdateMessage},
+			matcherStrategy: monitoringv1.AlertmanagerConfigMatcherStrategy{
+				Type: "OnNamespace",
+			},
+			alertmanagerVersion: "0.32.0",
+			want:                final_amConf_updateMessage_kept,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -545,6 +608,11 @@ spec:
 				cfgSelector = convertStringToSelector(t, tt.cfgSelector)
 			}
 
+			alertmanagerVersion := DefaultArguments.AlertmanagerVersion
+			if tt.alertmanagerVersion != "" {
+				alertmanagerVersion = tt.alertmanagerVersion
+			}
+
 			// Create logger with buffer to capture log messages
 			var testLogger *slog.Logger
 			var logBuffer *syncbuffer.Buffer
@@ -561,7 +629,8 @@ spec:
 						Namespace: "mynamespace",
 					},
 					Data: map[string][]byte{
-						"api-url": []byte("https://val1.com"),
+						"api-url":     []byte("https://val1.com"),
+						"bot-api-url": []byte("https://slack.com/api/chat.postMessage"),
 					},
 				},
 			)
@@ -576,6 +645,7 @@ spec:
 				namespaceSelector:     namespaceSelector,
 				matcherStrategy:       tt.matcherStrategy.Type,
 				alertmanagerNamespace: ns.Name,
+				alertmanagerVersion:   semver.MustParse(alertmanagerVersion),
 				cfgSelector:           cfgSelector,
 				metrics:               newMetrics(),
 				logger:                testLogger,
@@ -687,16 +757,17 @@ spec:
 
 	mimirClient := newFakeMimirClient()
 	processor := &eventProcessor{
-		mimirClient:       mimirClient,
-		baseCfg:           convertToAlertmanagerType(t, "route:\n  receiver: \"null\"\nreceivers:\n- name: \"null\"\n"),
-		namespaceLister:   coreListers.NewNamespaceLister(nsIndexer),
-		cfgLister:         promListers_v1alpha1.NewAlertmanagerConfigLister(amConfigsIndexer),
-		namespaceSelector: labels.Everything(),
-		cfgSelector:       labels.Everything(),
-		matcherStrategy:   monitoringv1.OnNamespaceConfigMatcherStrategyType,
-		metrics:           newMetrics(),
-		logger:            util.TestAlloyLogger(t).Slog(),
-		kclient:           c,
+		mimirClient:         mimirClient,
+		baseCfg:             convertToAlertmanagerType(t, "route:\n  receiver: \"null\"\nreceivers:\n- name: \"null\"\n"),
+		namespaceLister:     coreListers.NewNamespaceLister(nsIndexer),
+		cfgLister:           promListers_v1alpha1.NewAlertmanagerConfigLister(amConfigsIndexer),
+		namespaceSelector:   labels.Everything(),
+		cfgSelector:         labels.Everything(),
+		matcherStrategy:     monitoringv1.OnNamespaceConfigMatcherStrategyType,
+		alertmanagerVersion: semver.MustParse(DefaultArguments.AlertmanagerVersion),
+		metrics:             newMetrics(),
+		logger:              util.TestAlloyLogger(t).Slog(),
+		kclient:             c,
 	}
 
 	updateSecret := func(url string) {

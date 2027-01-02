@@ -52,6 +52,7 @@ You can use the following arguments with `mimir.alerts.kubernetes`:
 | ------------------------ | ------------------- | ------------------------------------------------------------------------------------------------ | ------------- | -------- |
 | `address`                | `string`            | URL of the Mimir Alertmanager.                                                                   |               | yes      |
 | `global_config`          | `secret`            | [Alertmanager configuration][global-cfg] to be merged with AlertmanagerConfig CRDs.              |               | yes      |
+| `alertmanager_version`   | `string`            | Alertmanager version to generate the configuration for.                                          | `"0.29.0"`    | no       |
 | `bearer_token_file`      | `string`            | File containing a bearer token to authenticate with.                                             |               | no       |
 | `bearer_token`           | `secret`            | Bearer token to authenticate with.                                                               |               | no       |
 | `enable_http2`           | `bool`              | Whether HTTP2 is supported for requests.                                                         | `true`        | no       |
@@ -63,6 +64,11 @@ You can use the following arguments with `mimir.alerts.kubernetes`:
 | `proxy_url`              | `string`            | HTTP proxy to send requests through.                                                             |               | no       |
 | `sync_interval`          | `duration`          | Amount of time between reconciliations with Mimir.                                               | `"5m"`        | no       |
 | `template_files`         | `map(string)`       | A map of Alertmanager [template files][mimir-api-set-alertmgr-cfg].                              |  `{}`         | no       |
+
+The `alertmanager_version` argument sets the Alertmanager version that the component generates the configuration for.
+The component drops `AlertmanagerConfig` fields that this version doesn't support and logs a warning.
+For example, the `updateMessage` field of a Slack receiver requires Alertmanager 0.32.0 or later.
+Set the `alertmanager_version` argument to the version of the Alertmanager that your Mimir instance runs.
 
 At most, one of the following can be provided:
 

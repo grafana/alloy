@@ -40,6 +40,7 @@ type eventProcessor struct {
 	cfgSelector           labels.Selector
 	matcherStrategy       monitoringv1.AlertmanagerConfigMatcherStrategyType
 	alertmanagerNamespace string
+	alertmanagerVersion   semver.Version
 	kclient               go_k8s.Interface
 
 	baseCfg       alertmgr_cfg.Config
@@ -176,8 +177,6 @@ func (c *eventProcessor) provisionAlertmanagerConfiguration(ctx context.Context,
 	amConfigs map[string]*promv1alpha1.AlertmanagerConfig, store *assets.StoreBuilder) (*alertmgr_cfg.Config, error) {
 
 	var (
-		// TODO: Make this configurable?
-		version, _ = semver.New("0.29.0")
 		// TODO: Add an option to get an Alertmanager CRD through k8s informers.
 		am = monitoringv1.Alertmanager{
 			Spec: monitoringv1.AlertmanagerSpec{
@@ -189,7 +188,7 @@ func (c *eventProcessor) provisionAlertmanagerConfiguration(ctx context.Context,
 				Namespace: c.alertmanagerNamespace,
 			},
 		}
-		cfgBuilder = alertmanager.NewConfigBuilder(c.logger, *version, store, &am)
+		cfgBuilder = alertmanager.NewConfigBuilder(c.logger, c.alertmanagerVersion, store, &am)
 	)
 
 	convertedCfg, err := c.baseCfg.String()

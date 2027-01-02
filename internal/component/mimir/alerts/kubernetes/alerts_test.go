@@ -40,6 +40,21 @@ func TestAlloyConfigs(t *testing.T) {
 	bearer_token_file = "/path/to/file.token"`,
 			expectedErrorContains: `at most one of basic_auth, authorization, oauth2, bearer_token & bearer_token_file must be configured`,
 		},
+		{
+			name: "custom alertmanager version",
+			config: `
+	address = "GRAFANA_CLOUD_METRICS_URL"
+	global_config = ""
+	alertmanager_version = "v0.33.1"`,
+		},
+		{
+			name: "invalid alertmanager version",
+			config: `
+	address = "GRAFANA_CLOUD_METRICS_URL"
+	global_config = ""
+	alertmanager_version = "latest"`,
+			expectedErrorContains: `invalid alertmanager_version "latest"`,
+		},
 	}
 
 	for _, tc := range testCases {
