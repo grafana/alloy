@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/grafana/alloy/internal/component/discovery"
@@ -12,6 +13,7 @@ type Arguments struct {
 	ForwardTo                []pyroscope.Appendable `alloy:"forward_to,attr"`
 	Targets                  []discovery.Target     `alloy:"targets,attr,optional"`
 	CollectInterval          time.Duration          `alloy:"collect_interval,attr,optional"`
+	ReporterJitter           float64                `alloy:"reporter_jitter,attr,optional"`
 	SampleRate               int                    `alloy:"sample_rate,attr,optional"`
 	PythonEnabled            bool                   `alloy:"python_enabled,attr,optional"`
 	PerlEnabled              bool                   `alloy:"perl_enabled,attr,optional"`
@@ -69,5 +71,8 @@ type DeprecatedArguments struct {
 
 // Validate implements syntax.Validator.
 func (a *Arguments) Validate() error {
+	if a.ReporterJitter < 0 || a.ReporterJitter > 1 {
+		return fmt.Errorf("reporter_jitter must be within [0, 1], got %v", a.ReporterJitter)
+	}
 	return args.CommMode(a.Comm).Validate()
 }

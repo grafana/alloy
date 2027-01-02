@@ -37,6 +37,7 @@ type PPROFConsumer func(ctx context.Context, p []PPROF)
 
 type Config struct {
 	ReportInterval            time.Duration
+	ReportJitter              float64
 	SamplesPerSecond          int64
 	Demangle                  string
 	ReporterUnsymbolizedStubs bool
@@ -144,6 +145,10 @@ func (p *PPROFReporter) Start(ctx context.Context) error {
 				return
 			case <-tick.C:
 				p.reportProfile(ctx)
+				// Re-arm the ticker with a jittered interval so that a fleet of
+				// reporters does not synchronize its reporting load on the
+				// upstream. With jitter 0 this keeps the fixed interval.
+				tick.Reset(libpf.AddJitter(p.cfg.ReportInterval, p.cfg.ReportJitter))
 			}
 		}
 	}()

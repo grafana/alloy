@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/hex"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -864,4 +865,66 @@ func (s symbolizer) ResolveAddress(file libpf.FileID, addr uint64) (irsymcache.S
 
 func (s symbolizer) Cleanup() {
 
+}
+
+func TestPPROFReporter_ReportingIntervalJitter(t *testing.T) {
+	const (
+		reportInterval = 30 * time.Millisecond
+		reportCount    = 15
+	)
+
+	t.Run("zero jitter keeps the interval fixed", func(t *testing.T) {
+		// The reporting loop relies on AddJitter returning the base interval
+		// when the jitter is zero; that is what keeps the behavior unchanged
+		// for configurations that don't set reporter_jitter.
+		assert.Equal(t, reportInterval, libpf.AddJitter(reportInterval, 0))
+	})
+
+	t.Run("jitter varies the reporting interval", func(t *testing.T) {
+		mut := sync.Mutex{}
+		var reportTimes []time.Time
+		rep := NewPPROF(
+			slog.New(slog.DiscardHandler),
+			&Config{
+				ReportInterval: reportInterval,
+				ReportJitter:   0.9,
+			},
+			discovery.NewTargetProducer(discovery.TargetsOptions{}),
+			nil,
+			func(context.Context, []PPROF) {
+				mut.Lock()
+				reportTimes = append(reportTimes, time.Now())
+				mut.Unlock()
+			},
+		)
+
+		require.NoError(t, rep.Start(context.Background()))
+		require.Eventually(t, func() bool {
+			mut.Lock()
+			defer mut.Unlock()
+			return len(reportTimes) >= reportCount
+		}, 10*time.Second, 5*time.Millisecond)
+		rep.Stop()
+
+		mut.Lock()
+		defer mut.Unlock()
+		require.GreaterOrEqual(t, len(reportTimes), 2)
+
+		intervals := make([]time.Duration, 0, len(reportTimes)-1)
+		for i := 1; i < len(reportTimes); i++ {
+			intervals = append(intervals, reportTimes[i].Sub(reportTimes[i-1]))
+		}
+
+		// With jitter 0.9 the effective interval is drawn from
+		// [0.1*interval, 1.9*interval]. If the jitter is not applied, every
+		// interval is exactly the fixed interval.
+		varies := false
+		for _, d := range intervals {
+			if diff := d - reportInterval; diff > 2*time.Millisecond || diff < -2*time.Millisecond {
+				varies = true
+				break
+			}
+		}
+		assert.True(t, varies, "expected at least one reporting interval to differ from the fixed interval")
+	})
 }
