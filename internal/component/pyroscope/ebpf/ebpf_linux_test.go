@@ -48,6 +48,7 @@ forward_to = []
 targets = [{"service_name" = "foo", "container_id"= "cid"}]
 forward_to = []
 collect_interval = "3s"
+reporter_jitter = 0.2
 sample_rate = 239
 bpf_fs_root = "/sys/fs/bpf/custom"
 obi_process_context_enabled = true
@@ -63,6 +64,7 @@ probe_links = ["uprobe:/bin/bash:main"]
 					}),
 				}
 				x.ForwardTo = []pyroscope.Appendable{}
+				x.ReporterJitter = 0.2
 				x.CollectInterval = time.Second * 3
 				x.SampleRate = 239
 				x.BPFFSRoot = "/sys/fs/bpf/custom"
@@ -176,6 +178,51 @@ func TestConvertNoKernelVersionCheck(t *testing.T) {
 	cfg, err = args.Convert()
 	require.NoError(t, err)
 	require.True(t, cfg.NoKernelVersionCheck)
+}
+
+func TestValidateReporterJitter(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		jitter      float64
+		expectedErr string
+	}{
+		{name: "zero is the default", jitter: 0},
+		{name: "fraction within range", jitter: 0.5},
+		{name: "upper bound", jitter: 1},
+		{
+			name:        "negative",
+			jitter:      -0.1,
+			expectedErr: "reporter_jitter must be within [0, 1], got -0.1",
+		},
+		{
+			name:        "above one",
+			jitter:      1.5,
+			expectedErr: "reporter_jitter must be within [0, 1], got 1.5",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := Arguments{ReporterJitter: tt.jitter}
+			err := args.Validate()
+			if tt.expectedErr != "" {
+				require.EqualError(t, err, tt.expectedErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestConvertReporterJitter(t *testing.T) {
+	args := NewDefaultArguments()
+	require.Equal(t, 0.0, args.ReporterJitter)
+	cfg, err := args.Convert()
+	require.NoError(t, err)
+	require.Equal(t, 0.0, cfg.ReporterJitter)
+
+	args.ReporterJitter = 0.3
+	cfg, err = args.Convert()
+	require.NoError(t, err)
+	require.Equal(t, 0.3, cfg.ReporterJitter)
 }
 
 func TestProbeLinks(t *testing.T) {

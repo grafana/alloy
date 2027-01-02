@@ -135,6 +135,7 @@ func New(logger *slog.Logger, reg prometheus.Registerer, id string, args Argumen
 
 	r := reporter.NewPPROF(logger, &reporter.Config{
 		ReportInterval:            cfg.ReporterInterval,
+		ReportJitter:              args.ReporterJitter,
 		SamplesPerSecond:          int64(cfg.SamplesPerSecond),
 		Demangle:                  args.Demangle,
 		ReporterUnsymbolizedStubs: args.ReporterUnsymbolizedStubs,
@@ -331,6 +332,7 @@ func (c *Component) ReportExecutable(md *reporter2.ExecutableMetadata) {
 func NewDefaultArguments() Arguments {
 	return Arguments{
 		CollectInterval:          15 * time.Second,
+		ReporterJitter:           0,
 		SampleRate:               19,
 		Demangle:                 "none",
 		PythonEnabled:            true,
@@ -378,6 +380,7 @@ func (args *Arguments) Convert() (*controller.Config, error) {
 	cfg := &controller.Config{Config: cfgProtoType}
 	cfg.SendErrorFrames = true
 	cfg.ReporterInterval = args.CollectInterval
+	cfg.ReporterJitter = args.ReporterJitter
 	cfg.SamplesPerSecond = args.SampleRate
 	interpreters := interpreterconfig.AllInterpreters()
 	interpreters.Python.Disabled = !args.PythonEnabled
