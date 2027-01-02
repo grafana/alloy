@@ -1,0 +1,40 @@
+otelcol.receiver.otlp "default" {
+	grpc {
+		endpoint = "localhost:4317"
+	}
+
+	output {
+		traces = [otelcol.connector.spanmetrics.default.input]
+	}
+}
+
+otelcol.exporter.otlp "default_primary" {
+	client {
+		endpoint = "primary:4317"
+	}
+}
+
+otelcol.connector.spanmetrics "default" {
+	histogram {
+		explicit { }
+	}
+
+	output {
+		metrics = [otelcol.exporter.otlp.default_primary.input, otelcol.processor.batch.secondary_default.input]
+	}
+}
+
+otelcol.processor.batch "secondary_default" {
+	send_batch_size     = 8192
+	send_batch_max_size = 0
+
+	output {
+		metrics = [otelcol.exporter.otlp.secondary_secondary.input]
+	}
+}
+
+otelcol.exporter.otlp "secondary_secondary" {
+	client {
+		endpoint = "secondary:4317"
+	}
+}

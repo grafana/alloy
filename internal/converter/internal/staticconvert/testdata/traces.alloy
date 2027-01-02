@@ -97,7 +97,7 @@ otelcol.processor.attributes "_0_default" {
 	}
 
 	output {
-		traces = [otelcol.exporter.loadbalancing._0_default.input, otelcol.exporter.debug._0_default.input, otelcol.connector.spanmetrics._0_default.input]
+		traces = [otelcol.exporter.loadbalancing._0_default.input, otelcol.exporter.debug._0_default.input, otelcol.connector.spanmetrics._0_0.input]
 	}
 }
 
@@ -146,7 +146,7 @@ otelcol.exporter.debug "_0_default" {
 	verbosity = "Basic"
 }
 
-otelcol.connector.spanmetrics "_0_default" {
+otelcol.connector.spanmetrics "_0_0" {
 	histogram {
 		explicit { }
 	}
@@ -186,7 +186,7 @@ otelcol.processor.batch "_1_default" {
 	send_batch_max_size = 4096
 
 	output {
-		traces = [otelcol.exporter.otlp._1_0.input, otelcol.exporter.debug._1_default.input, otelcol.connector.spanmetrics._1_default.input]
+		traces = [otelcol.exporter.otlp._1_0.input, otelcol.exporter.debug._1_default.input, otelcol.connector.spanmetrics._1_1.input]
 	}
 }
 
@@ -227,7 +227,7 @@ otelcol.exporter.debug "_1_default" {
 	verbosity = "Basic"
 }
 
-otelcol.connector.spanmetrics "_1_default" {
+otelcol.connector.spanmetrics "_1_1" {
 	histogram {
 		explicit { }
 	}

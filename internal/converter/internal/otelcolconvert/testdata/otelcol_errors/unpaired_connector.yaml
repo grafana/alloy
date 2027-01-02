@@ -1,0 +1,24 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+
+connectors:
+  spanmetrics:
+  spanmetrics/lost:
+
+processors:
+  batch:
+
+exporters:
+  debug:
+
+service:
+  pipelines:
+    traces/a:
+      receivers: [otlp]
+      exporters: [debug, spanmetrics]
+    traces/b:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [spanmetrics/lost]

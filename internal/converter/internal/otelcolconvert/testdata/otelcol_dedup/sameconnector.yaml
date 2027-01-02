@@ -1,0 +1,30 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+
+connectors:
+  spanmetrics:
+  spanmetrics/unused:
+
+processors:
+  batch:
+
+exporters:
+  otlp/primary:
+    endpoint: primary:4317
+  otlp/secondary:
+    endpoint: secondary:4317
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [spanmetrics]
+    metrics:
+      receivers: [spanmetrics]
+      exporters: [otlp/primary]
+    metrics/secondary:
+      receivers: [spanmetrics]
+      processors: [batch]
+      exporters: [otlp/secondary]

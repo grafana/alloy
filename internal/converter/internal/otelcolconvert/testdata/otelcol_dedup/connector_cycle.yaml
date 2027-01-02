@@ -1,0 +1,16 @@
+receivers:
+  otlp: {protocols: {grpc: {}}}
+connectors:
+  exceptions: {}
+  count: {}
+processors:
+  batch: {}
+exporters:
+  debug: {}
+service:
+  pipelines:
+    traces/a: {receivers: [otlp], processors: [batch], exporters: [exceptions]}
+    logs/a: {receivers: [exceptions], exporters: [debug]}
+    logs/b: {receivers: [exceptions], exporters: [count]}
+    metrics/a: {receivers: [count], processors: [batch], exporters: [debug]}
+    metrics/b: {receivers: [count], exporters: [debug]}

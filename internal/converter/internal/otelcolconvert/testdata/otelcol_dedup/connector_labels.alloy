@@ -1,0 +1,49 @@
+otelcol.exporter.debug "default" {
+	verbosity = "Basic"
+}
+
+otelcol.connector.spanmetrics "default_a_b" {
+	histogram {
+		explicit { }
+	}
+	namespace = "n1"
+
+	output {
+		metrics = [otelcol.exporter.debug.default.input]
+	}
+}
+
+otelcol.receiver.otlp "a_a" {
+	grpc {
+		endpoint = "localhost:4480"
+	}
+
+	output {
+		traces = [otelcol.connector.spanmetrics.default_a_b.input]
+	}
+}
+
+otelcol.receiver.otlp "b_b" {
+	grpc {
+		endpoint = "localhost:4481"
+	}
+
+	output {
+		traces = [otelcol.connector.spanmetrics.default_a_b_2.input]
+	}
+}
+
+otelcol.exporter.debug "default_a_default" {
+	verbosity = "Basic"
+}
+
+otelcol.connector.spanmetrics "default_a_b_2" {
+	histogram {
+		explicit { }
+	}
+	namespace = "n2"
+
+	output {
+		metrics = [otelcol.exporter.debug.default_a_default.input]
+	}
+}

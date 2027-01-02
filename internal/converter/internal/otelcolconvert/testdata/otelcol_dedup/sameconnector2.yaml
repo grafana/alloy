@@ -1,0 +1,33 @@
+receivers:
+  otlp/backend:
+    protocols:
+      grpc:
+  otlp/frontend:
+    protocols:
+      http:
+
+processors:
+  batch:
+
+connectors:
+  exceptions/errors:
+    dimensions: []
+
+exporters:
+  debug:
+
+service:
+  pipelines:
+    traces/backend:
+      receivers: [otlp/backend]
+      processors: [batch]
+      exporters: [exceptions/errors]
+    traces/frontend:
+      receivers: [otlp/frontend]
+      exporters: [exceptions/errors]
+    logs/events:
+      receivers: [exceptions/errors]
+      exporters: [debug]
+    metrics/stats:
+      receivers: [exceptions/errors]
+      exporters: [debug]

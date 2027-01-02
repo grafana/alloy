@@ -6,6 +6,9 @@ import (
 	"flag"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/alloy/internal/converter/diag"
 	"github.com/grafana/alloy/internal/converter/internal/otelcolconvert"
 	"github.com/grafana/alloy/internal/converter/internal/test_common"
 )
@@ -44,4 +47,73 @@ func TestConvertTelemetry(t *testing.T) {
 
 func TestConvertEnvvars(t *testing.T) {
 	test_common.TestDirectory(t, "testdata/envvars", ".yaml", true, []string{}, diagsToIgnore, otelcolconvert.Convert, *fixTestsFlag)
+}
+
+func TestUnsupportedConnectorSignals(t *testing.T) {
+	const config = `
+receivers:
+  otlp: {protocols: {grpc: {}}}
+connectors:
+  spanmetrics: {}
+processors:
+  batch: {}
+exporters:
+  debug: {}
+service:
+  pipelines:`
+	for _, tc := range []struct {
+		name      string
+		pipelines string
+		want      []string
+	}{
+		{
+			name: "logs to metrics",
+			pipelines: `
+    logs/a: {receivers: [otlp], exporters: [spanmetrics]}
+    metrics/b: {receivers: [spanmetrics], exporters: [debug]}`,
+			want: []string{"logs/a", "metrics/b"},
+		},
+		{
+			name: "shared batch",
+			pipelines: `
+    logs/a: {receivers: [otlp], processors: [batch], exporters: [spanmetrics]}
+    traces/a: {receivers: [otlp], processors: [batch], exporters: [debug]}
+    metrics/b: {receivers: [spanmetrics], exporters: [debug]}`,
+			want: []string{"logs/a", "metrics/b"},
+		},
+		{
+			name: "unsupported sender alongside traces",
+			pipelines: `
+    logs/a: {receivers: [otlp], exporters: [spanmetrics]}
+    traces/b: {receivers: [otlp], exporters: [spanmetrics]}
+    metrics/c: {receivers: [spanmetrics], exporters: [debug]}`,
+			want: []string{"logs/a"},
+		},
+		{
+			name: "unsupported receiver alongside metrics",
+			pipelines: `
+    traces/a: {receivers: [otlp], exporters: [spanmetrics]}
+    metrics/b: {receivers: [spanmetrics], exporters: [debug]}
+    logs/c: {receivers: [spanmetrics], exporters: [debug]}`,
+			want: []string{"logs/c"},
+		},
+		{
+			name: "receiver only",
+			pipelines: `
+    traces/a: {receivers: [otlp], exporters: [debug]}
+    metrics/b: {receivers: [spanmetrics], exporters: [debug]}`,
+			want: []string{"metrics/b"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, diags := otelcolconvert.Convert([]byte(config+tc.pipelines), nil)
+			require.Empty(t, out)
+			require.Len(t, diags, len(tc.want))
+			for i, pid := range tc.want {
+				require.Equal(t, diag.SeverityLevelCritical, diags[i].Severity)
+				require.Contains(t, diags[i].Summary, `pipeline "`+pid+`"`)
+				require.Contains(t, diags[i].Summary, `connector "spanmetrics"`)
+			}
+		})
+	}
 }

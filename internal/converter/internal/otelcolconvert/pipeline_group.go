@@ -156,22 +156,19 @@ func mergeIDs(in ...[]component.ID) []component.ID {
 	return res
 }
 
-// NextMetrics returns the set of components who should be sent metrics from
-// the given component ID.
-func (group pipelineGroup) NextMetrics(fromID componentstatus.InstanceID) []componentstatus.InstanceID {
-	return nextInPipeline(group.Metrics, fromID)
-}
+var pipelineSignals = [...]pipeline.Signal{pipeline.SignalMetrics, pipeline.SignalLogs, pipeline.SignalTraces}
 
-// NextLogs returns the set of components who should be sent logs from the
-// given component ID.
-func (group pipelineGroup) NextLogs(fromID componentstatus.InstanceID) []componentstatus.InstanceID {
-	return nextInPipeline(group.Logs, fromID)
-}
-
-// NextTraces returns the set of components who should be sent traces from the
-// given component ID.
-func (group pipelineGroup) NextTraces(fromID componentstatus.InstanceID) []componentstatus.InstanceID {
-	return nextInPipeline(group.Traces, fromID)
+func (group pipelineGroup) pipeline(signal pipeline.Signal) *pipelines.PipelineConfig {
+	switch signal {
+	case pipeline.SignalMetrics:
+		return group.Metrics
+	case pipeline.SignalLogs:
+		return group.Logs
+	case pipeline.SignalTraces:
+		return group.Traces
+	default:
+		panic(fmt.Sprintf("otelcolconvert: unknown data type %q", signal))
+	}
 }
 
 func nextInPipeline(pipeline *pipelines.PipelineConfig, fromID componentstatus.InstanceID) []componentstatus.InstanceID {

@@ -20,11 +20,10 @@ import (
 	"go.opentelemetry.io/collector/exporter"
 	"go.opentelemetry.io/collector/extension"
 	"go.opentelemetry.io/collector/otelcol"
+	"go.opentelemetry.io/collector/pipeline"
 	"go.opentelemetry.io/collector/processor"
 	"go.opentelemetry.io/collector/receiver"
-	"go.opentelemetry.io/collector/service/pipelines"
 	"go.opentelemetry.io/collector/service/telemetry/otelconftelemetry"
-	"golang.org/x/exp/maps"
 )
 
 // This package is split into a set of [componentConverter] implementations
@@ -70,6 +69,11 @@ func Convert(in []byte, extraArgs []string) ([]byte, diag.Diagnostics) {
 		diags.Add(diag.SeverityLevelCritical, err.Error())
 		return nil, diags
 	}
+	// Report unpaired connectors even if there are no ordinary exporters.
+	plan, diags := planPipelines(cfg, "", nil)
+	if diags.HasSeverityLevel(diag.SeverityLevelCritical) {
+		return nil, diags
+	}
 	if err := cfg.Validate(); err != nil {
 		diags.Add(diag.SeverityLevelCritical, fmt.Sprintf("failed to validate config: %s", err))
 		return nil, diags
@@ -77,7 +81,7 @@ func Convert(in []byte, extraArgs []string) ([]byte, diag.Diagnostics) {
 
 	f := builder.NewFile()
 
-	diags.AddAll(AppendConfig(f, cfg, "", nil, true))
+	diags.AddAll(plan.appendConfig(f, true))
 	diags.AddAll(common.ValidateNodes(f))
 
 	var buf bytes.Buffer
@@ -211,33 +215,152 @@ func getFactories() (otelcol.Factories, error) {
 // AppendConfig converts the provided OpenTelemetry config into an equivalent
 // Alloy config and appends the result to the provided file.
 func AppendConfig(file *builder.File, cfg *otelcol.Config, labelPrefix string, extraConverters []ComponentConverter, convertServiceAttrs bool) diag.Diagnostics {
-	var diags diag.Diagnostics
-
-	if convertServiceAttrs {
-		diags.AddAll(convertTelemetry(file, cfg.Service.Telemetry.(*otelconftelemetry.Config)))
+	plan, diags := planPipelines(cfg, labelPrefix, extraConverters)
+	if diags.HasSeverityLevel(diag.SeverityLevelCritical) {
+		return diags
 	}
+	return plan.appendConfig(file, convertServiceAttrs)
+}
+
+type pipelinePlan struct {
+	cfg             *otelcol.Config
+	groups          []pipelineGroup
+	receiverGroups  map[component.ID]string
+	converterLookup map[converterKey]ComponentConverter
+	labelPrefix     string
+	connectorLabels map[component.ID]string
+}
+
+func planPipelines(cfg *otelcol.Config, labelPrefix string, extraConverters []ComponentConverter) (*pipelinePlan, diag.Diagnostics) {
+	var diags diag.Diagnostics
 
 	groups, err := createPipelineGroups(cfg.Service.Pipelines)
 	if err != nil {
 		diags.Add(diag.SeverityLevelCritical, fmt.Sprintf("failed to interpret config: %s", err))
-		return diags
+		return nil, diags
 	}
-	// TODO(rfratto): should this be deduplicated to avoid creating factories
-	// twice?
-	converterTable := buildConverterTable(extraConverters)
 
-	// Connector components are defined on the top level of the OpenTelemetry
-	// config, but inside of the pipeline definitions they act like regular
-	// receiver and exporter component IDs.
-	// Connector components instances must _always_ be used both as an exporter
-	// _and_ a receiver for the signal types they're supporting.
-	//
-	// Since we want to construct them individually, we'll exclude them from
-	// the list of receivers and exporters manually.
-	connectorIDs := maps.Keys(cfg.Connectors)
+	plan := &pipelinePlan{
+		cfg:             cfg,
+		groups:          groups,
+		receiverGroups:  make(map[component.ID]string),
+		converterLookup: buildConverterTable(extraConverters),
+		labelPrefix:     labelPrefix,
+	}
 
-	// TODO: should we also dedup exporters and connectors?
-	filteredGroups := filterDuplicateReceivers(groups, connectorIDs)
+	// Groups are sorted by name. A shared receiver or connector belongs to
+	// the first group that receives from it, including the unnamed group.
+	uses := make(map[component.ID]*connectorPipelines)
+	var active []component.ID
+	usage := func(id component.ID) *connectorPipelines {
+		if _, ok := cfg.Connectors[id]; !ok {
+			return nil
+		}
+		if uses[id] == nil {
+			active = append(active, id)
+			uses[id] = &connectorPipelines{
+				senders:   make(map[pipeline.Signal][]pipeline.ID),
+				receivers: make(map[pipeline.Signal][]pipeline.ID),
+			}
+		}
+		return uses[id]
+	}
+	for _, group := range groups {
+		for _, signal := range pipelineSignals {
+			pid := pipeline.NewIDWithName(signal, group.Name)
+			p := group.pipeline(signal)
+			for _, id := range p.Receivers {
+				if _, seen := plan.receiverGroups[id]; !seen {
+					plan.receiverGroups[id] = group.Name
+				}
+				if c := usage(id); c != nil {
+					c.receivers[signal] = append(c.receivers[signal], pid)
+				}
+			}
+			for _, id := range p.Exporters {
+				if c := usage(id); c != nil {
+					c.senders[signal] = append(c.senders[signal], pid)
+				}
+			}
+		}
+	}
+
+	for _, id := range active {
+		conv, ok := plan.converterLookup[converterKey{component.KindConnector, id.Type()}]
+		if !ok {
+			diags.Add(diag.SeverityLevelCritical, fmt.Sprintf("no converter for connector %q", id))
+			continue
+		}
+		diags.AddAll(uses[id].validate(id, conv.Factory().(connector.Factory)))
+	}
+	if diags.HasSeverityLevel(diag.SeverityLevelCritical) {
+		return nil, diags
+	}
+	plan.connectorLabels = plan.assignConnectorLabels(active)
+	return plan, nil
+}
+
+type connectorPipelines struct {
+	senders, receivers map[pipeline.Signal][]pipeline.ID
+}
+
+func (c *connectorPipelines) validate(id component.ID, f connector.Factory) diag.Diagnostics {
+	// As in the Collector service graph, each signal needs a supported
+	// counterpart. A connector need not support every combination.
+	sends := make(map[pipeline.Signal]bool)
+	receives := make(map[pipeline.Signal]bool)
+	for _, pair := range []struct {
+		from, to  pipeline.Signal
+		stability component.StabilityLevel
+	}{
+		{pipeline.SignalTraces, pipeline.SignalTraces, f.TracesToTracesStability()},
+		{pipeline.SignalTraces, pipeline.SignalMetrics, f.TracesToMetricsStability()},
+		{pipeline.SignalTraces, pipeline.SignalLogs, f.TracesToLogsStability()},
+		{pipeline.SignalMetrics, pipeline.SignalTraces, f.MetricsToTracesStability()},
+		{pipeline.SignalMetrics, pipeline.SignalMetrics, f.MetricsToMetricsStability()},
+		{pipeline.SignalMetrics, pipeline.SignalLogs, f.MetricsToLogsStability()},
+		{pipeline.SignalLogs, pipeline.SignalTraces, f.LogsToTracesStability()},
+		{pipeline.SignalLogs, pipeline.SignalMetrics, f.LogsToMetricsStability()},
+		{pipeline.SignalLogs, pipeline.SignalLogs, f.LogsToLogsStability()},
+	} {
+		if pair.stability != component.StabilityLevelUndefined && len(c.senders[pair.from]) > 0 && len(c.receivers[pair.to]) > 0 {
+			sends[pair.from] = true
+			receives[pair.to] = true
+		}
+	}
+
+	var diags diag.Diagnostics
+	reason := "no compatible pipeline receives from it"
+	if len(c.receivers) == 0 {
+		reason = "no pipeline receives from it"
+	}
+	for _, signal := range pipelineSignals {
+		if sends[signal] {
+			continue
+		}
+		for _, sender := range c.senders[signal] {
+			diags.Add(diag.SeverityLevelCritical, fmt.Sprintf("pipeline %q exports to connector %q but %s", sender, id, reason))
+		}
+	}
+	for _, signal := range pipelineSignals {
+		if receives[signal] {
+			continue
+		}
+		for _, receiver := range c.receivers[signal] {
+			diags.Add(diag.SeverityLevelCritical, fmt.Sprintf("pipeline %q receives from connector %q but no compatible pipeline exports to it", receiver, id))
+		}
+	}
+	return diags
+}
+
+func (plan *pipelinePlan) appendConfig(file *builder.File, convertServiceAttrs bool) diag.Diagnostics {
+	var diags diag.Diagnostics
+	cfg := plan.cfg
+	splitProcessors := plan.splitCyclicProcessors()
+
+	if convertServiceAttrs {
+		diags.AddAll(convertTelemetry(file, cfg.Service.Telemetry.(*otelconftelemetry.Config)))
+	}
 
 	// We build the list of extensions 'activated' (defined in the service) as
 	// Alloy components and keep a mapping of their OTel IDs to the blocks we've
@@ -251,23 +374,19 @@ func AppendConfig(file *builder.File, cfg *otelcol.Config, labelPrefix string, e
 		cid := *cidPtr
 
 		state := &State{
-			cfg:  cfg,
+			plan: plan,
 			file: file,
 			// We pass an empty pipelineGroup to make calls to
 			// AlloyComponentLabel valid for both the converter authors and the
 			// extension table mapping.
-			groups: make([]pipelineGroup, 0),
-			group:  &pipelineGroup{},
+			group: &pipelineGroup{},
 
-			converterLookup: converterTable,
-
-			componentConfig:      cfg.Extensions,
-			componentID:          cid,
-			componentLabelPrefix: labelPrefix,
+			componentConfig: cfg.Extensions,
+			componentID:     cid,
 		}
 
 		key := converterKey{Kind: component.KindExtension, Type: ext.Type()}
-		conv, ok := converterTable[key]
+		conv, ok := plan.converterLookup[key]
 		if !ok {
 			panic(fmt.Sprintf("otelcolconvert: no converter found for key %v", key))
 		}
@@ -280,10 +399,23 @@ func AppendConfig(file *builder.File, cfg *otelcol.Config, labelPrefix string, e
 		}
 	}
 
-	for _, group := range filteredGroups {
-		receiverIDs := filterIDs(group.Receivers(), connectorIDs)
-		processorIDs := group.Processors()
-		exporterIDs := filterIDs(group.Exporters(), connectorIDs)
+	for _, group := range plan.groups {
+		var receiverIDs, connectorIDs, exporterIDs []component.ID
+		for _, id := range group.Receivers() {
+			if plan.receiverGroups[id] != group.Name {
+				continue
+			}
+			if _, ok := cfg.Connectors[id]; ok {
+				connectorIDs = append(connectorIDs, id)
+			} else {
+				receiverIDs = append(receiverIDs, id)
+			}
+		}
+		for _, id := range group.Exporters() {
+			if _, ok := cfg.Connectors[id]; !ok {
+				exporterIDs = append(exporterIDs, id)
+			}
+		}
 
 		componentSets := []struct {
 			kind         component.Kind
@@ -291,7 +423,7 @@ func AppendConfig(file *builder.File, cfg *otelcol.Config, labelPrefix string, e
 			configLookup map[component.ID]component.Config
 		}{
 			{component.KindReceiver, receiverIDs, cfg.Receivers},
-			{component.KindProcessor, processorIDs, cfg.Processors},
+			{component.KindProcessor, group.Processors(), cfg.Processors},
 			{component.KindExporter, exporterIDs, cfg.Exporters},
 			{component.KindConnector, connectorIDs, cfg.Connectors},
 		}
@@ -302,26 +434,24 @@ func AppendConfig(file *builder.File, cfg *otelcol.Config, labelPrefix string, e
 				componentID := *componentIDPtr
 
 				state := &State{
-					cfg:    cfg,
-					file:   file,
-					groups: groups, // use unfiltered groups
-					group:  &group,
+					plan:  plan,
+					file:  file,
+					group: &group,
 
-					converterLookup: converterTable,
+					splitProcessors: splitProcessors,
 					extensionLookup: extensionTable,
 
-					componentConfig:      componentSet.configLookup[id],
-					componentID:          componentID,
-					componentLabelPrefix: labelPrefix,
+					componentConfig: componentSet.configLookup[id],
+					componentID:     componentID,
 				}
 
 				key := converterKey{Kind: componentSet.kind, Type: id.Type()}
-				conv, ok := converterTable[key]
+				conv, ok := plan.converterLookup[key]
 				if !ok {
 					panic(fmt.Sprintf("otelcolconvert: no converter found for key %v", key))
 				}
 
-				diags.AddAll(conv.ConvertAndAppend(state, componentID, componentSet.configLookup[id]))
+				diags.AddAll(state.appendComponent(conv))
 			}
 		}
 	}
@@ -383,71 +513,4 @@ func buildConverterTable(extraConverters []ComponentConverter) map[converterKey]
 	}
 
 	return table
-}
-
-func filterIDs(in []component.ID, rem []component.ID) []component.ID {
-	var res []component.ID
-
-	for _, set := range in {
-		if !isIDInList(set, rem) {
-			res = append(res, set)
-		}
-	}
-
-	return res
-}
-
-func isIDInList(id component.ID, list []component.ID) bool {
-	for _, c := range list {
-		if id == c {
-			return true
-		}
-	}
-	return false
-}
-
-// filterDuplicateReceivers filters out duplicate receivers from pipeline groups.
-func filterDuplicateReceivers(groups []pipelineGroup, connectorIDs []component.ID) []pipelineGroup {
-	usedReceivers := make(map[component.ID]struct{})
-	filteredGroups := make([]pipelineGroup, len(groups))
-
-	filterReceivers := func(receivers []component.ID) []component.ID {
-		filtered := make([]component.ID, 0, len(receivers))
-		for _, receiver := range receivers {
-			// Always keep connectors (remove this part if we want to dedup connectors)
-			if isIDInList(receiver, connectorIDs) {
-				filtered = append(filtered, receiver)
-				continue
-			}
-			// Only keep first occurrence of each receiver
-			if _, found := usedReceivers[receiver]; !found {
-				usedReceivers[receiver] = struct{}{}
-				filtered = append(filtered, receiver)
-			}
-		}
-		return filtered
-	}
-
-	for i, group := range groups {
-		filteredGroups[i] = pipelineGroup{
-			Name: group.Name,
-			Metrics: &pipelines.PipelineConfig{
-				Receivers:  filterReceivers(group.Metrics.Receivers),
-				Processors: append([]component.ID{}, group.Metrics.Processors...),
-				Exporters:  append([]component.ID{}, group.Metrics.Exporters...),
-			},
-			Traces: &pipelines.PipelineConfig{
-				Receivers:  filterReceivers(group.Traces.Receivers),
-				Processors: append([]component.ID{}, group.Traces.Processors...),
-				Exporters:  append([]component.ID{}, group.Traces.Exporters...),
-			},
-			Logs: &pipelines.PipelineConfig{
-				Receivers:  filterReceivers(group.Logs.Receivers),
-				Processors: append([]component.ID{}, group.Logs.Processors...),
-				Exporters:  append([]component.ID{}, group.Logs.Exporters...),
-			},
-		}
-	}
-
-	return filteredGroups
 }

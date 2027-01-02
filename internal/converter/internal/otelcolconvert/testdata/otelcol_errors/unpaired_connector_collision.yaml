@@ -1,0 +1,14 @@
+receivers:
+  otlp/a: {protocols: {grpc: {endpoint: "localhost:4401"}}}
+  otlp/b: {protocols: {grpc: {endpoint: "localhost:4402"}}}
+connectors:
+  spanmetrics/a_b: {namespace: lost}
+  spanmetrics/b: {namespace: kept}
+exporters:
+  debug: {}
+service:
+  pipelines:
+    # Falling back to the unnamed group would send both inputs to default_a_b.
+    traces/a: {receivers: [otlp/a], exporters: [spanmetrics/a_b]}
+    traces/b: {receivers: [otlp/b], exporters: [spanmetrics/b]}
+    metrics/default_a: {receivers: [spanmetrics/b], exporters: [debug]}
