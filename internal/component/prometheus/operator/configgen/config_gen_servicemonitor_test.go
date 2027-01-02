@@ -402,15 +402,16 @@ func TestGenerateServiceMonitorConfig(t *testing.T) {
 				},
 			},
 			ep: promopv1.Endpoint{
-				Port:            "metrics",
-				Path:            "/foo",
-				Params:          map[string][]string{"a": {"b"}},
-				Scheme:          &httpsScheme,
-				ScrapeTimeout:   "17s",
-				Interval:        "12m",
-				HonorLabels:     true,
-				HonorTimestamps: falsePtr,
-				FilterRunning:   falsePtr,
+				Port:                     "metrics",
+				Path:                     "/foo",
+				Params:                   map[string][]string{"a": {"b"}},
+				Scheme:                   &httpsScheme,
+				ScrapeTimeout:            "17s",
+				Interval:                 "12m",
+				HonorLabels:              true,
+				HonorTimestamps:          falsePtr,
+				TrackTimestampsStaleness: truePtr,
+				FilterRunning:            falsePtr,
 				HTTPConfigWithProxyAndTLSFiles: promopv1.HTTPConfigWithProxyAndTLSFiles{
 					HTTPConfigWithTLSFiles: promopv1.HTTPConfigWithTLSFiles{
 						HTTPConfigWithoutTLS: promopv1.HTTPConfigWithoutTLS{
@@ -506,9 +507,10 @@ func TestGenerateServiceMonitorConfig(t *testing.T) {
 				  source_labels: [foo]
 			`),
 			expected: &config.ScrapeConfig{
-				JobName:         "serviceMonitor/operator/svcmonitor/1",
-				HonorLabels:     true,
-				HonorTimestamps: false,
+				JobName:                  "serviceMonitor/operator/svcmonitor/1",
+				HonorLabels:              true,
+				HonorTimestamps:          false,
+				TrackTimestampsStaleness: true,
 				Params: url.Values{
 					"a": []string{"b"},
 				},

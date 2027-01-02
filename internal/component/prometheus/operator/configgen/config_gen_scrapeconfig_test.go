@@ -108,6 +108,7 @@ func TestGenerateStaticScrapeConfigConfig(t *testing.T) {
 						promopv1.ScrapeProtocol(config.PrometheusProto),
 						promopv1.ScrapeProtocol(config.OpenMetricsText1_0_0),
 					},
+					TrackTimestampsStaleness: ptr.To(true),
 				},
 			},
 			ep: promopv1alpha1.StaticConfig{
@@ -131,6 +132,7 @@ func TestGenerateStaticScrapeConfigConfig(t *testing.T) {
 			expected: &config.ScrapeConfig{
 				JobName:                       "scrapeConfig/operator/scrapeconfig/static/1",
 				HonorTimestamps:               true,
+				TrackTimestampsStaleness:      true,
 				ScrapeInterval:                model.Duration(time.Hour),
 				ScrapeTimeout:                 model.Duration(42 * time.Second),
 				ScrapeProtocols:               []config.ScrapeProtocol{config.PrometheusProto, config.OpenMetricsText1_0_0},

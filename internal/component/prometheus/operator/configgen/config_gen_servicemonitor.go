@@ -36,6 +36,9 @@ func (cg *ConfigGenerator) GenerateServiceMonitorConfig(m *promopv1.ServiceMonit
 	if ep.HonorTimestamps != nil {
 		cfg.HonorTimestamps = *ep.HonorTimestamps
 	}
+	if ep.TrackTimestampsStaleness != nil {
+		cfg.TrackTimestampsStaleness = *ep.TrackTimestampsStaleness
+	}
 	attachMetadata := scrapeClassAttachMetadata(m.Spec.AttachMetadata, scrapeClass)
 	dConfig := cg.generateK8SSDConfig(m.Spec.NamespaceSelector, m.Namespace, role, attachMetadata)
 	cfg.ServiceDiscoveryConfigs = append(cfg.ServiceDiscoveryConfigs, dConfig)

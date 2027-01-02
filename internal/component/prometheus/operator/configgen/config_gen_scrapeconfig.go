@@ -134,6 +134,9 @@ func (cg *ConfigGenerator) commonScrapeConfigConfig(m *promopv1alpha1.ScrapeConf
 	if m.Spec.HonorTimestamps != nil {
 		cfg.HonorTimestamps = *m.Spec.HonorTimestamps
 	}
+	if m.Spec.TrackTimestampsStaleness != nil {
+		cfg.TrackTimestampsStaleness = *m.Spec.TrackTimestampsStaleness
+	}
 	if m.Spec.ScrapeInterval != nil {
 		if cfg.ScrapeInterval, err = model.ParseDuration(string(*m.Spec.ScrapeInterval)); err != nil {
 			return nil, fmt.Errorf("parsing interval from scrapeConfig: %w", err)

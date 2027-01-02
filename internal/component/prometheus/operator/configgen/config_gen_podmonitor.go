@@ -40,6 +40,9 @@ func (cg *ConfigGenerator) GeneratePodMonitorConfig(m *promopv1.PodMonitor, ep p
 	if ep.HonorTimestamps != nil {
 		cfg.HonorTimestamps = *ep.HonorTimestamps
 	}
+	if ep.TrackTimestampsStaleness != nil {
+		cfg.TrackTimestampsStaleness = *ep.TrackTimestampsStaleness
+	}
 
 	attachMetadata := scrapeClassAttachMetadata(m.Spec.AttachMetadata, scrapeClass)
 	cfg.ServiceDiscoveryConfigs = append(cfg.ServiceDiscoveryConfigs, cg.generateK8SSDConfig(m.Spec.NamespaceSelector, m.Namespace, promk8s.RolePod, attachMetadata))
