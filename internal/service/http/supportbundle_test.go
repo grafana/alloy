@@ -52,6 +52,36 @@ func TestExportSupportBundle_GoroutineStacks(t *testing.T) {
 	require.Equal(t, "goroutine", prof.SampleType[0].Type)
 }
 
+func TestGoroutineStacks(t *testing.T) {
+	const mib = 1 << 20
+	tests := []struct {
+		name       string
+		goroutines int
+		textSize   int
+		wantBufs   []int
+		wantLen    int
+	}{
+		{name: "few goroutines", goroutines: 100, textSize: 50_000, wantBufs: []int{mib}, wantLen: 50_000},
+		{name: "many goroutines need one call", goroutines: 16_384, textSize: 8 * mib, wantBufs: []int{16 * mib}, wantLen: 8 * mib},
+		{name: "deep stacks double the buffer", goroutines: 2048, textSize: 3 * mib, wantBufs: []int{2 * mib, 4 * mib}, wantLen: 3 * mib},
+		{name: "exact fit is retried", goroutines: 100, textSize: mib, wantBufs: []int{mib, 2 * mib}, wantLen: mib},
+		{name: "last buffer is capped", goroutines: 40 * 1024, textSize: 50 * mib, wantBufs: []int{40 * mib, 64 * mib}, wantLen: 50 * mib},
+		{name: "truncated at the limit", goroutines: 200_000, textSize: 100 * mib, wantBufs: []int{64 * mib}, wantLen: 64 * mib},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var bufs []int
+			got := goroutineStacks(tt.goroutines, func(buf []byte, all bool) int {
+				require.True(t, all)
+				bufs = append(bufs, len(buf))
+				return min(len(buf), tt.textSize)
+			})
+			require.Equal(t, tt.wantBufs, bufs)
+			require.Len(t, got, tt.wantLen)
+		})
+	}
+}
+
 func TestRetrieveEnvironmentVariables_RedactsProxies(t *testing.T) {
 	env := map[string]string{
 		"HTTP_PROXY":  "http://user:secret@proxy.example.com:3128",

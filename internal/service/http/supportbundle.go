@@ -113,12 +113,11 @@ func ExportSupportBundle(
 
 	// Export pprof data.
 	var (
-		cpuBuf           bytes.Buffer
-		heapBuf          bytes.Buffer
-		goroutineBuf     bytes.Buffer
-		goroutineDumpBuf bytes.Buffer
-		blockBuf         bytes.Buffer
-		mutexBuf         bytes.Buffer
+		cpuBuf       bytes.Buffer
+		heapBuf      bytes.Buffer
+		goroutineBuf bytes.Buffer
+		blockBuf     bytes.Buffer
+		mutexBuf     bytes.Buffer
 	)
 	err = pprof.StartCPUProfile(&cpuBuf)
 	if err != nil {
@@ -138,9 +137,7 @@ func ExportSupportBundle(
 	if err := p.WriteTo(&goroutineBuf, 0); err != nil {
 		return nil, err
 	}
-	if err := p.WriteTo(&goroutineDumpBuf, 2); err != nil {
-		return nil, err
-	}
+	goroutineDump := goroutineStacks(runtime.NumGoroutine(), runtime.Stack)
 	p = pprof.Lookup("block")
 	if err := p.WriteTo(&blockBuf, 0); err != nil {
 		return nil, err
@@ -170,13 +167,38 @@ func ExportSupportBundle(
 		environmentVariables: []byte(strings.Join(retrieveEnvironmentVariables(os.Getenv), "\n")),
 		heapBuf:              &heapBuf,
 		goroutineBuf:         &goroutineBuf,
-		goroutineDumpBuf:     &goroutineDumpBuf,
+		goroutineDumpBuf:     bytes.NewBuffer(goroutineDump),
 		blockBuf:             &blockBuf,
 		mutexBuf:             &mutexBuf,
 		cpuBuf:               &cpuBuf,
 	}
 
 	return bundle, nil
+}
+
+// goroutineStacks returns the stack traces of all goroutines as text, in the
+// same format as the goroutine profile at debug level 2.
+//
+// Every call to stack stops the world and formats all goroutines, even when buf
+// fills up early. The profile starts with a 1 MiB buffer and calls it again each
+// time it doubles the buffer, so a process with many goroutines stops several
+// times for one dump. Sizing the first buffer from the goroutine count usually
+// makes one stop enough. The smallest and largest buffers match the profile.
+func goroutineStacks(goroutines int, stack func(buf []byte, all bool) int) []byte {
+	const (
+		bytesPerGoroutine = 1 << 10
+		minSize           = 1 << 20
+		maxSize           = 64 << 20
+	)
+	size := min(max(goroutines*bytesPerGoroutine, minSize), maxSize)
+	for {
+		buf := make([]byte, size)
+		n := stack(buf, true)
+		if n < size || size == maxSize {
+			return buf[:n]
+		}
+		size = min(2*size, maxSize)
+	}
 }
 
 func retrieveAPIEndpoint(httpClient http.Client, srvAddress, endpoint string) ([]byte, error) {
