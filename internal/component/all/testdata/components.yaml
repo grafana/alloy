@@ -162,6 +162,7 @@
 - prometheus.exporter.self
 - prometheus.exporter.snmp
 - prometheus.exporter.snowflake
+- prometheus.exporter.sql
 - prometheus.exporter.squid
 - prometheus.exporter.static
 - prometheus.exporter.statsd

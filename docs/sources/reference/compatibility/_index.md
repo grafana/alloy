@@ -113,6 +113,7 @@ The following components, grouped by namespace, _export_ Targets.
 - [`prometheus.exporter.self`](../components/prometheus/prometheus.exporter.self)
 - [`prometheus.exporter.snmp`](../components/prometheus/prometheus.exporter.snmp)
 - [`prometheus.exporter.snowflake`](../components/prometheus/prometheus.exporter.snowflake)
+- [`prometheus.exporter.sql`](../components/prometheus/prometheus.exporter.sql)
 - [`prometheus.exporter.squid`](../components/prometheus/prometheus.exporter.squid)
 - [`prometheus.exporter.static`](../components/prometheus/prometheus.exporter.static)
 - [`prometheus.exporter.statsd`](../components/prometheus/prometheus.exporter.statsd)

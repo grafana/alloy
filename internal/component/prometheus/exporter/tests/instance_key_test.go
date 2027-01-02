@@ -36,6 +36,7 @@ import (
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/self"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/snmp"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/snowflake"
+	"github.com/grafana/alloy/internal/component/prometheus/exporter/sql"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/squid"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/static"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/statsd"
@@ -372,6 +373,25 @@ func TestInstanceKey(t *testing.T) {
 			},
 			// TODO: is this enough?
 			expectedInstanceLabel: "test-account",
+		},
+		{
+			testName:      "sql",
+			componentName: "prometheus.exporter.sql",
+			args: sql.Arguments{
+				DataSourceName: alloytypes.Secret("postgres://user:pass@host01:5432/dbname"),
+				Collectors: alloytypes.OptionalSecret{Value: `
+- collector_name: test_collector
+  metrics:
+    - metric_name: test_metric
+      type: gauge
+      help: 'A test metric'
+      value_label: 'value'
+      values: [value]
+      query: |
+        SELECT 1 AS value
+`},
+			},
+			expectedInstanceLabel: "prometheus.exporter.sql.test_comp_id",
 		},
 		{
 			testName:      "squid",
