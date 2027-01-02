@@ -29,7 +29,6 @@ loki.source.api "fun" {
 	}
 	graceful_shutdown_timeout = "10s"
 	forward_to                = []
-	labels                    = {}
 	relabel_rules             = null
 	max_send_message_size     = "0B"
 }

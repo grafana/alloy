@@ -39,7 +39,6 @@ loki.source.syslog "test_rfc3164" {
 		protocol               = "udp"
 		idle_timeout           = "1m0s"
 		label_structured_data  = true
-		labels                 = {}
 		use_incoming_timestamp = true
 		max_message_length     = 0
 		syslog_format          = "rfc3164"
@@ -56,7 +55,6 @@ loki.source.syslog "test_rfc5424" {
 		protocol               = "udp"
 		idle_timeout           = "1m0s"
 		label_structured_data  = true
-		labels                 = {}
 		use_incoming_timestamp = true
 		max_message_length     = 0
 		udp_queue_size         = 0
@@ -71,7 +69,6 @@ loki.source.syslog "test_raw" {
 		address            = "localhost:4000"
 		protocol           = "udp"
 		idle_timeout       = "1m0s"
-		labels             = {}
 		max_message_length = 0
 		syslog_format      = "raw"
 
