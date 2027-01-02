@@ -17,7 +17,7 @@ weight: 400
 ## Before you begin
 
 * Install [Helm][] on your computer.
-* Configure a Kubernetes cluster that you can use for {{< param "PRODUCT_NAME" >}}.
+* Configure a Kubernetes cluster that you can use for {{< param "PRODUCT_NAME" >}}. The cluster must run one of the supported Kubernetes minor versions: 1.34, 1.35, 1.36, or 1.37. For more information, refer to [Supported platforms][].
 * Configure your local Kubernetes context to point at the cluster.
 
 ## Deploy
@@ -77,3 +77,4 @@ You have successfully deployed {{< param "PRODUCT_NAME" >}} on Kubernetes, using
 
 [Helm]: https://helm.sh
 [Configure]: ../../../configure/kubernetes/
+[Supported platforms]: ../../supported-platforms/
