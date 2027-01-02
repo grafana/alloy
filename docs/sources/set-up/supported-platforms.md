@@ -10,7 +10,7 @@ weight: 50
 
 # Supported platforms
 
-The following operating systems and hardware architectures are supported.
+The following operating systems, hardware architectures, and platforms are supported.
 
 ## Linux
 
@@ -31,3 +31,10 @@ The following operating systems and hardware architectures are supported.
 
 - Within the FreeBSD lifecycle
 - Architectures: AMD64
+
+## Kubernetes
+
+- Supported minor versions: 1.34, 1.35, 1.36, and 1.37
+- Architectures: AMD64, ARM64
+
+Grafana Alloy talks to the Kubernetes API through the Kubernetes client library (`k8s.io/client-go`). The supported minor versions track the client library version that this release uses.
